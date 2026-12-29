@@ -18,6 +18,7 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 | `include_search.cpp/.hpp` | Which file an `include` finds, without a parse |
 | `index_cache_writer.cpp/.hpp` | Queue and thread that write index shards to the disk; owns their state |
 | `shard_store.cpp/.hpp` | The index shards held in memory, who `include`s whom, and what to read again after a change; no lock of its own |
+| `background_indexer.cpp/.hpp` | Queue, turns, gates and threads of the background index; what a turn does is the analyzer's |
 | `module_facts.cpp/.hpp` | Clocks, resets, FIFOs and flop chains of a module, read from its syntax; kept in the index for `:Diagram` |
 | `syntax_index.cpp` | Fast symbol lookup index built from parsed AST |
 | `syntax_index.hpp` | Syntax index interface |

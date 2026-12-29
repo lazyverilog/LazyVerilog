@@ -11,6 +11,7 @@
 #include "string_utils.hpp"
 #include "diagnostic_code.hpp"
 #include "features/fix_slang.hpp"
+#include <deque>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -47,8 +48,6 @@ bool perf_trace_enabled() {
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t kMaxRtlTreeDepth = 256;
-
-constexpr unsigned kMaxBackgroundIndexThreads = 8;
 
 // How long the parse queue must stay empty before the parse worker rebuilds the
 // live project shard of a buffer it has just reparsed.  Short enough that a user
@@ -1078,7 +1077,7 @@ void Analyzer::stop() {
     // stop: each closes, under the mutex its threads are started under, the
     // door the other threads could still start one through (an indexer's
     // publish asks an open header to parse again).  From here on neither
-    // parse_worker_ nor background_indexers_ changes.
+    // parse_worker_ nor the indexer's threads change.
     {
         std::lock_guard<std::mutex> lock(parse_mutex_);
         parse_stop_.store(true);
@@ -1086,14 +1085,12 @@ void Analyzer::stop() {
     parse_cv_.notify_all();
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        background_stop_.store(true);
+        indexer_.request_stop();
     }
-    background_cv_.notify_all();
 
     if (parse_worker_.joinable())
         parse_worker_.join();
-    for (auto& worker : background_indexers_)
-        worker.join();
+    indexer_.join();
 }
 
 /// A file that `include`s the buffer being parsed, or one of those.
@@ -2005,7 +2002,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
 
 void Analyzer::drop_announcement_locked(const std::string& uri) const {
     if (unannounced_parses_.erase(uri) > 0)
-        background_cv_.notify_all(); // wait_until_read() may wait for just that
+        indexer_.notify(); // wait_until_read() may wait for just that
 }
 
 void Analyzer::set_parsed_locked(const std::string& uri,
@@ -2098,9 +2095,8 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
         listed_extra_file = extra_file_set_.contains(path_string);
 
         if (queue_include_dependents_locked(uri)) {
-            ++background_generation_;
-            start_background_indexer_locked();
-            background_cv_.notify_all();
+            indexer_.new_generation();
+            indexer_.wake();
         }
     }
 
@@ -2415,7 +2411,7 @@ void Analyzer::parse_worker_loop() {
                     ~Shared() {
                         std::lock_guard<std::mutex> lock(analyzer.map_mutex_);
                         analyzer.open_changes_unshared_ = false;
-                        analyzer.background_cv_.notify_all();
+                        analyzer.indexer_.notify();
                     }
                 } shared{*this};
                 bool queued = false;
@@ -2426,8 +2422,8 @@ void Analyzer::parse_worker_loop() {
                             queued = true;
                     }
                     if (queued) {
-                        ++background_generation_;
-                        start_background_indexer_locked();
+                        indexer_.new_generation();
+                        indexer_.wake();
                     }
                 }
                 // A publish reads the names of the project again; without one, for
@@ -2536,18 +2532,17 @@ void Analyzer::close(const std::string& uri) {
         // include-heavy RTL file on the UI path.
         const bool listed = extra_file_set_.contains(path);
         if (listed)
-            queue_background_file_locked(path, /*front=*/false);
+            indexer_.queue(path, /*front=*/false);
         // What includes it has read the buffer, saved or not; a file that is
         // being read now may have, too, and nothing says so yet.  What the
         // buffer gave goes even if no file is there to read again.
         if (edited) {
             read_as_header_again_locked(uri);
-            ++background_generation_;
-            schedule_background_project_publish_locked();
+            indexer_.new_generation();
+            indexer_.request_publish();
         }
         if (listed || edited) {
-            start_background_indexer_locked();
-            background_cv_.notify_all();
+            indexer_.wake();
         }
     }
 }
@@ -9035,7 +9030,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
 
 void Analyzer::set_project_index_publish_debounce_ms(int debounce_ms) {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    background_publish_debounce_ms_ = std::max(0, debounce_ms);
+    indexer_.set_publish_debounce_ms(std::max(0, debounce_ms));
 }
 
 /// Replace the default inputs, keeping every registered project's.
@@ -9289,6 +9284,7 @@ void Analyzer::set_project_config(const std::vector<std::string>& defines,
     // together: both change what a parse of an unchanged file means, and a
     // shard keyed on only one of them would be served after the other moved.
     index_cache_storage_ = std::move(cache_storage);
+    indexer_.set_preload(index_cache_storage_ != nullptr);
 
     shards_.clear_files();
     invalidate_extra_snapshots_locked();
@@ -9303,7 +9299,7 @@ void Analyzer::prune_cache_once_per_generation(
     std::shared_ptr<IndexCacheStorage> storage;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (!index_cache_storage_ || generation != background_generation_ ||
+        if (!index_cache_storage_ || generation != indexer_.generation() ||
             index_cache_pruned_generation_ == generation)
             return;
         index_cache_pruned_generation_ = generation;
@@ -9439,7 +9435,7 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
         // changed since, and the digests kept are those of the current burst.
         // Costs one reparse next launch.
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (!index_cache_storage_ || generation != background_generation_)
+        if (!index_cache_storage_ || generation != indexer_.generation())
             return;
         storage = index_cache_storage_;
     }
@@ -9495,16 +9491,16 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     uint64_t full_reindex_generation = std::numeric_limits<uint64_t>::max();
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (!index_cache_storage_ || generation != background_generation_)
+        if (!index_cache_storage_ || generation != indexer_.generation())
             return;
         storage = index_cache_storage_;
-        full_reindex_generation = background_full_reindex_generation_;
+        full_reindex_generation = indexer_.full_reindex_generation();
         // Per file from here on.  The burst can span projects, and both the
         // config digest a shard is keyed on and the include directories a
         // header search walks belong to the file being checked, not to the
         // burst.
         parse_inputs = parse_inputs_;
-        files.assign(background_pending_files_.begin(), background_pending_files_.end());
+        files.assign(indexer_.queued().begin(), indexer_.queued().end());
     }
 
     // One digest per file for the whole burst, shared with the store path: a
@@ -9810,10 +9806,10 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
                                     parse_inputs->for_uri(hit.uri).config_digest);
 
     std::lock_guard<std::mutex> lock(map_mutex_);
-    if (generation != background_generation_)
+    if (generation != indexer_.generation())
         return;
 
-    size_t installed = 0;
+    std::vector<std::string> installed;
     for (auto& hit : hits) {
         // An open buffer is newer than anything on disk, exactly as in the
         // parse path: never let a cached shard replace one.
@@ -9845,21 +9841,13 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
                 .own_reading = hit.header_is_own_reading[i],
             });
         }
-        background_pending_set_.erase(hit.path);
-        ++installed;
+        installed.push_back(std::move(hit.path));
     }
 
-    if (installed == 0)
+    if (installed.empty())
         return;
 
-    // Rebuild the queue from what is left rather than erasing from the middle
-    // of a deque once per hit.
-    std::deque<std::string> remaining;
-    for (auto& path : background_pending_files_) {
-        if (background_pending_set_.count(path))
-            remaining.push_back(std::move(path));
-    }
-    background_pending_files_ = std::move(remaining);
+    indexer_.unqueue(installed);
     invalidate_extra_snapshots_locked();
 
     // The publish is otherwise requested only when a worker finishes parsing a
@@ -9867,7 +9855,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // file was installed from disk.  Without this, a fully cached start-up
     // produces no ProjectIndexSnapshot at all -- shards loaded, and nothing
     // able to see them.
-    schedule_background_project_publish_locked();
+    indexer_.request_publish();
 }
 
 bool Analyzer::forget_as_header_locked(const std::string& uri) const {
@@ -9880,7 +9868,7 @@ bool Analyzer::forget_as_header_locked(const std::string& uri) const {
 bool Analyzer::read_as_header_again_locked(const std::string& uri) const {
     const auto again = shards_.read_as_header_again(uri);
     for (const auto& path : again.paths)
-        queue_background_file_locked(path, /*front=*/true);
+        indexer_.queue(path, /*front=*/true);
     if (again.dropped)
         invalidate_extra_snapshots_locked();
     return !again.paths.empty();
@@ -9946,7 +9934,7 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
         if (const auto changed = uri_from_path(path); !docs_.contains(changed))
             for (const auto& [open_uri, open] : docs_)
                 if (open && open->include_dependency_set.contains(changed)) {
-                    queue_background_file_locked(open->normalized_path, /*front=*/true);
+                    indexer_.queue(open->normalized_path, /*front=*/true);
                     queued_changed_file = true;
                 }
 
@@ -9956,7 +9944,7 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
             // whole-design rescan and does not perform metadata checks for every
             // filelist entry.  The background worker will parse disk contents for a
             // closed file, or use the live DocumentState if the file is open.
-            queue_background_file_locked(path, /*front=*/true);
+            indexer_.queue(path, /*front=*/true);
             queued_changed_file = true;
         }
         // After the file itself, so ahead of it in the queue: an includer takes
@@ -9971,21 +9959,20 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
     // Invalidate any in-flight parse that started before the client reported
     // these edits.  Pending unrelated files remain queued and will parse under
     // the new generation when the worker reaches them.
-    ++background_generation_;
+    indexer_.new_generation();
 
     if (removed_deleted_file)
-        schedule_background_project_publish_locked();
+        indexer_.request_publish();
     if (queued_changed_file) {
-        start_background_indexer_locked();
-        background_cv_.notify_all();
+        indexer_.wake();
     }
 }
 
 void Analyzer::wait_for_background_index_idle() const {
     std::unique_lock<std::mutex> lock(map_mutex_);
-    background_cv_.wait(lock, [&] {
+    indexer_.wait(lock, [&] {
         // Once stopped, nobody takes what is queued.
-        return background_stop_.load() || !background_index_busy_locked();
+        return indexer_.stopping() || !background_index_busy_locked();
     });
 }
 
@@ -10016,13 +10003,10 @@ bool Analyzer::wait_until_read(std::chrono::milliseconds at_most) const {
     }
     parse_cv_.notify_all();
     std::unique_lock<std::mutex> lock(map_mutex_);
-    if (background_publish_requested_) {
-        background_publish_due_time_ = Clock::now();
-        background_cv_.notify_all();
-    }
+    indexer_.publish_now();
     while (true) {
         // Once stopped, nobody takes what is queued.
-        if (background_stop_.load())
+        if (indexer_.stopping())
             return false;
         // One look at everything: each kind of work can lead to the others.
         const bool parsing = std::any_of(docs_.begin(), docs_.end(), [&](const auto& doc) {
@@ -10031,7 +10015,7 @@ bool Analyzer::wait_until_read(std::chrono::milliseconds at_most) const {
         if (!parsing && !background_index_busy_locked())
             return true;
         const auto woken = parsing ? parse_committed_cv_.wait_until(lock, deadline)
-                                   : background_cv_.wait_until(lock, deadline);
+                                   : indexer_.wait_until(lock, deadline);
         if (woken == std::cv_status::timeout)
             return false;
     }
@@ -10051,10 +10035,7 @@ bool Analyzer::parse_pending_locked(const std::string& uri, const DocumentState*
 }
 
 bool Analyzer::background_index_busy_locked() const {
-    return !unannounced_parses_.empty() || open_changes_unshared_ ||
-           !background_pending_files_.empty() || !background_active_files_.empty() ||
-           background_publish_requested_ || background_expansion_requested_ ||
-           background_publish_building_ != 0;
+    return !unannounced_parses_.empty() || open_changes_unshared_ || indexer_.busy();
 }
 
 template <typename Missing> bool Analyzer::any_file_to_read_locked(const Missing& missing) const {
@@ -10063,9 +10044,8 @@ template <typename Missing> bool Analyzer::any_file_to_read_locked(const Missing
     };
     // All who may still read one: a worker, the queue, the parse of its buffer.
     // While a project loads, one of the first files says so.
-    return std::any_of(background_active_files_.begin(), background_active_files_.end(), counts) ||
-           std::any_of(background_pending_files_.begin(), background_pending_files_.end(),
-                       counts) ||
+    return std::any_of(indexer_.active().begin(), indexer_.active().end(), counts) ||
+           std::any_of(indexer_.queued().begin(), indexer_.queued().end(), counts) ||
            std::any_of(docs_.begin(), docs_.end(), [&](const auto& doc) {
                return parse_pending_locked(doc.first, doc.second.get()) &&
                       counts(doc.second->normalized_path);
@@ -10919,7 +10899,7 @@ bool Analyzer::queue_include_dependents_locked(const std::string& uri) const {
         // index split and can lag badly on shared HPC filesystems.  The worker
         // reparses live open buffers from their in-memory text and open include
         // overlays.
-        queue_background_file_locked(other_state->normalized_path, /*front=*/true);
+        indexer_.queue(other_state->normalized_path, /*front=*/true);
         queued = true;
     }
     // Closed project files get one requeue between them, not one each.
@@ -10964,55 +10944,11 @@ bool Analyzer::queue_include_dependents_locked(const std::string& uri) const {
                 chosen = shard;
         }
         if (chosen) {
-            queue_background_file_locked(chosen->path, /*front=*/true);
+            indexer_.queue(chosen->path, /*front=*/true);
             queued = true;
         }
     }
     return queued;
-}
-
-void Analyzer::queue_background_file_locked(std::string path, bool front) const {
-    if (!background_pending_set_.insert(path).second)
-        return;
-    if (front)
-        background_pending_files_.push_front(std::move(path));
-    else
-        background_pending_files_.push_back(std::move(path));
-}
-
-void Analyzer::start_background_indexer_locked() const {
-    // Not once stop() began: nothing would join it.
-    if (background_stop_.load())
-        return;
-
-    // Project indexing is CPU-bound and embarrassingly parallel: every
-    // configured file is parsed and indexed from its own SourceManager, and an
-    // include-heavy design re-preprocesses the same headers once per file.  A
-    // single worker made a cold start scale linearly with the filelist, so fan
-    // the queue out over a small pool.
-    //
-    // available_cpu_count() reports the slice this process may actually use
-    // rather than the size of the machine, which matters on batch-scheduled and
-    // containerised nodes.  It is sampled once: re-reading it per schedule would
-    // make the pool size depend on when indexing happened to be triggered.
-    static const unsigned cpu_budget =
-        std::clamp(available_cpu_count(), 1u, kMaxBackgroundIndexThreads);
-
-    // Never spawn more workers than there is queued work.  Closing one buffer
-    // queues a single reparse and should not start a whole pool.  The pool only
-    // ever grows, so a later full reindex still reaches the CPU budget.
-    const auto queued = std::max<size_t>(background_pending_files_.size(), 1);
-    const auto desired = static_cast<size_t>(std::min<size_t>(cpu_budget, queued));
-    if (background_indexers_.size() >= desired)
-        return;
-
-    background_indexers_.reserve(desired);
-    while (background_indexers_.size() < desired) {
-        background_indexers_.emplace_back([this] {
-            apply_background_thread_nice(kBackgroundIndexNiceValue);
-            background_index_loop();
-        });
-    }
 }
 
 void Analyzer::schedule_background_reindex_locked() const {
@@ -11020,57 +10956,34 @@ void Analyzer::schedule_background_reindex_locked() const {
     // configurations.  The worker checks the generation again just before
     // committing each shard, so a slow parse can never overwrite newer project
     // state.
-    ++background_generation_;
+    indexer_.restart();
     // Include directories may have moved, so a path the previous parse resolved
     // an `include to is no longer evidence of what the same directive resolves
     // to now.  Size and mtime cannot catch that; only dropping the cache can.
     open_parse_header_texts_.clear();
     includer_walks_->clear();
-    background_pending_files_.clear();
-    background_pending_set_.clear();
     // Header shards belong to the generation that built them.  A changed header,
     // a changed define set and a changed filelist all land here, so dropping
     // them all is what guarantees a header is re-indexed rather than served
     // from the previous configuration.
     shards_.clear_headers();
-    // This burst carries the whole filelist, so its preload is in a position to
-    // say which shards are still referenced.  Only such a burst may sweep the
-    // shard directory; see background_full_reindex_generation_.
-    background_full_reindex_generation_ = background_generation_;
     // Largest first; see extra_files_by_size_.  Falls back to filelist order for
     // a caller that set extra_files_ without it.
     const auto& queue_order =
         extra_files_by_size_.size() == extra_files_.size() ? extra_files_by_size_ : extra_files_;
     for (const auto& path : queue_order)
-        queue_background_file_locked(path, /*front=*/false);
-    start_background_indexer_locked();
-    background_cv_.notify_all();
-}
-
-void Analyzer::schedule_background_project_publish_locked() const {
-    background_publish_requested_ = true;
-    background_publish_due_time_ = Clock::now() +
-        std::chrono::milliseconds(
-            read_waiters_ > 0 ? 0 : std::max(0, background_publish_debounce_ms_));
-    start_background_indexer_locked();
-    background_cv_.notify_all();
+        indexer_.queue(path, /*front=*/false);
+    indexer_.wake();
 }
 
 /// One file taken off the queue by a worker, and what is owed for it.
-struct Analyzer::IndexJob {
-    std::string path;
+struct Analyzer::IndexJob : BackgroundIndexer::Turn {
     std::string uri;
     std::vector<OpenTextOverlay> open_overlays;
     /// The buffer, when the file is open.
     std::shared_ptr<const DocumentState> live_doc;
     /// Held across the parse.
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
-    uint64_t generation = 0;
-    /// Whether this worker took the burst's warmup file; see
-    /// background_warmup_generation_.
-    bool warmup_owner = false;
-    /// Whether this worker's file is still in background_active_files_.
-    bool counted_active = false;
     /// Filelist entries this worker took off the queue to parse as headers;
     /// see ListedHeader::Adopted.  Emptied once they are committed, so any
     /// left at the end were discarded and go back on the queue.
@@ -11101,7 +11014,8 @@ struct Analyzer::ParsedProjectFile {
 };
 
 void Analyzer::background_index_loop() const {
-    while (!background_stop_.load()) {
+    apply_background_thread_nice(kBackgroundIndexNiceValue);
+    while (!indexer_.stopping()) {
         IndexJob job;
         if (!take_index_job(job))
             continue;
@@ -11130,46 +11044,52 @@ void Analyzer::background_index_loop() const {
             std::cerr << "[lazyverilog] background index of " << job.path << " failed\n";
         }
 
-        if (job.counted_active || job.warmup_owner || !job.adopted_paths.empty()) {
+        if (job.owes_release() || !job.adopted_paths.empty()) {
             std::lock_guard<std::mutex> lock(map_mutex_);
             requeue_adopted_locked(job);
-            finish_index_job_locked(job);
+            indexer_.finish(job);
         }
     }
 }
 
 bool Analyzer::take_index_job(IndexJob& job) const {
     std::unique_lock<std::mutex> lock(map_mutex_);
-    background_cv_.wait(lock, [&] {
-        return background_stop_.load() || !background_pending_files_.empty() ||
-               background_publish_requested_ || background_expansion_requested_;
-    });
-    if (background_stop_.load())
+    switch (indexer_.next(lock, job)) {
+    case BackgroundIndexer::Next::Again:
         return false;
-
-    if (background_publish_requested_ && background_pending_files_.empty()) {
+    case BackgroundIndexer::Next::Publish:
         publish_project_index(lock);
         return false;
-    }
-    if (background_expansion_requested_ && background_pending_files_.empty()) {
+    case BackgroundIndexer::Next::ExpandNames:
         expand_project_names(lock);
         return false;
-    }
-    if (!pass_preload_gate(lock) || !pass_warmup_gate(lock, job))
+    case BackgroundIndexer::Next::Preload: {
+        const auto preload_generation = indexer_.generation();
+        lock.unlock();
+        // The gate is armed, so anything thrown out of here would leave
+        // every other worker parked in BackgroundIndexer::next()
+        // forever -- and, on the way, take the process down: this is a
+        // thread function with nothing above it to catch.  A preload
+        // that fails is a cache miss, which is the behaviour this
+        // server had before the cache existed.
+        try {
+            preload_cached_shards(preload_generation);
+        } catch (const std::exception& e) {
+            std::cerr << "[lazyverilog] index cache preload failed: " << e.what() << "\n";
+        } catch (...) {
+            std::cerr << "[lazyverilog] index cache preload failed\n";
+        }
+        lock.lock();
+        indexer_.end_preload(preload_generation);
+        // The preload may have emptied the queue outright, which is the whole
+        // point on an unchanged project.
         return false;
+    }
+    case BackgroundIndexer::Next::File:
+        break;
+    }
 
-    job.path = std::move(background_pending_files_.front());
-    background_pending_files_.pop_front();
-    // Drop membership before parsing, not after committing: an edit that
-    // lands while this parse is in flight must be able to re-queue the
-    // file rather than be swallowed as a duplicate.
-    background_pending_set_.erase(job.path);
-    const auto path = normalize_filesystem_path(job.path);
-    job.path = path.string();
-    background_active_files_.push_back(job.path);
-    job.counted_active = true;
-    job.uri = uri_from_path(path);
-    job.generation = background_generation_;
+    job.uri = uri_from_path(job.path);
     // A pointer copy, not two vector copies: this is the lock every request
     // handler contends for.  The job keeps one table for its whole parse.
     job.parse_inputs = parse_inputs_;
@@ -11198,17 +11118,6 @@ bool Analyzer::take_index_job(IndexJob& job) const {
 }
 
 void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
-    const auto now = Clock::now();
-    if (background_publish_due_time_ > now) {
-        const auto due = background_publish_due_time_; // read unlocked while waiting
-        background_cv_.wait_until(lock, due, [&] {
-            return background_stop_.load() || !background_pending_files_.empty() ||
-                   background_publish_due_time_ <= Clock::now();
-        });
-        return;
-    }
-
-    background_publish_requested_ = false;
     // Only the shard list is gathered under map_mutex_.  The maps
     // are built from it with the lock released: they cost O(all
     // shards) per publish -- 16-20 ms at 7400 shards, once per
@@ -11219,7 +11128,6 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
     auto input = project_index_publish_input_locked();
     const auto epoch = ++project_index_snapshot_epoch_;
     const auto files_stored = input.files_stored;
-    ++background_publish_building_;
     log_perf(std::string("project_index_publish_locked ") +
                  (input.base ? "patches=" + std::to_string(input.patches.size())
                              : "shards=" + std::to_string(input.shards.size())),
@@ -11238,7 +11146,7 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
     bool installed = false;
     if (!snapshot) {
         shards_.gather_all_again();
-        schedule_background_project_publish_locked();
+        indexer_.request_publish();
     } else if (epoch == project_index_snapshot_epoch_) {
         // Otherwise a later publish or a clear moved the epoch while
         // this one built: installing it would put back what the
@@ -11250,7 +11158,7 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
         publish_callback = project_index_publish_callback_;
         installed = true;
     }
-    background_cv_.notify_all();
+    indexer_.notify();
     lock.unlock();
     if (installed)
         refresh_project_names();
@@ -11267,8 +11175,7 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
     // idle expects a replaced shard to be gone, and every open file
     // it has parsed again to say so.
     lock.lock();
-    --background_publish_building_;
-    background_cv_.notify_all();
+    indexer_.end_building();
     lock.unlock();
     // The queue has drained, so this burst is over.  Dropping the
     // header text here keeps the cache from outliving the work it
@@ -11287,140 +11194,35 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
 }
 
 void Analyzer::expand_project_names(std::unique_lock<std::mutex>& lock) const {
-    // Counted as building, for a waiter to find it done.
-    background_expansion_requested_ = false;
-    ++background_publish_building_;
     auto states = parsed_buffers_locked();
     const auto inputs = parse_inputs_;
     lock.unlock();
     project_names(states, extra_index_snapshot_ptr(), inputs, Expand::All);
     states.clear();
     lock.lock();
-    --background_publish_building_;
+    indexer_.end_building();
     const auto publish_callback = project_index_publish_callback_;
-    background_cv_.notify_all();
     lock.unlock();
     // What was shown without these files is asked for again.
     if (publish_callback)
         publish_callback();
 }
 
-bool Analyzer::pass_preload_gate(std::unique_lock<std::mutex>& lock) const {
-    // Cache-preload gate.  One worker asks the on-disk cache which
-    // files are unchanged and installs their shards; the rest wait,
-    // because a worker that starts parsing a file the preload was about
-    // to satisfy has already spent what the cache exists to save.
-    if (index_cache_storage_ &&
-        background_preload_generation_ != background_generation_) {
-        if (background_preload_running_) {
-            background_cv_.wait(lock, [&] {
-                return background_stop_.load() || !background_preload_running_ ||
-                       background_preload_generation_ == background_generation_;
-            });
-            return false;
-        }
-        background_preload_running_ = true;
-        const auto preload_generation = background_generation_;
-        lock.unlock();
-        // The gate is armed, so anything thrown out of here would leave
-        // every other worker parked on `background_preload_running_`
-        // forever -- and, on the way, take the process down: this is a
-        // thread function with nothing above it to catch.  A preload
-        // that fails is a cache miss, which is the behaviour this
-        // server had before the cache existed.
-        try {
-            preload_cached_shards(preload_generation);
-        } catch (const std::exception& e) {
-            std::cerr << "[lazyverilog] index cache preload failed: " << e.what() << "\n";
-        } catch (...) {
-            std::cerr << "[lazyverilog] index cache preload failed\n";
-        }
-        lock.lock();
-        background_preload_running_ = false;
-        background_preload_generation_ = preload_generation;
-        background_cv_.notify_all();
-        // Back to the top: the preload may have emptied the queue
-        // outright, which is the whole point on an unchanged project.
-        return false;
-    }
-    return true;
-}
-
-bool Analyzer::pass_warmup_gate(std::unique_lock<std::mutex>& lock, IndexJob& job) const {
-    // Warmup gate: one worker takes the first file of a burst alone, so
-    // whatever it `include`s has a shard and a directives-only
-    // projection before the rest of the queue is released.  Without it
-    // the number of files that re-parse the whole header is whatever the
-    // scheduler allows -- measured on a 4-core box as 1 file on a
-    // single-core slice, 9-12 idle and 35 of 60 under load.
-    //
-    // The cost is bounded at exactly one file: a worker never waits for
-    // a second one, so a project whose first file `include`s nothing
-    // pays one file's parse of lost parallelism and no more.  On a
-    // single-worker slice -- the HPC target -- there is nothing to gate
-    // and the wait is never entered.
-    if (background_warmup_generation_ != background_generation_) {
-        if (background_warmup_running_) {
-            background_cv_.wait(lock, [&] {
-                return background_stop_.load() || !background_warmup_running_ ||
-                       background_warmup_generation_ == background_generation_;
-            });
-            return false;
-        }
-        background_warmup_running_ = true;
-        job.warmup_owner = true;
-    }
-    return true;
-}
-
-void Analyzer::finish_index_job_locked(IndexJob& job) const {
-    release_warmup_locked(job);
-    release_active_locked(job);
-    background_cv_.notify_all();
-}
-
-void Analyzer::release_active_locked(IndexJob& job) const {
-    if (!job.counted_active)
-        return;
-    job.counted_active = false;
-    background_active_files_.erase(std::find(background_active_files_.begin(),
-                                             background_active_files_.end(), job.path));
-    // ProjectIndex is an immutable view derived from per-file shards.
-    // Do not publish after every single file while the initial .f cache
-    // is warming: that would repeatedly notify downstream features for
-    // partially warmed snapshots.  Request one debounced publish only
-    // after the queue drains so [design].project_index_publish_debounce_ms
-    // applies consistently to disk-backed reindex and live edit paths.
-    // With several workers draining the queue, "drained" also requires
-    // that no sibling worker is still parsing a file.  Decided here,
-    // however this file ended: the last one may be one that is not there.
-    if (background_pending_files_.empty() && background_active_files_.empty())
-        schedule_background_project_publish_locked();
-}
-
-void Analyzer::release_warmup_locked(IndexJob& job) const {
-    if (!job.warmup_owner)
-        return;
-    job.warmup_owner = false;
-    background_warmup_running_ = false;
-    background_warmup_generation_ = job.generation;
-}
-
 void Analyzer::requeue_discarded_locked(const IndexJob& job,
                                         const std::vector<std::string>& claims) const {
-    const auto reindexed = background_full_reindex_generation_;
+    const auto reindexed = indexer_.full_reindex_generation();
     if (reindexed == std::numeric_limits<uint64_t>::max() || reindexed <= job.generation) {
         for (const auto& header_uri : claims)
             shards_.drop_claim(header_uri);
     }
     if (extra_file_set_.contains(job.path) || docs_.contains(job.uri))
-        queue_background_file_locked(job.path, /*front=*/true);
+        indexer_.queue(job.path, /*front=*/true);
 }
 
 void Analyzer::requeue_adopted_locked(IndexJob& job) const {
     for (auto& path : job.adopted_paths) {
         if (extra_file_set_.contains(path))
-            queue_background_file_locked(std::move(path), /*front=*/true);
+            indexer_.queue(std::move(path), /*front=*/true);
     }
     job.adopted_paths.clear();
 }
@@ -11437,7 +11239,7 @@ void Analyzer::index_open_buffer(IndexJob& job) const {
     bool to_announce = false;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (job.generation == background_generation_) {
+        if (job.generation == indexer_.generation()) {
             if (commit_parse_locked(job.live_doc, reparsed_live_doc))
                 update_extra_cache_for_live_state_locked(reparsed_live_doc,
                                                          std::move(live_index));
@@ -11479,7 +11281,7 @@ void Analyzer::index_open_buffer(IndexJob& job) const {
             own_readings.insert(header.uri);
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (job.generation == background_generation_ && !built_headers.empty()) {
+        if (job.generation == indexer_.generation() && !built_headers.empty()) {
             for (auto& header : built_headers) {
                 if (header.stands_alone)
                     shards_.set_stands_alone(header.uri);
@@ -11492,9 +11294,9 @@ void Analyzer::index_open_buffer(IndexJob& job) const {
             }
             invalidate_extra_snapshots_locked();
         }
-        if (job.generation != background_generation_ && !headers_to_build.empty())
+        if (job.generation != indexer_.generation() && !headers_to_build.empty())
             requeue_discarded_locked(job, headers_to_build);
-        finish_index_job_locked(job);
+        indexer_.finish(job);
     }
 }
 
@@ -11516,9 +11318,9 @@ bool Analyzer::parse_project_file(IndexJob& job, ParsedProjectFile& file) const 
                                               &background_header_texts_, job.generation,
                                               /*collect_diagnostics=*/false,
                                               /*restrict_index_to_own_file=*/true);
-    if (background_stop_.load() || !file.state || !file.state->tree) {
+    if (indexer_.stopping() || !file.state || !file.state->tree) {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        finish_index_job_locked(job);
+        indexer_.finish(job);
         return false;
     }
 
@@ -11555,9 +11357,9 @@ bool Analyzer::parse_project_file(IndexJob& job, ParsedProjectFile& file) const 
 
 bool Analyzer::commit_file_shard(IndexJob& job, ParsedProjectFile& file) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    if (job.generation != background_generation_) {
+    if (job.generation != indexer_.generation()) {
         requeue_discarded_locked(job, {});
-        finish_index_job_locked(job);
+        indexer_.finish(job);
         return false;
     }
 
@@ -11616,8 +11418,7 @@ bool Analyzer::commit_file_shard(IndexJob& job, ParsedProjectFile& file) const {
                     continue;
                 }
                 file.listed_headers.emplace(dependency, ListedHeader::KnownFragment);
-            } else if (background_pending_set_.erase(listed->second) > 0) {
-                std::erase(background_pending_files_, listed->second);
+            } else if (indexer_.unqueue(listed->second)) {
                 file.listed_headers.emplace(dependency, ListedHeader::Adopted);
                 job.adopted_paths.push_back(listed->second);
             }
@@ -11656,13 +11457,13 @@ void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
                                     std::vector<BuiltHeaderShard>& built_headers) const {
     const auto& inputs = *file.inputs;
     std::lock_guard<std::mutex> lock(map_mutex_);
-    if (job.generation != background_generation_ && !file.headers_to_build.empty())
+    if (job.generation != indexer_.generation() && !file.headers_to_build.empty())
         requeue_discarded_locked(job, file.headers_to_build);
     // Committed below, or discarded and so put back on the queue.
-    if (job.generation != background_generation_)
+    if (job.generation != indexer_.generation())
         requeue_adopted_locked(job);
     job.adopted_paths.clear();
-    if (job.generation == background_generation_ && !built_headers.empty()) {
+    if (job.generation == indexer_.generation() && !built_headers.empty()) {
         for (auto& header : built_headers) {
             if (header.stands_alone)
                 shards_.set_stands_alone(header.uri);
@@ -11688,7 +11489,7 @@ void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
                 // Last: a header both read is better built for this
                 // one, whose macros and package it may need.
                 if (closed && !committed)
-                    queue_background_file_locked(listed->second, /*front=*/false);
+                    indexer_.queue(listed->second, /*front=*/false);
                 if (committed) {
                     put_file_shard_locked(header.uri, StoredShard{
                         .path = listed->second,
@@ -11742,7 +11543,7 @@ void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
         invalidate_extra_snapshots_locked();
     }
 
-    release_warmup_locked(job);
+    indexer_.release_warmup(job);
 
     // Claim the shard writes below while still holding map_mutex_.  The
     // handover happens in queue_shard_writes(), but the wake that follows the
@@ -11760,8 +11561,8 @@ void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
         index_cache_writer_.reserve(reserved);
     }
 
-    release_active_locked(job);
-    background_cv_.notify_all();
+    indexer_.release_active(job);
+    indexer_.notify();
 }
 
 void Analyzer::queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) const {
@@ -12016,5 +11817,5 @@ void Analyzer::update_extra_cache_for_live_state_locked(std::shared_ptr<const Do
     // instead of merging synchronously on the edit/open path; this preserves the
     // HPC-friendly rule that request/edit handlers do not rebuild whole-project
     // state inline.
-    schedule_background_project_publish_locked();
+    indexer_.request_publish();
 }

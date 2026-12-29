@@ -4,8 +4,8 @@
 
 `initialize` → `load_config` + `load_vcode` (cheap, synchronous) →
 `Analyzer::set_project_config` clears caches, bumps the generation, and fills
-`background_pending_files_` with every filelist entry → a **pool** of
-`background_indexers_` threads pops paths concurrently → per file: fresh
+`BackgroundIndexer`'s queue with every filelist entry → a **pool** of
+`BackgroundIndexer` threads pops paths concurrently → per file: fresh
 `SourceManager`, `SyntaxTree::fromFile`, `SyntaxIndex::build(Declarations)`,
 diagnostic collection → shard committed into `ShardStore::files()` → one debounced
 `ProjectIndexSnapshot` publish after the queue drains *and* every worker goes
@@ -846,7 +846,7 @@ reparses per keystroke; ten characters queued 3000.  The same commit path bumps
 cache — and re-arms the publish debounce, so a fast typist could keep the
 project index from ever republishing.
 
-`queue_background_file_locked()` now keeps a membership set beside the deque.  A
+`BackgroundIndexer::queue()` keeps a membership set beside the deque.  A
 path leaves the set when a worker *pops* it rather than when the parse commits,
 so an edit that lands mid-parse still re-queues the file.
 

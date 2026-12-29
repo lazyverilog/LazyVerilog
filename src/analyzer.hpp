@@ -2,6 +2,7 @@
 #include "document_state.hpp"
 #include "filelist.hpp"
 #include "index_cache.hpp"
+#include "background_indexer.hpp"
 #include "index_cache_writer.hpp"
 #include "shard_store.hpp"
 #include "parse_inputs.hpp"
@@ -11,7 +12,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
-#include <deque>
 #include <functional>
 #include <limits>
 #include <map>
@@ -1045,17 +1045,11 @@ class Analyzer {
     /// `include`s it, and forget what their trees gave.  Returns whether
     /// anything was queued; the caller bumps the generation and wakes the pool.
     bool read_as_header_again_locked(const std::string& uri) const;
-    /// Append @p path to the background queue unless it is already waiting.
-    /// @p front puts it ahead of the cold-start filelist backlog, which is what
-    /// edit-driven refreshes want.
-    void queue_background_file_locked(std::string path, bool front) const;
     /// enqueue_parse(), skipped (returning 0) unless @p expected is null or
     /// the buffer still has its text.
     uint64_t enqueue_parse_if_current(const std::string& uri, std::string text,
                                       const DocumentState* expected);
-    void start_background_indexer_locked() const;
     void schedule_background_reindex_locked() const;
-    void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
     /// The buffer has another text or is closed: what followed from the edit
     /// before is not to be done any more.  One more parse of its text ends nothing.
@@ -1084,26 +1078,10 @@ class Analyzer {
     /// Waits for work.  Whether there is a file for @p job: what is due once the queue
     /// is empty, or before it is released, is done here, and the loop asks again.
     bool take_index_job(IndexJob& job) const;
-    /// Publishes the project index once it is due.  Returns unlocked if it did.
+    /// Publishes the project index.  Returns unlocked.
     void publish_project_index(std::unique_lock<std::mutex>& lock) const;
-    /// What background_expansion_requested_ asks for.  Returns unlocked.
+    /// What BackgroundIndexer::request_expansion() asks for.  Returns unlocked.
     void expand_project_names(std::unique_lock<std::mutex>& lock) const;
-    /// Whether the worker may go on to take a file; if not, it is to look again.
-    bool pass_preload_gate(std::unique_lock<std::mutex>& lock) const;
-    bool pass_warmup_gate(std::unique_lock<std::mutex>& lock, IndexJob& job) const;
-    /// Both releases, and the wake.
-    void finish_index_job_locked(IndexJob& job) const;
-    /// Give the active-file count back, at most once.  Paired with the
-    /// warmup release rather than folded into it: the shard-write reservation
-    /// of commit_header_shards() has to be countable *before* the decrement's
-    /// wake, so the two do not always happen at the same point.
-    void release_active_locked(IndexJob& job) const;
-    /// Release the warmup gate.  Must run on every path that ends a job,
-    /// or the workers waiting in pass_warmup_gate() never wake.  Recording this
-    /// worker's own generation rather than the current one is deliberate: if the
-    /// generation moved on while this file was parsing, the gate stays armed for
-    /// the new burst.
-    void release_warmup_locked(IndexJob& job) const;
     /// A generation bump means this parse's result must not be committed,
     /// but this file was popped from the queue before the bump, so nothing
     /// else will parse it again: the bump only re-queues what it changed.
@@ -1130,7 +1108,7 @@ class Analyzer {
                               std::vector<BuiltHeaderShard>& built_headers) const;
     void queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) const;
     /// Install every shard the on-disk cache can still vouch for and drop those
-    /// files from @p background_pending_files_.  Runs on one worker with
+    /// files from the indexer's queue.  Runs on one worker with
     /// map_mutex_ released: it reads and hashes files.
     void preload_cached_shards(uint64_t generation) const;
     /// Record @p index for @p uri, keyed on what it was built from.  @p extra
@@ -1393,31 +1371,6 @@ class Analyzer {
     mutable uint64_t project_index_files_stored_{0};
     mutable uint64_t project_index_files_published_{0};
 
-    // clangd-style background index state.
-    //
-    // The map mutex protects both the foreground document shards and this
-    // background queue.  The worker copies one path + config snapshot, releases
-    // the mutex while slang parses that file, then reacquires it only to commit
-    // the resulting per-file shard.  This keeps the LSP request path from
-    // blocking behind a full .f parse.
-    mutable std::condition_variable_any background_cv_;
-    mutable std::deque<std::string> background_pending_files_;
-    // Membership mirror for background_pending_files_.  Include fanout queues
-    // one entry per dependent file per commit, so editing a widely included
-    // header would otherwise append the same path once per keystroke.  A path
-    // leaves the set when a worker pops it, so an edit that lands mid-parse
-    // still re-queues the file.
-    mutable std::unordered_set<std::string> background_pending_set_;
-    // The files the workers are parsing now, one entry per worker: a file
-    // queued again meanwhile can be here twice.
-    mutable std::vector<std::string> background_active_files_;
-    mutable bool background_publish_requested_{false};
-    /// Expand::Known left files out; see project_names().
-    mutable bool background_expansion_requested_{false};
-    // Publishes building their snapshot with map_mutex_ released; idle waits
-    // for them, so a waiter reads the snapshot they install and no longer
-    // finds the one it replaced alive.
-    mutable int background_publish_building_{0};
     // An open file was parsed, and what follows from that is still to be done
     // or queued: its shard, the files that include it, the open headers it
     // includes.  Set with the new tree, cleared once all of it is queued.
@@ -1427,53 +1380,12 @@ class Analyzer {
     /// them in, whoever parsed; the worker takes them out, so whoever else parsed
     /// queues the buffer for it.
     mutable std::unordered_set<std::string> unannounced_parses_;
-    mutable int background_publish_debounce_ms_{0};
     /// Requests in wait_until_read(): while there are any, nothing is debounced.
     mutable std::atomic<int> read_waiters_{0};
     std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
-    mutable std::chrono::steady_clock::time_point background_publish_due_time_{};
-    mutable uint64_t background_generation_{0};
-    // Cold-burst warmup gate.
-    //
-    // A shared header is only discovered by parsing a file that `include`s it,
-    // and its directives-only projection is only installed once its own shard
-    // exists (see build_header_shards).  Every worker that starts a file before
-    // that lands re-parses the whole header, so how much the projection saves is
-    // decided by how many files slip through that window -- a scheduling race,
-    // not a bound.  Letting one worker take the first file of a burst by itself
-    // closes the window: the others wait exactly the time they would otherwise
-    // have spent each re-reading the same header.
-    //
-    // Keyed by generation rather than a flag, so the gate re-arms wherever the
-    // generation is bumped.  That is what a changed header needs: it drops the
-    // header's shard and re-queues every includer, so the projection has to be
-    // rebuilt before that fan-out is released.
-    mutable uint64_t background_warmup_generation_{std::numeric_limits<uint64_t>::max()};
-    mutable bool background_warmup_running_{false};
-    // Cache-preload gate, ahead of the warmup gate and shaped the same way.
-    //
-    // A burst first asks the on-disk cache which of its files are unchanged
-    // since the last launch, installs those shards, and drops them from the
-    // queue; only what is left is parsed.  One worker does it while the others
-    // wait, for the same reason the warmup gate exists -- a worker that starts
-    // parsing a file the preload was about to satisfy has already paid the cost
-    // the cache is there to avoid.
-    //
-    // Keyed by generation, so a config reload re-runs it: new defines or
-    // include directories change what every shard's key hashes to.
-    mutable uint64_t background_preload_generation_{std::numeric_limits<uint64_t>::max()};
-    mutable bool background_preload_running_{false};
-    // The generation of the last burst that queued the *whole* filelist.
-    //
-    // Only such a burst can say which shards are live: its preload walks every
-    // configured file, so a shard the sweep does not see named is genuinely
-    // unreferenced.  An incremental burst -- the one or two includers an edited
-    // header re-queues -- knows about those files and nothing else, so its
-    // "live" set is two entries out of thousands and a sweep run against it
-    // reads and stats every other shard in the directory to prove it should
-    // keep them.  That is one full directory sweep per keystroke on a shared
-    // header; see preload_cached_shards().
-    mutable uint64_t background_full_reindex_generation_{std::numeric_limits<uint64_t>::max()};
+    /// Which files are to be indexed, whose turn it is, and the threads.  Guarded by
+    /// map_mutex_, which it waits with.
+    mutable BackgroundIndexer indexer_{[this] { background_index_loop(); }, read_waiters_};
     /// Where each file's shards go.  Shared with the server, which resolves the
     /// same roots to answer config lookups, and held by shared_ptr because a
     /// queued shard write outlives the config reload that replaced it.
@@ -1549,9 +1461,6 @@ private:
     // Its own mutex too.  Which macros the files that `include` a header define
     // before it, for every header parsed on its own.
     std::shared_ptr<class IncluderWalkCache> includer_walks_;
-
-    mutable std::vector<std::thread> background_indexers_;
-    mutable std::atomic<bool> background_stop_{false};
 
     struct VersionedSemanticDiags {
         uint64_t version{0};

@@ -1319,7 +1319,7 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
     definitions.find(lacking);
     std::vector<std::shared_ptr<const ExpandedNames>> now(lacking.size());
     in_parallel(lacking.size(), [&](size_t i) {
-        if (background_stop_.load())
+        if (indexer_.stopping())
             return;
         auto& file = *lacking[i];
         const auto before = definitions.of(file);
@@ -1497,9 +1497,7 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
     }
     if (left) {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        background_expansion_requested_ = true;
-        start_background_indexer_locked();
-        background_cv_.notify_all();
+        indexer_.request_expansion();
     }
     return names;
 }
