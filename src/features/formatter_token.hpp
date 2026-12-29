@@ -671,11 +671,11 @@ enum class CommentLead {
 
 struct CommentFacts {
     CommentRole role{CommentRole::None};
-    // Nothing followed the comment on its source line.  With `role` and `lead` this is
-    // the whole of what comment placement may know about the original layout:
-    // `a, /* x */` at the end of a line describes `a`, while `a, /* x */ b`
-    // leads `b`.
-    bool ends_line{false};
+    // It trails a `,` and nothing followed it on its source line: `a, /* x */` at the
+    // end of a line describes `a`, while `a, /* x */ b` leads `b`.  So the line ends
+    // after it in the output too.  With `role` and `lead` this is the whole of what
+    // comment placement may know about the original layout.
+    bool ends_item{false};
     CommentLead lead{CommentLead::None};
     // Where an own-line block comment spanning lines began on its source line, in
     // characters.  Its later lines are laid out relative to that column, so
@@ -1066,6 +1066,26 @@ inline size_t prev_code(const TokenStream& tokens, size_t before) {
             return i;
     }
     return npos;
+}
+
+inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
+    end = std::min(end, tokens.size());
+    for (size_t i = first; i < end; ++i)
+        if (is_code_token(tokens[i]))
+            return i;
+    return npos;
+}
+
+// The code token before `i` / the first one in [first, end), for a decision
+// about layout: a width or a column, where a line breaks, the shape of an
+// item inside a list already classified, or the spacing a neighbour's facts
+// ask for.  Neither stops at a line end.  What a token is -- its role, its
+// bracket's kind -- is a SyntaxPass fact, which a consumer reads; a consumer
+// walks to a neighbour only through these and bracket_owner(), so the test
+// "invariant: consumers do not classify tokens" can tell the two apart.
+inline size_t layout_prev(const TokenStream& tokens, size_t i) { return prev_code(tokens, i); }
+inline size_t layout_next(const TokenStream& tokens, size_t first, size_t end) {
+    return next_code(tokens, first, end);
 }
 
 // Does the `{` at `brace` open a randomize's inline constraints, `with {` or

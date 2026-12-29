@@ -642,6 +642,69 @@ TEST_CASE("line breaker: a break after a block comment", "[formatter][line-break
     CHECK(format_source(once, opts) == once);
 }
 
+// A comment that ends a line after a comma describes the item before the comma, so the line
+// ends after it whatever the limit: joined, it would read as the next item's (issue #430).
+TEST_CASE("line breaker: a comment that ends its item's line still ends it", "[formatter][line-breaker]") {
+    struct Case {
+        const char* what;
+        int limit;
+        std::string input;
+        std::string expected;
+    };
+    const std::vector<Case> cases = {
+        {"in a concatenation that would fit", 60,
+         "assign result = base_value + {upper_q[3:0], /* the state */\nstate_next};\n",
+         "  assign result =\n"
+         "             base_value + {upper_q[3:0], /* the state */\n"
+         "                           state_next};\n"},
+        {"in a declaration, with no limit", 0, "logic a, /* first */\nb;\n",
+         "  logic a, /* first */\n"
+         "      b;\n"},
+        {"in a call", 0, "assign y = foo(a, /* first */\nb);\n",
+         "  assign y = foo(\n"
+         "               a, /* first */\n"
+         "               b\n"
+         "             );\n"},
+        {"after an empty item", 0, "sub u(a, , /* k */ /* l */\nb);\n",
+         "  sub u(\n"
+         "    a,\n"
+         "    , /* k */ /* l */\n"
+         "    b\n"
+         "  );\n"},
+        // With code after it the comment is the next item's, and the list joins as before.
+        {"one with code after it", 0, "logic a, /* second */ b;\nassign y = {a, /* second */ b};\n",
+         "  logic a, /* second */ b;\n"
+         "  assign y = {a, /* second */ b};\n"},
+        {"between case labels, as in any list", 0,
+         "always_comb case (e) a,\n/*k*/ /*l*/ b, /* m */\nc: x = 1; endcase\n",
+         "  always_comb\n"
+         "    case (e)\n"
+         "      a,\n"
+         "      /*k*/ /*l*/ b, /* m */\n"
+         "      c: x = 1;\n"
+         "    endcase\n"},
+        // Each label's later lines continue it, whichever line of the labels it starts.
+        {"between case labels", 20,
+         "always_comb case (e) b, /* z */ eeeeeeeeeeee & bbbbbbbbbbbbb, // y\ncccccccccccc & ddddddddd: x = 1; endcase\n",
+         "  always_comb\n"
+         "    case (e)\n"
+         "      b,\n"
+         "      /* z */ eeeeeeeeeeee &\n"
+         "                  bbbbbbbbbbbbb, // y\n"
+         "      cccccccccccc &\n"
+         "          ddddddddd:\n"
+         "        x = 1;\n"
+         "    endcase\n"},
+    };
+    for (const Case& c : cases) {
+        INFO(c.what);
+        const FormatOptions opts = limit_options(c.limit);
+        const std::string once = format_source("module m;\n" + c.input + "endmodule\n", opts);
+        CHECK(once == "module m;\n" + c.expected + "endmodule\n");
+        CHECK(format_source(once, opts) == once);
+    }
+}
+
 // A block comment after an operator belongs to the operand after it, so a line that
 // ends between the two ends before the comment, as clang-format 18 has it (issue #414).
 TEST_CASE("line breaker: a line ends before a block comment that leads an operand", "[formatter][line-breaker]") {

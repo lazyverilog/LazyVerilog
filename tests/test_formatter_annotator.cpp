@@ -480,7 +480,7 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.topology.after_subroutine_keyword == y.topology.after_subroutine_keyword);
         CHECK(x.topology.named_item_list == y.topology.named_item_list);
         CHECK(x.comment.role == y.comment.role);
-        CHECK(x.comment.ends_line == y.comment.ends_line);
+        CHECK(x.comment.ends_item == y.comment.ends_item);
         CHECK(x.comment.source_column == y.comment.source_column);
     }
 }

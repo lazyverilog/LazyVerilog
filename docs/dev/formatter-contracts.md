@@ -60,13 +60,14 @@ libraries: macOS once ran other configs than Linux and Windows.
 | align-off-grid | with `tab_align`, an aligned column is a multiple of `indent_size`, from the left margin. A `,` no aligner places is not seen |
 | align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column touches at least one member of its block: some line has only one blank (or its own spacing) before it -- or a line of the block without that column fills the section before it (`input alu_op_e op_i` sets where `[7:0]` starts on the `logic` lines; the longest port name sets where `[16]` starts; the last enum name has no `,`). The lines of one list are one block, up to a line of it still past `column_limit`; the later lines of a broken statement or declaration end one |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
-| comment-role | a comment read back from the output is own-line or trailing as it was formatted (`ends_line` may change: a list joined onto one line ends no line after `/* c */`) |
+| comment-role | a comment read back from the output is own-line or trailing as it was formatted and one that describes the item before its comma (`a, /* c */` at a line's end, `ends_item`) still ends its line |
 
 SyntaxPass decides a comment's role, and once the operators' roles are known,
 which comments are an operand's (`mark_operand_comments()`); `formatter_breaks.hpp` is the only
 reader among the passes (`formatter.cpp`'s safety net compares the comment
 kinds of input and output). It says what the role means for the lines around the comment: an
-own-line comment starts and ends its line, a trailing `//` ends its line, a
+own-line comment starts and ends its line, a trailing `//` and a `/* */` that
+ends its source line after a comma (`ends_item`) end their line, a
 break after a token goes after the comments that trail it, and a block comment
 with code after it leads the next list item. One between an operator and its
 operand (`a + /* x */ b`) is the operand's (`CommentLead::Operand`): the line
