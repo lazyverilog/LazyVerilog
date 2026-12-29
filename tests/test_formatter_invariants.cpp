@@ -723,8 +723,8 @@ void check_align_limit(const Rendered& r, const CorpusFile& f, const RunConfig& 
 // line or trailing.  The output must give every comment the role it was
 // formatted with; read again, one that moved from a line's end to its start
 // formats differently, which is how comment layouts failed to settle in one
-// run.  Whether a break followed (`ends_line`) may change: a list kept on
-// one line joins `/* c */` and the item after it, and reads back the same.
+// run.  One that describes the item before its comma (`ends_item`) must still
+// end its line, or it reads back as the next item's.
 void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     svfmt::TokenStream again = svfmt::TokenCollector(r.text, c.opts).collect();
     svfmt::SyntaxPass syntax;
@@ -743,6 +743,9 @@ void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig
             rep.add("comment-role", f, c, line,
                     "`" + r.tokens[i].lex.text + "` formatted " + name(was.role) + ", reads back " +
                         name(now.role) + ": " + r.lines[line]);
+        if (was.ends_item && !now.ends_item)
+            rep.add("comment-role", f, c, line,
+                    "`" + r.tokens[i].lex.text + "` no longer ends its item's line: " + r.lines[line]);
     }
 }
 
@@ -1569,7 +1572,7 @@ std::string source_line(const std::string& s, size_t pos) {
 
 // What a comment is and where the lines around it break is decided in
 // formatter_breaks.hpp: no other formatter source reads a comment's role, its
-// ends_line, or whether it is a `//` or a block comment.  Whether a token is a
+// ends_item, or whether it is a `//` or a block comment.  Whether a token is a
 // comment at all (`comment_kind` against None) is free to ask.
 TEST_CASE("invariant: only the break API reads a comment's kind and role", "[formatter][invariants]") {
     using namespace consumer_guard;
@@ -1592,7 +1595,7 @@ TEST_CASE("invariant: only the break API reads a comment's kind and role", "[for
     // see an alias of the kind's type, a kind passed in as a value, a pass that
     // looks at the comment's text or at `ends_source_line` on a comment, nor a
     // file outside that name pattern.
-    const std::regex reads("\\bCommentRole\\b|\\bCommentFacts\\b|\\bcomment\\s*\\.\\s*(role|ends_line)\\b|"
+    const std::regex reads("\\bCommentRole\\b|\\bCommentFacts\\b|\\bcomment\\s*\\.\\s*(role|ends_item)\\b|"
                            "\\bimmutable\\s*\\.\\s*comment\\b(?!\\s*\\.\\s*source_column\\b)|"
                            "\\bcomment_kind\\b(?!\\s*[!=]=\\s*CommentLexemeKind::None\\b)|"
                            "\\bCommentLexemeKind::(Line|Block)\\b");

@@ -9146,7 +9146,7 @@ endmodule
     CHECK(format_stable(input) == expected);
     // Between two connections: the comments the input ended a line with
     // stay at that line's end, and the ones that lead a connection lead it
-    // on its line.  A comma kept in front of its item keeps them too.
+    // on its line.  So does one after a comma kept in front of its item.
     const std::string ports = R"SV(module m;
   sub u_i (.a(a), /* a */ /* b */
            .b(b), /* c */
@@ -9166,7 +9166,8 @@ endmodule
   );
   sub #(
     .P0(0) // l
-    , /* a */ .P1(1)
+    , /* a */
+    .P1(1)
   ) u_l(
     .c(c)
   );

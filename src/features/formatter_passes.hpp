@@ -282,8 +282,6 @@ inline bool is_covergroup_sample_function_header(const TokenStream& tokens, size
     return false;
 }
 
-inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
-
 // A `function`/`task` that is only a prototype, or a `typedef class`.  The
 // qualifiers that make a prototype sit between the keyword and the previous
 // item boundary: `extern`, `pure virtual`, `import "DPI-C" context c_name =`,
@@ -352,26 +350,6 @@ inline bool declares_clocking_block(const TokenStream& tokens, size_t idx) {
     if (n != npos && kind_is(tokens[n], TK::Identifier))
         n = next_code(tokens, n + 1, tokens.size());
     return n != npos && kind_is(tokens[n], TK::At);
-}
-
-inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
-    end = std::min(end, tokens.size());
-    for (size_t i = first; i < end; ++i)
-        if (is_code_token(tokens[i]))
-            return i;
-    return npos;
-}
-
-// The code token before `i` / the first one in [first, end), for a decision
-// about layout: a width or a column, where a line breaks, the shape of an
-// item inside a list already classified, or the spacing a neighbour's facts
-// ask for.  Neither stops at a line end.  What a token is -- its role, its
-// bracket's kind -- is a SyntaxPass fact, which a consumer reads; a consumer
-// walks to a neighbour only through these and bracket_owner(), so the test
-// "invariant: consumers do not classify tokens" can tell the two apart.
-inline size_t layout_prev(const TokenStream& tokens, size_t i) { return prev_code(tokens, i); }
-inline size_t layout_next(const TokenStream& tokens, size_t first, size_t end) {
-    return next_code(tokens, first, end);
 }
 
 // The code token right before an opening bracket: the keyword, name or macro
@@ -2276,9 +2254,11 @@ public:
                     ? CommentRole::OwnLine : CommentRole::Trailing;
                 if (leads_code && t.immutable.comment.role == CommentRole::Trailing)
                     t.immutable.comment.lead = CommentLead::Item;
-                t.immutable.comment.ends_line =
-                    i + 1 >= tokens.size() ||
-                    tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
+                const bool ends_line = i + 1 < tokens.size() &&
+                                       tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
+                const size_t before =
+                    ends_line && t.immutable.comment.role == CommentRole::Trailing ? prev_code(tokens, i) : npos;
+                t.immutable.comment.ends_item = before != npos && kind_is(tokens[before], TK::Comma);
                 if (t.lex.comment_kind == CommentLexemeKind::Block &&
                     t.immutable.comment.role == CommentRole::OwnLine &&
                     t.lex.text.find('\n') != std::string::npos)
@@ -3154,7 +3134,7 @@ public:
                 // left alone on its line would read as an own-line comment.
                 size_t line_first = item.first;
                 if (n > 0 && items[n - 1].comma != npos && !leading_comma(items[n - 1].comma))
-                    line_first = comments_leading(tokens, comma_break_slot(tokens, kind, items[n - 1].comma), item.first);
+                    line_first = list_line_start(tokens, kind, items[n - 1].comma, item.first);
                 // An item that is a broken list itself (`'{'{1,` / `2},`) keeps
                 // its own layout, whichever of the two broke first.
                 if (tokens[item.first].mutable_.wrap.list_open != item.first) {
@@ -3902,8 +3882,8 @@ private:
     }
 
     // A case item's labels are a list like any other: when a line ends
-    // between two of them -- a `//` or an own-line comment, a directive,
-    // with no column limit the user's break -- each label takes a line.
+    // between two of them -- a comment's (comment_must_break_after()), a
+    // directive's, with no column limit the user's -- each label takes a line.
     static void break_case_labels(TokenStream& tokens, const std::vector<bool>& kept_breaks) {
         std::vector<size_t> commas; // between the labels of `item`
         size_t item = npos;
@@ -3911,7 +3891,7 @@ private:
         auto finish = [&] {
             for (const size_t c : commas)
                 if (broken && !list_leading_comma(tokens, item, c))
-                    request_break_after(tokens, c);
+                    request_break_after_comma(tokens, WrapListKind::None, c);
             commas.clear();
             broken = false;
         };

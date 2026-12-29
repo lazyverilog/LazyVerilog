@@ -41,9 +41,10 @@ inline bool comment_must_break_before(const TokenStream& tokens, size_t i) {
     return is_own_line_comment(tokens[i]) || (i > 0 && ends_line_comment(tokens[i - 1]));
 }
 
-// Whether the line ends after the comment `t`.
+// Whether the line ends after the comment `t`: one with a line of its own, a
+// `//`, or one that describes the list item before its comma (`a, /* x */` / `b`).
 inline bool comment_must_break_after(const Tok& t) {
-    return is_own_line_comment(t) || ends_line_comment(t);
+    return is_own_line_comment(t) || ends_line_comment(t) || t.immutable.comment.ends_item;
 }
 
 // The breaks above, written for every comment: once, before any other break,
@@ -108,9 +109,9 @@ inline bool comment_before_next_code(const TokenStream& tokens, size_t a) {
     return false;
 }
 
-// Whether a comment ends a line inside the brackets `open` opens: a `//` or an
-// own-line comment at the list's own depth, or at any depth when `any_depth`.
-// One in a format-off region counts too, since the region ends its lines the
+// Whether a comment ends a line inside the brackets `open` opens
+// (comment_must_break_after()): one at the list's own depth, or at any depth
+// when `any_depth`.  One in a format-off region counts too, since the region ends its lines the
 // same way, unless `regions` is false (classify_list()).
 inline bool forces_break_inside(const TokenStream& tokens, size_t open, bool any_depth, bool regions = true) {
     const size_t close = tokens[open].immutable.syntax.matching_token;
@@ -122,10 +123,10 @@ inline bool forces_break_inside(const TokenStream& tokens, size_t open, bool any
 }
 
 // Where the line break after a list item's comma goes: after the comments
-// that trail the comma on its line, up to a `//`, one the input ended its line
-// with, or one an own-line comment follows.  A block comment with code after
-// it leads the next item instead (comments_leading()).  An instance port
-// connection keeps its comma's first comment too, unless it began the next
+// that trail the comma on its line, up to one that ends the line or one an
+// own-line comment follows.  A block comment with code after it leads the
+// next item instead (comments_leading()).  An instance port connection
+// keeps its comma's first comment too, unless it began the next
 // connection's line (`a,` / `/* x */ .b(b)`), so the next `.port` starts its
 // line where aligned columns can reach it.
 inline size_t comma_break_slot(const TokenStream& tokens, WrapListKind kind, size_t comma) {
@@ -139,7 +140,7 @@ inline size_t comma_break_slot(const TokenStream& tokens, WrapListKind kind, siz
             continue;
         if (first == npos)
             first = c;
-        if (is_line_comment(t) || t.immutable.comment.ends_line ||
+        if (comment_must_break_after(t) ||
             (c + 1 < tokens.size() && is_own_line_comment(tokens[c + 1])))
             return c;
     }
@@ -155,9 +156,14 @@ inline void request_break_after_comma(TokenStream& tokens, WrapListKind kind, si
 // ending after `slot`: `item`, or the block comments right before it.
 inline size_t comments_leading(const TokenStream& tokens, size_t slot, size_t item) {
     size_t first = item;
-    while (first > slot + 1 && is_trailing_comment(tokens[first - 1]) && !is_line_comment(tokens[first - 1]))
+    while (first > slot + 1 && is_trailing_comment(tokens[first - 1]) && !comment_must_break_after(tokens[first - 1]))
         --first;
     return first;
+}
+
+// The first token on the line of the list item `item` starts, after its list's `comma`.
+inline size_t list_line_start(const TokenStream& tokens, WrapListKind kind, size_t comma, size_t item) {
+    return comments_leading(tokens, comma_break_slot(tokens, kind, comma), item);
 }
 
 } // namespace svfmt

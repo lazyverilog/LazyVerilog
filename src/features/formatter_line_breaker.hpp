@@ -435,6 +435,17 @@ inline bool separates_case_labels(const TokenStream& t, size_t i) {
            s.enclosing_open == t[s.item_first].immutable.syntax.enclosing_open;
 }
 
+// The line `i` starts is an item's first, a member's, or a case item's label's:
+// each label stands at the item's column, as the first does, and its later
+// lines continue it the same way (`A, // c` / `B &` / `    C: x = 1;`).
+inline bool starts_item_or_label(const TokenStream& t, size_t i) {
+    const SyntaxFacts& s = t[i].immutable.syntax;
+    if (s.starts_item || s.member_kind != ItemKind::None)
+        return true;
+    const size_t prev = layout_prev(t, i);
+    return prev != npos && separates_case_labels(t, prev);
+}
+
 // On an item's first token: the item owns a block or a brace-less statement
 // body (`if (c)`, a loop, `case (s)`), which starts a line of its own -- not
 // an assertion's action, which stands at the assertion's level.
@@ -997,8 +1008,7 @@ public:
                   const std::vector<ListCandidate>& lists)
         : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), lists_(lists), limit_(opts.line_limit()),
           has_limit_(opts.has_line_limit()), indent_size_(opts.indent_size),
-          starts_item_(t[seg.first].immutable.syntax.starts_item ||
-                       t[seg.first].immutable.syntax.member_kind != ItemKind::None) {
+          starts_item_(starts_item_or_label(t, seg.first)) {
         read_lists();
         mark_candidates();
     }
@@ -1407,7 +1417,7 @@ private:
             const size_t prev = s_.code_before(p);
             if (p > 0 && !s_.comment(p) && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
                 in_segment_item(prev)) {
-                label_start_[p] = true;
+                label_start_[s_.position(list_line_start(t_, WrapListKind::None, s_.index(prev), s_.index(p)))] = true;
                 any = true;
             }
             if (s_.role(p) != TokenRole::CaseItemColon)
