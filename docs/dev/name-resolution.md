@@ -138,6 +138,17 @@ the nearest. What stands before the name in that text counts: a bare `clk` is of
 module around the call, only `u.clk` can be of another, and a member of a struct needs the
 dot. So does a default of a parameter, which only a call without that argument writes.
 
+A `.*` uses a name without writing it. It is listed like a word (`names::kWildcard`), in
+`unlisted_names` and in `macro_words`, and a rename has each one that nobody read, or that a
+macro can write there, read again as if it were the name (`names::unread_uses()`): the resolver
+then says whether it connects what is renamed. It counts only where the module of the
+instance can have a port of the name (`with_port()`): a graph has the port, or the file has
+the name, or a way to write it, where nobody read. The module's name is looked for in the
+statement of the `.*`; a macro called there can write any. One that stays unread stops the rename of
+any port, and of what is seen where it stands. The graph has a use without a module for the
+`.*` of a pattern or a module's own port list: read, and of no name. Not looked for: the `.*`
+of a file that no index holds and that does not write the name.
+
 When a switched-off branch `include`s a file that has the name, or one that leads to such a
 file, the file with that branch is read with it: only so is it known what the name means
 there. The text is one, so the modules on both sides change together; where two modules

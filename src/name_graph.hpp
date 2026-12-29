@@ -158,7 +158,8 @@ enum class Role : uint8_t {
     EndLabel,   ///< `endclass : c`; names the scope it is in
     PatternKey, ///< `'{id: 1}`; `qualifier` the value it fills, when known
     /// `.*`; `name` is empty and `qualifier` a Call of the module, with an Arg for
-    /// each port connected by name.
+    /// each port connected by name.  None in a pattern or a module's own port list,
+    /// where it connects nothing.
     Wildcard,
     /// In the arguments of a macro nobody expanded.  What the macro makes of them
     /// is not known: `imm` of `RANDOMIZE_WITH(item, imm == 1;) is a member of

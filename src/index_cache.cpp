@@ -57,7 +57,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 42: the words the text of its macros writes, what it can `include`,
 // and the call that wrote a declaration.
 // 43: the digest of the text a shard was read from.
-constexpr uint32_t kFormatVersion = 43;
+// 44: a `.*` that nobody read, one in the text of a macro, and one that connects nothing.
+constexpr uint32_t kFormatVersion = 44;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -1547,7 +1548,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         u.form = names::Form(how & 3);
         u.name = text(u.role == names::Role::Unwritten);
         u.scope = below(scopes, false);
-        u.qualifier = below(exprs, u.role != names::Role::Wildcard);
+        u.qualifier = below(exprs, true);
         u.macro = text(true);
         u.line = int(r.small());
         u.col = int(r.small());

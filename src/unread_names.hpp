@@ -14,8 +14,11 @@
 /// or an argument of a macro that was not expanded or does not use it.
 namespace names {
 
+/// What stands for a `.*` among the words of a text: it uses a name without writing it.
+inline const std::string kWildcard = ".*";
+
 struct UnreadName {
-    std::string_view name;
+    std::string_view name; ///< or kWildcard
     size_t offset{0};
     int line{0}; ///< 1-based, as in Graph
     int col{0};
@@ -25,6 +28,7 @@ struct UnreadName {
     size_t argument{0};
     size_t call{std::string_view::npos};
     bool dotted{false}; ///< after a `.` or a `::`
+    bool wildcard{false}; ///< a `.*`, or what `writer` can write is one
     /// The macro whose own text can write the name, when this is the call of one; and
     /// what the file has where a name of elsewhere stands without a dot.
     std::string writer;
@@ -47,17 +51,26 @@ enum class Before : uint8_t {
 struct Writes {
     Before before{Before::Other};
     int param{-1}; ///< only the default of this parameter does, when a call leaves it out
+    bool wildcard{false}; ///< no name, but a `.*`
     bool operator==(const Writes&) const = default;
 };
-/// The macros whose text writes a name.
+/// The macros whose text writes a name, or a `.*`.
 using Writers = std::unordered_map<std::string, std::vector<Writes>>;
 
-/// The identifiers of @p text @p graph has no declaration or use of at their
-/// place, @p only that name if not empty.  Not those of comments, strings and
-/// directives, nor the text of a `define.  With @p writers of the name @p only also
-/// the calls of one that @p graph has no such name of.
+/// The identifiers of @p text, and each `.*`, that @p graph has no declaration or use of
+/// at their place; @p only that name if not empty.  Not those of comments, strings and
+/// directives, nor the text of a `define.
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only = {}, const Writers& writers = {});
+                                     std::string_view only = {});
+/// Names, by their hash.
+using Words = std::unordered_set<size_t>;
+/// Those that can use @p name: it, each `.*`, and the calls of one of @p writers that
+/// @p graph has no such name or `.*` of.  @p with_port: if given, the modules that can
+/// have a port of that name; a `.*` counts where its statement has one of them, or
+/// calls a macro, which can write one.
+std::vector<UnreadName> unread_uses(std::string_view text, const Graph& graph,
+                                    std::string_view name, const Writers& writers = {},
+                                    const Words* with_port = nullptr);
 /// By how an `include` is written, see includes_in(), the uri of what it finds, and
 /// UnreadName::dotted.
 struct IncludedFile {
