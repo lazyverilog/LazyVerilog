@@ -29,6 +29,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_folding_ranges.cpp` | Folding range tests |
 | `test_filelist.cpp` | Filelist (`.f`) parsing and resolution tests |
 | `test_path_uri.cpp` | Path / URI normalization tests |
+| `test_index_cache_writer.cpp` | The queue of shard writes: reservations, one writer at a time, stop |
 | `test_document_sync.cpp` | Document sync / incremental update tests |
 | `test_lsp_features.cpp` | General LSP feature integration tests |
 | `test_macro_role.cpp` | Macro role code action: body -> role mapping, the `lazyverilog.toml` edit, when it is offered |
