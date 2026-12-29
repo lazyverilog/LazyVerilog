@@ -449,7 +449,7 @@ TEST_CASE("shared header: an includer's shard stops carrying the header's declar
     // That is a duplicate of what the header shard holds, which is the state
     // every includer was in before, so nothing resolves differently either way.
     //
-    // Every other worker is held at the warmup gate (background_index_loop())
+    // Every other worker is held at the warmup gate (pass_warmup_gate())
     // until that file has installed the header's directives-only projection, so
     // this count no longer depends on the core count or on machine load.  It
     // used to: an earlier revision let workers race the projection install and
