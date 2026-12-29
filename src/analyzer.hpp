@@ -4,6 +4,7 @@
 #include "index_cache.hpp"
 #include "background_indexer.hpp"
 #include "index_cache_writer.hpp"
+#include "open_documents.hpp"
 #include "shard_store.hpp"
 #include "parse_inputs.hpp"
 #include "string_utils.hpp"
@@ -1050,7 +1051,6 @@ class Analyzer {
     uint64_t enqueue_parse_if_current(const std::string& uri, std::string text,
                                       const DocumentState* expected);
     void schedule_background_reindex_locked() const;
-    bool parse_failed_locked(const std::string& uri) const;
     /// The buffer has another text or is closed: what followed from the edit
     /// before is not to be done any more.  One more parse of its text ends nothing.
     void drop_announcement_locked(const std::string& uri) const;
@@ -1167,9 +1167,6 @@ class Analyzer {
     /// header is to be asked through it.  By its shard or its open buffer.
     /// Requires map_mutex_.
     bool includer_gained_outer_locked(const std::string& from, const std::string& header_uri) const;
-    /// Bumps ShardStore::include_graph_generation() when @p uri's committed `include list
-    /// differs from the last one seen.  Requires map_mutex_.
-    void note_open_include_graph_locked(const std::string& uri) const;
     std::shared_ptr<const std::vector<ExtraFileInfo>> build_extra_file_snapshot_locked() const;
     /// The current ExtraFileInfo snapshot, built or brought up to date.
     /// Requires map_mutex_.
@@ -1179,7 +1176,8 @@ class Analyzer {
                                                   SyntaxIndex index) const;
 
     mutable std::mutex map_mutex_;
-    mutable std::unordered_map<std::string, std::shared_ptr<const DocumentState>> docs_;
+    /// The open buffers.  Guarded by map_mutex_.
+    mutable OpenDocuments docs_;
 
     // One entry, because requests arrive about one buffer at a time.  Its own
     // mutex: this is read on every definition/hover, and map_mutex_ is what the
@@ -1250,7 +1248,6 @@ class Analyzer {
     mutable ShardStore shards_;
     /// ShardStore::include_graph_generation() of the last scan for includers.
     mutable uint64_t includer_scan_generation_{0};
-    mutable std::unordered_map<std::string, std::vector<std::string>> open_include_graph_;
     mutable std::shared_ptr<const std::vector<ExtraFileInfo>> extra_file_snapshot_cache_;
     // Numbers the full build extra_file_snapshot_cache_ was patched from (same
     // entries, same order); every build takes a new one.  A number, not the
@@ -1375,11 +1372,6 @@ class Analyzer {
     // or queued: its shard, the files that include it, the open headers it
     // includes.  Set with the new tree, cleared once all of it is queued.
     bool open_changes_unshared_{false};
-    /// The buffers of which an edit has its first parse in docs_ and the parse
-    /// worker has still to do what follows from it.  commit_parse_locked() puts
-    /// them in, whoever parsed; the worker takes them out, so whoever else parsed
-    /// queues the buffer for it.
-    mutable std::unordered_set<std::string> unannounced_parses_;
     /// Requests in wait_until_read(): while there are any, nothing is debounced.
     mutable std::atomic<int> read_waiters_{0};
     std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
@@ -1462,12 +1454,6 @@ private:
     // before it, for every header parsed on its own.
     std::shared_ptr<class IncluderWalkCache> includer_walks_;
 
-    struct VersionedSemanticDiags {
-        uint64_t version{0};
-        std::vector<ParseDiagInfo> diags;
-    };
-    std::unordered_map<std::string, VersionedSemanticDiags> semantic_diagnostics_;
-
     // Async parse worker state.
     std::function<void(const std::string&)> parse_complete_cb_;
     std::function<void()> parse_idle_cb_;
@@ -1478,17 +1464,12 @@ private:
     std::function<void()> project_index_build_hook_;
     std::function<void()> project_index_install_hook_;
 
-    // Version tracking — under map_mutex_
-    std::unordered_map<std::string, uint64_t> latest_version_;
-    /// Open buffers whose text has changed since they were opened.  Guarded by
-    /// map_mutex_.
-    std::unordered_set<std::string> edited_buffers_;
-    std::unordered_map<std::string, uint64_t> failed_version_; ///< its parse threw
     std::atomic<uint64_t> version_counter_{0};
 
-    /// The buffers to parse, or to announce (unannounced_parses_).  Only which ones: the text, and
-    /// whether it is still to be parsed, is what docs_ says when the worker takes one.  The queue
-    /// has another lock, so a text kept here could be older than the buffer's.
+    /// The buffers to parse, or to announce (OpenDocuments::unannounced()).  Only which
+    /// ones: the text, and whether it is still to be parsed, is what docs_ says when the
+    /// worker takes one.  The queue has another lock, so a text kept here could be older
+    /// than the buffer's.
     mutable std::unordered_set<std::string> parse_queue_;
     mutable std::mutex parse_mutex_;
     mutable std::condition_variable parse_cv_;
