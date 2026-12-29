@@ -2677,6 +2677,33 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
+// A line a comment breaks inside the header of a class, function, task or any other
+// scope continues the header, whatever qualifier comes first (issue #417).  What a
+// module puts on lines of its own (`#(`, `(`, `import`) stays where it is.
+TEST_CASE("formatter regression: a scope's header goes on one level past its body", "[formatter][regression]") {
+    for (const std::string q : {"", "virtual ", "interface "}) {
+        CAPTURE(q);
+        CHECK(format_stable(q + "class c // c\n#(int A = 1) // d\nextends base;\nint x;\nendclass\n") ==
+              q + "class c // c\n    #(\n      int A = 1\n    ) // d\n    extends base;\n  int x;\nendclass\n");
+    }
+    for (const std::string q : {"", "static ", "virtual ", "local ", "protected "})
+        for (const std::string kind : {"function", "task"}) {
+            const std::string head = q + kind + (kind == "function" ? " int // c\n" : " // c\n");
+            CAPTURE(head);
+            CHECK(format_stable("class k;\n" + head + "f(int a);\nx = 1;\nend" + kind + "\nendclass\n") ==
+                  "class k;\n  " + head + "      f(int a);\n    x = 1;\n  end" + kind + "\nendclass\n");
+        }
+    CHECK(format_stable("function int // c\nf(int a);\nreturn 1;\nendfunction\n") ==
+          "function int // c\n    f(int a);\n  return 1;\nendfunction\n");
+    // A prototype opens no scope: a plain continuation.
+    CHECK(format_stable("class k;\nextern function int // c\nf(int a);\nint x;\nendclass\n") ==
+          "class k;\n  extern function int // c\n      f(int a);\n  int x;\nendclass\n");
+    CHECK(format_stable("module m;\nproperty p // c\n(a, b);\na |-> b;\nendproperty\nendmodule\n") ==
+          "module m;\n  property p // c\n      (a, b);\n    a |-> b;\n  endproperty\nendmodule\n");
+    CHECK(format_stable("module automatic m // c\n#(int A = 1) // d\n(input a);\nendmodule\n") ==
+          "module automatic m // c\n#(\n  int A = 1\n) // d\n(\n  input a\n);\nendmodule\n");
+}
+
 TEST_CASE("formatter regression: a line led by the conditional colon or after a property or continues the expression", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 initial y = sel ? a // why
@@ -7377,7 +7404,7 @@ module m;
         f;
   } s_t;
   function automatic int // ret
-    f(int a);
+      f(int a);
     return a;
   endfunction
   initial begin: blk // c
@@ -8313,10 +8340,10 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
                         "endmodule\n", b)
               .find("\n      `uvm_fatal(get_name(), \"msg\")\n") != std::string::npos);
     FormatOptions e;
-    const std::string ext = "class c #(\n  int W = 1\n)\n\n  extends b #(.WIDTH(W), .DEPTH(1));\nendclass\n";
-    e.column_limit = 36; // `  extends b #(.WIDTH(W), .DEPTH(1));`
+    const std::string ext = "class c #(\n  int W = 1\n)\n\n    extends b #(.WIDTH(W), .DEPTH(1));\nendclass\n";
+    e.column_limit = 38; // `    extends b #(.WIDTH(W), .DEPTH(1));`
     CHECK(format_stable(ext, e) == ext);
-    e.column_limit = 35;
+    e.column_limit = 37;
     CHECK(format_stable(ext, e).find("extends b #(\n") != std::string::npos);
 
     FormatOptions d;
@@ -12246,7 +12273,7 @@ TEST_CASE("continuation: a declaration head before a comment still formats the s
         "    .a(a)\n"
         "  );\n"
         "  function int // ret\n"
-        "    f();\n"
+        "      f();\n"
         "    return 1;\n"
         "  endfunction\n"
         "  initial begin: blk // c\n"

@@ -1199,13 +1199,10 @@ inline bool code_continues_item(const TokenStream& tokens, const FormatOptions& 
         // WrapPass::place_header_line() when that line is a continuation).
         if (t.immutable.topology.header_keyword != npos)
             return false;
-        // Items whose own lines something else lays out: the header of a
-        // scope that opens at its first token, whose lines stand in its block
-        // (`function int // ret` / `f();`); an instance, whose lists own its
-        // layout (`sub // s` / `u_sub (`); and a case item's labels, a list
-        // of their own (`A, // c` / `B:`).
-        if (f.immutable.syntax.role == TokenRole::DesignUnitOpen || opens_scope(f) ||
-            s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
+        // Items whose own lines something else lays out: an instance, whose
+        // lists own its layout (`sub // s` / `u_sub (`), and a case item's
+        // labels, a list of their own (`A, // c` / `B:`).
+        if (s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
             return false;
         // The `;` that ends the item, on a line of its own, closes it at its
         // first line's column (`` `endif `` / `;`), as a closer does its
