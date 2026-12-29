@@ -661,16 +661,22 @@ enum class CommentRole {
     OwnLine,
 };
 
+// The code a trailing block comment belongs to, when that is the code after it.
+enum class CommentLead {
+    None,    // the code before it, or its own line's
+    Item,    // it began its source line after a comma, with code after it on that
+             // line: `a,` / `/* x */ b`
+    Operand, // it is between a binary operator and its operand: `a + /* x */ b`
+};
+
 struct CommentFacts {
     CommentRole role{CommentRole::None};
-    // Nothing followed the comment on its source line.  With `role` and `leads_code` this is
+    // Nothing followed the comment on its source line.  With `role` and `lead` this is
     // the whole of what comment placement may know about the original layout:
     // `a, /* x */` at the end of a line describes `a`, while `a, /* x */ b`
     // leads `b`.
     bool ends_line{false};
-    // It began its source line after a comma, with code after it on that line:
-    // `a,` / `/* x */ b` -- it leads `b`.
-    bool leads_code{false};
+    CommentLead lead{CommentLead::None};
     // Where an own-line block comment spanning lines began on its source line, in
     // characters.  Its later lines are laid out relative to that column, so
     // when the first line is re-indented they have to move by the same

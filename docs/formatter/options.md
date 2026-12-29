@@ -250,6 +250,16 @@ formatter never changes or re-wraps comment text, so a long comment breaks the c
              cc; // why this matters
 ```
 
+A line can end before a one-line `/* */` that stands between an operator and its operand, so a long
+comment goes to the next line with the operand:
+
+```systemverilog
+// column_limit = 60
+    total = first_operand_value +
+            second_operand_value /* c */ +
+            /* a much longer note here */ third_operand;
+```
+
 Widths are counted in columns as a monospace editor shows them, not in bytes: a Hangul, CJK or
 fullwidth character takes two columns and a combining mark none. Aligned columns are counted the same
 way, so a column after a string of Hangul lines up on screen.

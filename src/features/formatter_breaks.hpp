@@ -32,6 +32,9 @@ inline bool ends_line_comment(const Tok& t) {
     return is_trailing_comment(t) && is_line_comment(t);
 }
 
+// A comment between an operator and its operand: the line may end before it.
+inline bool leads_operand(const Tok& t) { return t.immutable.comment.lead == CommentLead::Operand; }
+
 // Whether a comment starts a line at `tokens[i]`: an own-line comment, or
 // whatever follows a trailing `//`.
 inline bool comment_must_break_before(const TokenStream& tokens, size_t i) {
@@ -130,7 +133,7 @@ inline size_t comma_break_slot(const TokenStream& tokens, WrapListKind kind, siz
     for (size_t c = comma + 1; c < tokens.size() && !is_code_token(tokens[c]); ++c) {
         const Tok& t = tokens[c];
         // It and the comments after it are the next item's.
-        if (is_own_line_comment(t) || t.immutable.comment.leads_code)
+        if (is_own_line_comment(t) || t.immutable.comment.lead != CommentLead::None)
             break;
         if (!is_trailing_comment(t))
             continue;

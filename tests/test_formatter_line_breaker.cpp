@@ -642,6 +642,112 @@ TEST_CASE("line breaker: a break after a block comment", "[formatter][line-break
     CHECK(format_source(once, opts) == once);
 }
 
+// A block comment after an operator belongs to the operand after it, so a line that
+// ends between the two ends before the comment, as clang-format 18 has it (issue #414).
+TEST_CASE("line breaker: a line ends before a block comment that leads an operand", "[formatter][line-breaker]") {
+    struct Case {
+        const char* what;
+        int limit;
+        std::string input;
+        std::string expected;
+    };
+    const std::vector<Case> cases = {
+        {"after an operator, not after the operand before it", 60,
+         "total = first_operand_value + second_operand_value /* c */ + /* a much longer note here */ third_operand;\n",
+         "    total = first_operand_value +\n"
+         "            second_operand_value /* c */ +\n"
+         "            /* a much longer note here */ third_operand;\n"},
+        {"two comments", 60,
+         "total = first_operand_value + /* one */ /* a much longer note */ second_operand_value;\n",
+         "    total = first_operand_value + /* one */\n"
+         "            /* a much longer note */ second_operand_value;\n"},
+        {"in a condition", 60,
+         "if (aaaaaaaaaaaaaaaaaaaaaaaaaa && /* c */ bbbbbbbbbbbbbbbbbbbbbb && /* ddddd */ cc) x = 1;\n",
+         "    if (aaaaaaaaaaaaaaaaaaaaaaaaaa &&\n"
+         "        /* c */ bbbbbbbbbbbbbbbbbbbbbb && /* ddddd */ cc)\n"
+         "      x = 1;\n"},
+        // Never on a line without the operand: read again, it is an own-line comment.
+        {"in a case item's label", 40, "case (state)\n  FIRST_STATE_BASE_VALUE + /* offset of it */ SECOND_STATE_OFFSET: x = b;\nendcase\n",
+         "    case (state)\n"
+         "      FIRST_STATE_BASE_VALUE + /* offset of it */\n"
+         "          SECOND_STATE_OFFSET:\n"
+         "        x = b;\n"
+         "    endcase\n"},
+        {"after an implication", 60,
+         "assert property (@(posedge clk) request_valid_signal |-> /* a note */ acknowledge_signal);\n",
+         "    assert property (@(posedge clk) request_valid_signal |->\n"
+         "                     /* a note */ acknowledge_signal);\n"},
+        {"after a comment with a line of its own", 0, "total = first &\n// why\n/* b */ second;\n",
+         "    total = first &\n"
+         "            // why\n"
+         "            /* b */ second;\n"},
+        {"the user's break after two of them", 0,
+         "data_o[4] = (syndrome_o ==\n/* c */ 7'h43) ^ /* a */ /* bb */\ndata_i[4];\n",
+         "    data_o[4] = (syndrome_o ==\n"
+         "                 /* c */ 7'h43) ^ /* a */ /* bb */\n"
+         "                data_i[4];\n"},
+        // `*` in these has no operand, so the comment is not one's.
+        {"after a star that is no operator", 60, "@(* /* a note */) x = 1;\n",
+         "    @(* /* a note */) x = 1;\n"},
+        {"in a list item another comment leads", 60,
+         "q = $dist_normal(seed, /* mean */ int'(num_data_total_value * real'(cfg.rs_pct / 100.0)), 8);\n",
+         "    q = $dist_normal(\n"
+         "          seed,\n"
+         "          /* mean */ int'(num_data_total_value *\n"
+         "                          real'(cfg.rs_pct / 100.0)),\n"
+         "          8\n"
+         "        );\n"},
+        {"one that fits stays", 60, "total = first_operand_value + /* c */ second;\n",
+         "    total = first_operand_value + /* c */ second;\n"},
+        // With no limit only the user's break is there, on either side of it.
+        {"the user's break before it", 0, "total = first +\n/* c */ second;\n",
+         "    total = first +\n"
+         "            /* c */ second;\n"},
+        {"the user's break after it", 0, "total = first + /* c */\nsecond;\n",
+         "    total = first + /* c */\n"
+         "            second;\n"},
+        {"one with a line of its own keeps it", 0, "total = first +\n/* c */\nsecond;\n",
+         "    total = first +\n"
+         "            /* c */\n"
+         "            second;\n"},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.what);
+        const FormatOptions opts = limit_options(c.limit);
+        const std::string expected = "module m;\n  always_comb begin\n" + c.expected + "  end\nendmodule\n";
+        CHECK(format_source("module m;\nalways_comb begin\n" + c.input + "end\nendmodule\n", opts) == expected);
+        CHECK(format_source(expected, opts) == expected);
+    }
+}
+
+// Where the input breaks the line around such comments changes nothing with a limit: a
+// comment that has code after it on its line reads the same before and after.
+TEST_CASE("line breaker: line breaks around an operand's comments do not change the layout",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(60);
+    for (const std::string comments : {"/* one */ /* two */", "/* a note */"}) {
+        const std::string head = "module m;\nassign total = first_operand_value +";
+        const std::string tail = "second_operand_value + third_operand;\nendmodule\n";
+        const std::string once = format_source(head + " " + comments + " " + tail, opts);
+        CAPTURE(once);
+        CHECK(widest_line(once) <= 60);
+        CHECK(format_source(once, opts) == once);
+        CHECK(format_source(head + "\n" + comments + " " + tail, opts) == once);
+        CHECK(format_source(head + " " + comments + "\n" + tail, opts) == once);
+    }
+}
+
+// The user's empty line ends the search's stretch of the statement after the comment:
+// a break before the comment would leave it a line of its own.
+TEST_CASE("line breaker: an operand's comment before an empty line stays on its line", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(34);
+    const std::string once =
+        format_source("module m;\nassign y = aaaaaaaaaaaaaa + /* note */\n\nbbbbbb +\n/* u\n * v */\ncc;\nendmodule\n", opts);
+    CAPTURE(once);
+    CHECK(once.find("+ /* note */\n") != std::string::npos);
+    CHECK(format_source(once, opts) == once);
+}
+
 // The line after a block comment the line ends with continues the
 // statement, like a `//` comment's: read again, the break there is fixed,
 // and the line keeps the column the search gave it (it fell to the
