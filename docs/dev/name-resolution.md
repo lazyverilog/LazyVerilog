@@ -29,6 +29,55 @@ buffer alike, and stored in the shard:
 | unexpanded | macros the file calls that its parse had no definition of |
 | pasted | arguments a macro makes a part of another token (`` get_``A ``, `` 8'h``A ``), with the name that is made: no use of what they spell, unless there is one as well. Then the made name changes too (`Resolver::made()`): it is checked like the name itself, and the rename is refused unless every use and declaration of it is made by a call that changes; slang is patched to tell (`PreprocessorMetadata::pasted`, in `CMakeLists.txt`) |
 
+A file's text stands in the scope around its `include`, which can be one that another
+file opened: `class o;` in one header, `endclass` in the third. By which scope that is, the
+order of the whole text decides (`Enclosing`), not what one file shows. Such a scope is
+`ScopeKind::Elsewhere` in the graph of the file that goes on in it, with its name, and
+`goes_on` says which file opened it. An `include` stands before all that it reads: a file that
+ends a scope stands in it, and what follows the end is in a scope further out. `names::Project`
+finds the scope in the opener's graph, by the name and the place, and `whole()` and `parts()`
+treat the two as one. Where that graph is not there, or has two such scopes, a name looked up
+through the scope is Unknown and the rename is refused.
+
+What such a text means depends on what is around it. So a file that opens a scope for another
+file or goes on in one, and each file that `include`s it, has a `Shard` for every text that reads
+it (`Project::text()`: the file that nothing `include`s), as a header has one for every scope
+that it is read in. `module tb;` in a header of many tests is a scope of each test. A lookup in
+it, by a declaration, an `import`, an `extends` or a member, meets only what that test has: no
+step filters anything. From outside, the scope is the one of any test, as with a module that is
+declared twice. Its declarations in all of them are one name (`Resolver::twins()`): what two
+tests both declare changes in both.
+
+A text that reads the opener twice has each of its scopes twice, whatever the opener's graph
+says, and which one another file goes on in is not known (`Project::one_reading()`).
+
+When what opens the scope is in a branch of a conditional that ends before the scope does
+(`Opened::in_branch`), another configuration has another head there: `class o extends a;` or
+`class o extends b;` with one body. In the text behind it a name is known if that text declares
+it, or if a package has it (`k::name`). What it could have from the head, or from further out, is
+Unknown. So is which virtual method one that it declares overrides: a rename is refused if there
+is another virtual method of the name.
+
+The guard of a header is no such branch. A guard is the `` `ifndef `` that a file begins with, with
+the `` `define `` of the same name behind it, and the `` `endif `` that the file ends with: all the
+text of the file is in it, so every configuration reads that once. Two headers with one guard, the
+first of them `include`d in a branch that is off, break this: the other configuration reads the
+first and not the second. That is not looked for, and a rename of a name that only the first
+one's head leads to does not see the text behind the second.
+
+A buffer whose text the index has read is what the index says it is (`project_files()`), so an
+answer is the same whether a file is open or not: by itself a text that ends a scope of
+another file cannot be read. A rename waits until the index has read every buffer.
+
+An unsaved edit of a header is read again by one closed file that `include`s it. The others keep
+the graph of the saved text until the header is saved. Each graph has the scopes that a text
+leaves open (`Graph::leaves`), and what it read of the files that it `include`s
+(`Included::leaves`). If these are not all equal for a header, an edit has ended the scope that
+such a file goes on in, or has opened another in it: which one goes on there is not known, in any
+file that `include`s the header. An edit that leaves the same scopes open changes nothing here.
+The same is so of a header that a macro of its includers makes end the scope in one and not in
+another, whichever is read first.
+
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
 package, and two packages that include one file each have its class. A file also

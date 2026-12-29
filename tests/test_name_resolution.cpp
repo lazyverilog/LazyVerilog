@@ -2,11 +2,14 @@
 // server around them.  See docs/dev/name-resolution.md.
 #include "name_graph.hpp"
 #include "name_resolver.hpp"
+#include "scaling.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <slang/syntax/SyntaxTree.h>
+#include <slang/text/SourceManager.h>
 
 #include <cctype>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <string>
@@ -682,4 +685,22 @@ package p; typedef struct packed { logic v@v; } s_t; endpackage
 interface bus #(type T = logic); T d@d; endinterface
 class c; virtual bus #(p::s_t) vif; function void f(); vif.d@d.v@v = 1; endfunction endclass
 )"}});
+}
+
+// A header that `include`s itself goes as deep as the parser follows it.  Every text leaves
+// open what the ones in it do, and to compare two places is a walk up the `include`s.
+TEST_CASE("names: a scope left open at every level of an `include` costs no more than one ended",
+          "[names][scaling]") {
+    const auto cost_of = [](const std::string& head) {
+        slang::SourceManager sm;
+        const auto header = (std::filesystem::current_path() / "itself.svh").generic_string();
+        const auto text = head + "`include \"" + header + "\"\n";
+        sm.assignText(header, text);
+        const auto tree = slang::syntax::SyntaxTree::fromText(text, sm, "t.sv");
+        REQUIRE(tree->getIncludeDirectives().size() > 500);
+        return scaling::cost([&] { CHECK(names::build(*tree).size() == 2); });
+    };
+    scaling::check(
+        "a scope left open", 3.0, 1, [&] { return cost_of("module t; endmodule\n"); },
+        [&] { return cost_of("module t;\n"); });
 }
