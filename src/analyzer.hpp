@@ -2,6 +2,7 @@
 #include "document_state.hpp"
 #include "filelist.hpp"
 #include "index_cache.hpp"
+#include "index_cache_writer.hpp"
 #include "parse_inputs.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
@@ -1520,75 +1521,11 @@ class Analyzer {
     std::optional<IndexCache::Digest> parsed_file_digest(const std::string& uri,
                                                          uint64_t generation) const;
 
-    /// Shard writes, drained by one dedicated thread.
-    ///
-    /// A cache write is an optimization for the *next* launch, so it must never
-    /// delay this one.  Done inline in the worker it did exactly that: on a
-    /// 5953-shard project the serializing and writing of 116 MB sat between the
-    /// last parse and the publish, and cost 44% of a cold start.  Workers now
-    /// hand the finished shard over -- a shared_ptr and two strings -- and go
-    /// back to parsing.
-    struct PendingShardWrite {
-        /// No shard to write: a request to sweep the cache directory, which the
-        /// preload queues once per burst.  A launch that reuses everything
-        /// writes nothing, and that is exactly the launch a stale shard
-        /// survives -- so the sweep cannot hang off a write.
-        bool prune_only{false};
-        std::string uri;
-        std::shared_ptr<const SyntaxIndex> index;
-        std::vector<IncludeResolution> include_resolutions;
-        /// Files the shard was built from besides the ones it includes: for a
-        /// header derived from its includer's tree, the includer and every
-        /// file that tree read.
-        std::vector<std::string> extra_dependency_uris;
-        bool stands_alone{false};
-        /// A header shard is stored apart from the file's own; see ShardRole.
-        IndexCache::ShardRole role{IndexCache::ShardRole::Own};
-        /// ParseInputs::config_digest of the parse the shard is from; of a
-        /// header shard, the includer's.  Taken with the parse and never looked
-        /// up again: a reload changes the inputs before it starts a new burst.
-        IndexCache::Digest config;
-        uint64_t generation{0};
-        /// Files the preload knows are on disk, for prune_only entries: their
-        /// shards are skipped by name instead of opened to read one back.
-        std::unordered_set<std::string> live_uris;
-    };
-    void queue_shard_write(PendingShardWrite write) const;
-    void index_cache_writer_loop() const;
-    /// Run one dequeued write and take it off the count; the caller added it to
-    /// `index_cache_writing_`.  Shared by the writer thread and the inline drain.
-    void perform_shard_write(PendingShardWrite write) const;
-    /// Perform every queued shard write on the calling thread.
-    ///
-    /// Only used when there is no writer thread, which is the one-CPU case:
-    /// see queue_shard_write().  Called once a burst has published its index,
-    /// and by wait_for_index_cache_writes_idle() so the queue can never be left
-    /// with nobody to drain it.
-    void drain_shard_writes_inline() const;
-    /// True when writes go on the queue with no thread behind it.
-    bool shard_writes_need_inline_drain() const;
-
-    mutable std::mutex index_cache_write_mutex_;
-    mutable std::condition_variable index_cache_write_cv_;
-    mutable std::deque<PendingShardWrite> index_cache_write_queue_;
-    mutable std::thread index_cache_writer_;
-    mutable bool index_cache_writer_stop_{false};
-    /// Taken from the queue and not yet done.  A count: with no writer thread the
-    /// indexing worker and whoever waits both write, and the first to finish must
-    /// not say that the other has.
-    mutable size_t index_cache_writing_{0};
-    /// Shards a worker has committed and will hand over, but has not yet.
-    ///
-    /// A worker finishes a file inside map_mutex_ -- decrementing the active
-    /// count and waking wait_for_background_index_idle() -- and only then, with
-    /// the lock released, queues that file's shards.  Without this counter the
-    /// two waits in sequence are not a barrier: the first returns as the last
-    /// worker leaves the lock, and the second looks at a queue the worker has
-    /// not reached yet, finds it empty, and reports the cache flushed.  The
-    /// reservation is taken while the worker still holds map_mutex_, so
-    /// "drained" cannot be observed in between.
-    mutable size_t index_cache_writes_reserved_{0};
-    void reserve_shard_writes(size_t count) const;
+    /// Writes shards to the disk, with a thread, a queue and a lock of its own.
+    mutable IndexCacheWriter index_cache_writer_{
+        [this](const PendingShardWrite& write) { perform_shard_write(write); }};
+    /// One queued write: stores the shard, or sweeps, unless a newer burst has started.
+    void perform_shard_write(const PendingShardWrite& write) const;
     void prune_cache_once_per_generation(uint64_t generation,
                                          const std::unordered_set<std::string>& live_uris) const;
     /// Generation whose shards have been swept for sources that no longer
@@ -1600,7 +1537,7 @@ public:
     /// flushed, including the ones not handed over yet.  Only tests need this:
     /// the server has no reason to wait for a cache that exists for the next
     /// launch.
-    void wait_for_index_cache_writes_idle() const;
+    void wait_for_index_cache_writes_idle() const { index_cache_writer_.wait_until_idle(); }
 
 private:
     // Guarded by its own mutex, never by map_mutex_: workers touch it while
