@@ -1471,7 +1471,7 @@ TEST_CASE("project index: the extra-file snapshots are ordered too", "[index]") 
     // handlers read directly.  connect.cpp's find_module() takes the first
     // shard whose module table holds the name, and definition and hover run
     // by-name lookups over the same order -- so it was decided by whichever
-    // bucket order the last rehash of extra_cache_ produced, and could change
+    // bucket order the last rehash of the shard map produced, and could change
     // on any republish with nothing in the tree having changed.
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() / "lazyverilog_extra_snapshot_order";

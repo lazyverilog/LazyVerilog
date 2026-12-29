@@ -70,7 +70,7 @@ the whole `DocumentState`, and older requests can safely finish against the
 state they already copied.  Request paths such as completion, hover,
 definition, code actions, RTL tree, and auto-wire should avoid turning
 project/open-file indexing into a global serialization point.  If a live
-filelist entry already has an index in `extra_cache_`, prefer that cached shard
+filelist entry already has an index in `ShardStore::files()`, prefer that cached shard
 and attach the live `DocumentState` separately for callers that truly need AST
 access.
 
@@ -190,7 +190,7 @@ different index) or the two inputs differ (a file of one project `include`d from
 another).  The published index keeps both, and lookups find either.
 
 When neither holds, both are the same reading, and the index keeps the file's
-own (`ExtraFileCacheEntry::own_reading`).  The two functions that install a
+own (`StoredShard::own_reading`).  The two functions that install a
 shard check that, so it does not matter which worker, or which cached file,
 brings the second one.
 
@@ -288,7 +288,7 @@ So the edit path projects too, under two conditions:
   exact tree is worth more than the microseconds; the threshold is what keeps
   this change confined to the shape that actually hurts.
 - **Its own shard was built from a parse of it on its own**
-  (`standalone_header_uris_`).  That is what makes the header's declarations
+  (`ShardStore::stands_alone()`).  That is what makes the header's declarations
   recoverable from somewhere else.
 
 Measured on the same case: 38.7 ms → 2.1 ms per keystroke.
@@ -303,7 +303,7 @@ buffer includes therefore earns a shard as well: 38.7 ms → 5.7 ms there, the
 difference being that this file's own shard is the discarded one.
 
 Header shards are in **both** snapshots.  `build_extra_file_snapshot_locked()`
-listed only `extra_cache_`, so `definition_of` and everything else reading that
+listed only `ShardStore::files()`, so `definition_of` and everything else reading that
 snapshot could find a header's declarations only through an includer parsed
 before the projection was installed — a copy that is not guaranteed to exist.
 

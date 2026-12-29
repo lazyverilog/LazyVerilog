@@ -87,7 +87,7 @@ void IndexCacheWriter::queue(PendingShardWrite write) {
     // changes is that it happens after the index is usable rather than before.
     //
     // Queueing it costs no memory worth counting: the SyntaxIndex held here is
-    // the same object extra_cache_ already points at.
+    // the same object ShardStore already points at.
     if (!inline_drain() && !thread_.joinable()) {
         thread_ = std::thread([this] {
             // Same courtesy the index workers extend: a cache write is the
