@@ -811,6 +811,7 @@ add_library(lazyverilog-core STATIC
     src/include_search.cpp
     src/index_cache_writer.cpp
     src/shard_store.cpp
+    src/open_documents.cpp
     src/project_root.cpp
     src/implicit_project.cpp
     src/parse_inputs.cpp

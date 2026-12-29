@@ -2001,13 +2001,13 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
 }
 
 void Analyzer::drop_announcement_locked(const std::string& uri) const {
-    if (unannounced_parses_.erase(uri) > 0)
+    if (docs_.drop_announcement(uri))
         indexer_.notify(); // wait_until_read() may wait for just that
 }
 
 void Analyzer::set_parsed_locked(const std::string& uri,
                                  std::shared_ptr<const DocumentState> state) const {
-    docs_[uri] = std::move(state);
+    docs_.set_parsed(uri, std::move(state));
     invalidate_open_file_snapshot_locked(uri);
     // Wake any handler parked in get_parsed_state() for this file, and
     // wait_until_read().  Broadcast: several requests can be waiting on the
@@ -2053,7 +2053,7 @@ bool Analyzer::commit_parse_locked(const std::shared_ptr<const DocumentState>& f
     // An edit has its first parse: the parse worker tells everybody.  A parse of
     // a text that had one changes nothing for the others.
     if (was_pending)
-        unannounced_parses_.insert(uri);
+        docs_.set_unannounced(uri);
     return true;
 }
 
@@ -2089,7 +2089,7 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
     bool listed_extra_file = false;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        edited_buffers_.insert(uri);
+        docs_.mark_edited(uri);
         set_parsed_locked(uri, state);
         drop_announcement_locked(uri);
         listed_extra_file = extra_file_set_.contains(path_string);
@@ -2164,20 +2164,6 @@ bool Analyzer::includer_gained_outer_locked(const std::string& from,
     });
 }
 
-void Analyzer::note_open_include_graph_locked(const std::string& uri) const {
-    const auto doc = docs_.find(uri);
-    if (doc == docs_.end() || !doc->second) {
-        if (open_include_graph_.erase(uri))
-            shards_.open_includes_changed();
-        return;
-    }
-    auto& known = open_include_graph_[uri];
-    if (known != doc->second->include_dependencies) {
-        known = doc->second->include_dependencies;
-        shards_.open_includes_changed();
-    }
-}
-
 void Analyzer::reparse_open_headers_missing_includer() {
     std::vector<std::shared_ptr<const DocumentState>> picked;
     {
@@ -2233,8 +2219,6 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
         // buffer includes nothing — which is exactly when its headers should be
         // seeded from cache instead of read again.
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
-            if (it->second->text != state->text)
-                edited_buffers_.insert(uri);
             state->include_dependencies = it->second->include_dependencies;
             state->include_dependency_set = it->second->include_dependency_set;
             // An edit keeps it; a reparse of unchanged text is asked for when
@@ -2261,10 +2245,8 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
             if (!it->second->tree && it->second->enqueued_at != Clock::time_point{})
                 state->enqueued_at = it->second->enqueued_at;
         }
-        docs_[uri] = std::move(state);
+        docs_.set_unparsed(uri, std::move(state));
         drop_announcement_locked(uri); // the parse of this text will be
-        latest_version_[uri] = version;
-        semantic_diagnostics_.erase(uri);
         invalidate_open_file_snapshot_locked(uri);
     }
     if (parse_enqueue_hook_)
@@ -2457,7 +2439,7 @@ void Analyzer::parse_worker_loop() {
                 parse_error = std::current_exception();
                 std::lock_guard<std::mutex> lock(map_mutex_);
                 if (const auto it = docs_.find(uri); it != docs_.end() && it->second == pending)
-                    failed_version_[uri] = pending->doc_version;
+                    docs_.set_parse_failed(uri, pending->doc_version);
                 parse_committed_cv_.notify_all();
             }
         }
@@ -2468,7 +2450,7 @@ void Analyzer::parse_worker_loop() {
         bool listed_extra = false;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            if (unannounced_parses_.erase(uri) > 0) {
+            if (docs_.drop_announcement(uri)) {
                 state = docs_.at(uri);
                 listed_extra = extra_file_set_.contains(state->normalized_path);
                 // Its shard, the files that include it and an open header it
@@ -2515,11 +2497,7 @@ void Analyzer::close(const std::string& uri) {
     open_parse_header_texts_.invalidate(path);
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        docs_.erase(uri);
-        const bool edited = edited_buffers_.erase(uri) > 0;
-        latest_version_.erase(uri);
-        failed_version_.erase(uri);
-        semantic_diagnostics_.erase(uri);
+        const bool edited = docs_.close(uri);
         invalidate_open_file_snapshot_locked(uri);
         drop_announcement_locked(uri);
         // A closed document never gets its parse, so release anyone waiting on
@@ -9978,14 +9956,7 @@ void Analyzer::wait_for_background_index_idle() const {
 
 bool Analyzer::parse_failed(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    return parse_failed_locked(uri);
-}
-
-bool Analyzer::parse_failed_locked(const std::string& uri) const {
-    const auto failed = failed_version_.find(uri);
-    const auto latest = latest_version_.find(uri);
-    return failed != failed_version_.end() && latest != latest_version_.end() &&
-           failed->second == latest->second;
+    return docs_.parse_failed(uri);
 }
 
 bool Analyzer::wait_until_read(std::chrono::milliseconds at_most) const {
@@ -10031,11 +10002,11 @@ bool Analyzer::parse_pending(const std::string& uri, const DocumentState* state)
 }
 
 bool Analyzer::parse_pending_locked(const std::string& uri, const DocumentState* state) const {
-    return state && !state->tree && !parse_failed_locked(uri);
+    return state && !state->tree && !docs_.parse_failed(uri);
 }
 
 bool Analyzer::background_index_busy_locked() const {
-    return !unannounced_parses_.empty() || open_changes_unshared_ || indexer_.busy();
+    return docs_.any_unannounced() || open_changes_unshared_ || indexer_.busy();
 }
 
 template <typename Missing> bool Analyzer::any_file_to_read_locked(const Missing& missing) const {
@@ -10088,9 +10059,10 @@ void Analyzer::invalidate_extra_snapshots_locked() const {
 }
 
 void Analyzer::invalidate_open_file_snapshot_locked(const std::string& uri) const {
-    // Every change to docs_ comes through here, which is what the include graph
+    // Every change of a snapshot in docs_ comes through here, which is what the include graph
     // generation needs to see.
-    note_open_include_graph_locked(uri);
+    if (docs_.note_includes(uri))
+        shards_.open_includes_changed();
     // For a change to docs_, which is a much narrower thing.
     //
     // Only the ExtraFileInfo snapshot consults docs_ at all -- it attaches the
@@ -10473,8 +10445,8 @@ CompilationSnapshot Analyzer::compilation_snapshot() const {
             .text = std::shared_ptr<const std::string>(state, &state->text),
         });
         snapshot.open_uris.push_back(uri);
-        if (const auto it = latest_version_.find(uri); it != latest_version_.end())
-            snapshot.uri_versions[uri] = it->second;
+        if (const auto version = docs_.version(uri))
+            snapshot.uri_versions[uri] = *version;
     }
 
     for (const auto& path_string : extra_files_) {
@@ -10621,56 +10593,27 @@ void Analyzer::set_semantic_diagnostics(
     std::unordered_map<std::string, std::vector<ParseDiagInfo>> diagnostics,
     const std::unordered_map<std::string, uint64_t>& snapshot_versions) {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    for (auto& [uri, diags] : diagnostics) {
-        // Check version only for open buffers that have a tracked version.
-        // Closed/filelist-only files have no entry in latest_version_ and
-        // no entry in snapshot_versions — commit their diagnostics unconditionally.
-        const auto snap_it = snapshot_versions.find(uri);
-        const auto cur_it = latest_version_.find(uri);
-        const bool is_open_buffer = (snap_it != snapshot_versions.end());
-        if (is_open_buffer && cur_it != latest_version_.end()
-            && snap_it->second != cur_it->second)
-            continue;  // open buffer was edited since snapshot — stale
-        semantic_diagnostics_[uri] = VersionedSemanticDiags{
-            .version = (cur_it != latest_version_.end()) ? cur_it->second : 0,
-            .diags = std::move(diags),
-        };
-    }
+    docs_.set_semantic_diagnostics(std::move(diagnostics), snapshot_versions);
 }
 
 void Analyzer::clear_semantic_diagnostics(const std::string& uri) {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    semantic_diagnostics_.erase(uri);
+    docs_.clear_semantic_diagnostics(uri);
 }
 
 void Analyzer::clear_all_semantic_diagnostics() {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    semantic_diagnostics_.clear();
+    docs_.clear_semantic_diagnostics();
 }
 
 std::vector<ParseDiagInfo> Analyzer::semantic_diagnostics(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    const auto it = semantic_diagnostics_.find(uri);
-    if (it == semantic_diagnostics_.end())
-        return {};
-    // Mirror set_semantic_diagnostics(): only open buffers are version-tracked.
-    // Closed/filelist-only files (and files opened via the synchronous CLI
-    // Analyzer::open() path, which does not register a version) have no
-    // latest_version_ entry — publish their diagnostics unconditionally rather
-    // than treating "untracked" the same as "stale".
-    const auto cur_it = latest_version_.find(uri);
-    if (cur_it != latest_version_.end() && it->second.version != cur_it->second)
-        return {};  // stale cache entry — don't publish
-    return it->second.diags;
+    return docs_.semantic_diagnostics(uri);
 }
 
 std::vector<std::string> Analyzer::semantic_diagnostic_uris() const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    std::vector<std::string> uris;
-    uris.reserve(semantic_diagnostics_.size());
-    for (const auto& [uri, _] : semantic_diagnostics_)
-        uris.push_back(uri);
-    return uris;
+    return docs_.semantic_diagnostic_uris();
 }
 
 namespace {
@@ -11243,7 +11186,7 @@ void Analyzer::index_open_buffer(IndexJob& job) const {
             if (commit_parse_locked(job.live_doc, reparsed_live_doc))
                 update_extra_cache_for_live_state_locked(reparsed_live_doc,
                                                          std::move(live_index));
-            to_announce = unannounced_parses_.contains(job.uri);
+            to_announce = docs_.unannounced(job.uri);
 
             // Claim this buffer's headers too.  What makes an open buffer
             // different is its unsaved text, and a header's shard is built
