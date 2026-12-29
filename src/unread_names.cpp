@@ -955,6 +955,7 @@ void blank(std::string& in, size_t start, size_t end) {
 
 struct Chain {
     std::vector<std::pair<size_t, size_t>> branches;
+    bool has_else{false}; ///< it always takes one of them
 };
 /// Where each branch of each conditional in @p text is, and where the directives are.
 std::pair<std::vector<Chain>, std::vector<std::pair<size_t, size_t>>>
@@ -978,7 +979,7 @@ conditionals(std::string_view text) {
         case Directive::If:
             at = past_word(text, past_space(text, at));
             open.push_back(chains.size());
-            chains.push_back({{{at, text.size()}}});
+            chains.push_back({{{at, text.size()}}, false});
             directives.emplace_back(tick, at);
             break;
         case Directive::Else:
@@ -986,6 +987,7 @@ conditionals(std::string_view text) {
                 at = past_word(text, past_space(text, at));
             if (!open.empty()) {
                 auto& branches = chains[open.back()].branches;
+                chains[open.back()].has_else |= name == "else";
                 branches.back().second = tick;
                 branches.emplace_back(at, text.size());
                 directives.emplace_back(tick, at);
@@ -1077,7 +1079,7 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
         return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
-        result.push_back({base, {}, calls_of(base)});
+        result.push_back({base, chains.empty(), {}, calls_of(base)});
     size_t most = 0;
     for (const auto& chain : chains)
         most = std::max(most, chain.branches.size());
@@ -1091,10 +1093,10 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
                 if (i != std::min(pick, chain.branches.size() - 1))
                     blank(one, chain.branches[i].first, chain.branches[i].second);
         auto found = calls_of(one);
-        result.push_back({std::move(one), {}, std::move(found)});
+        result.push_back({std::move(one), false, {}, std::move(found)});
     }
     if (!chains.empty())
-        result.push_back({all, {}, calls_of(all)});
+        result.push_back({all, true, {}, calls_of(all)});
     // `$m(a)` is no member of a class, nor of a covergroup.
     struct Around {
         std::string_view before, after;
@@ -1146,34 +1148,49 @@ void only_not_taken(std::string_view text, const Graph& graph, std::vector<Unrea
                   [&](const auto& each) { return !not_taken(text, chains, each, read); });
 }
 
-bool taken_with(std::string_view text, size_t a, size_t b) {
-    for (const auto& chain : conditionals(text).first)
-        for (const auto& [start, end] : chain.branches)
-            if (start <= a && a < end && !(start <= b && b < end))
-                return false;
-    return true;
+Branches::Branches(std::string_view text) {
+    const auto chains = conditionals(text).first;
+    branches_.push_back({0, std::string_view::npos, 0, 0});
+    one_of_.resize(1 + chains.size());
+    for (size_t i = 0; i < chains.size(); ++i)
+        for (const auto& [start, end] : chains[i].branches)
+            branches_.push_back({start, end, 0, 1 + i});
+    std::ranges::sort(branches_, {}, &Branch::start);
+    for (size_t i = 1; i < branches_.size(); ++i) {
+        if (const auto of = branches_[i].conditional; chains[of - 1].has_else)
+            one_of_[of].push_back(i);
+        auto in = i - 1;
+        while (branches_[in].end <= branches_[i].start)
+            in = branches_[in].in;
+        branches_[i].in = in;
+    }
 }
 
-std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without) {
-    std::string result(text);
-    const auto [chains, directives] = conditionals(text);
-    for (const auto& [start, end] : directives)
-        blank(result, start, end);
-    for (const auto& chain : chains) {
-        const auto has = [](const auto& branch, size_t offset) {
-            return branch.first <= offset && offset < branch.second;
-        };
-        auto taken = std::ranges::find_if(
-            chain.branches, [&](const auto& branch) { return has(branch, at); });
-        if (taken == chain.branches.end())
-            taken = std::ranges::find_if(chain.branches, [&](const auto& branch) {
-                return std::ranges::none_of(without, [&](size_t each) { return has(branch, each); });
-            });
-        for (auto it = chain.branches.begin(); it != chain.branches.end(); ++it)
-            if (it != taken)
-                blank(result, it->first, it->second);
+size_t Branches::around(size_t offset) const {
+    auto at = size_t(std::ranges::upper_bound(branches_, offset, {}, &Branch::start) -
+                     branches_.begin()) -
+              1;
+    while (branches_[at].end <= offset)
+        at = branches_[at].in;
+    return at;
+}
+
+void Branches::add(size_t offset, Places& places) const {
+    for (auto at = around(offset); places.insert(at).second; at = branches_[at].in) {
+        const auto& one_of = one_of_[branches_[at].conditional];
+        if (one_of.empty() ||
+            !std::ranges::all_of(one_of, [&](size_t each) { return places.contains(each); }))
+            break;
     }
-    return result;
+}
+
+bool Branches::taken_with(const Places& places, size_t offset) const {
+    for (auto at = around(offset);; at = branches_[at].in) {
+        if (places.contains(at))
+            return true;
+        if (at == 0)
+            return false;
+    }
 }
 
 bool in_design_unit(std::string_view text, size_t at) {
@@ -1195,7 +1212,12 @@ bool in_design_unit(std::string_view text, size_t at) {
             opened = size_t(word.data() - code.data());
         before = word;
     });
-    return opened && taken_with(text, *opened, at);
+    if (!opened)
+        return false;
+    const Branches branches(text);
+    Branches::Places unit;
+    branches.add(*opened, unit);
+    return branches.taken_with(unit, at);
 }
 
 std::vector<Rewritten> readings(std::string_view text, const Graph& graph,

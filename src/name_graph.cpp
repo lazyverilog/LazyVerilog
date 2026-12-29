@@ -1772,7 +1772,8 @@ struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
 } // namespace
 
 std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only,
-                             const std::vector<CallText>* calls) {
+                             const std::vector<CallText>* calls,
+                             std::span<const KeptOut> kept_out) {
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
@@ -1812,13 +1813,14 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         if (!include.syntax || !include.buffer.id.valid())
             continue;
         const auto at = sm.getFullyExpandedLoc(include.syntax->directive.location());
-        Site site;
-        site.by = builder.files.for_location(index, sm, at);
-        site.file =
-            builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0));
-        site.scope = scope_at(at);
-        sites.push_back(site);
+        sites.push_back(
+            {builder.files.for_location(index, sm, at),
+             builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0)),
+             scope_at(at)});
     }
+    for (const auto& [at, file] : kept_out)
+        sites.push_back({builder.files.for_location(index, sm, at), index.intern_source_file(file),
+                         scope_at(at)});
 
     // `alu ref (.clk(clk));`: of a name in it is known where it stands.
     if (!calls && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {

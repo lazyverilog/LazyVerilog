@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <slang/text/SourceLocation.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -268,12 +269,21 @@ struct CallText {
     size_t start{0}, end{0};
 };
 
+/// An `include` whose file the tree of a text with more branches than one configuration
+/// has not read there, since the guard of the file kept it out.
+struct KeptOut {
+    slang::SourceLocation at;
+    std::string file; ///< its uri
+};
+
 /// The graph of every file @p tree read, or of each of @p only and in its order.
 /// @p calls: where the text of the tree calls macros nobody expanded, written as
 /// system tasks.  Without them, a name the parser skipped after a syntax error is
 /// taken to mean what it would where it stands.
+/// @p kept_out: `include`s that are of the graph like those the tree followed.
 std::vector<FileGraph> build(const slang::syntax::SyntaxTree& tree,
                              std::span<const std::string> only = {},
-                             const std::vector<CallText>* calls = nullptr);
+                             const std::vector<CallText>* calls = nullptr,
+                             std::span<const KeptOut> kept_out = {});
 
 } // namespace names
