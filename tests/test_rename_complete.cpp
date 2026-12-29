@@ -3396,6 +3396,102 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
     }
 }
 
+TEST_CASE("a `.*` in a branch that is off connects by name like any other",
+          "[rename-complete][off-include]") {
+    using Files = std::vector<std::pair<std::string, std::string>>;
+    const auto off = [](const std::string& text) { return "`ifdef OFF\n" + text + "\n`endif\n"; };
+    const auto top = [](const std::string& body, const std::string& clk = "clk") {
+        return "module top(input logic " + clk + ", d);\n" + body + "endmodule\n";
+    };
+    const std::pair<std::string, std::string> port{"sub.sv", "module sub(input logic <clk>); endmodule\n"},
+        sub{"sub.sv", "module sub(input logic clk); endmodule\n"},
+        inst{"inst.svh", "sub u(.*);\n"};
+    struct Case {
+        std::string places;
+        Files files;
+    };
+    const Case cases[] = {
+        // From the port, and from the signal.
+        {"refused", {port, {"top.sv", top(off("sub u(.*);"))}}},
+        {"refused", {{"top.sv", top(off("sub u(.*);"), "<clk>")}, sub}},
+        {"refused", {{"top.sv", "module sub(input logic <clk>); endmodule\n" + top(off("sub u(.*);"))}}},
+        {"refused", {port, {"top.sv", top("`ifndef OFF\nother u();\n`else\nsub u(.d(d), /**/ .*);\n`endif\n")}}},
+        // The file does not write the name.
+        {"refused",
+         {port, {"top.sv", "module top;\n`include \"sig.svh\"\n" + off("sub u(.*);") + "endmodule\n"},
+          {"sig.svh", "logic clk;\n"}}},
+        // In a file that is `include`d there.
+        {"refused", {port, {"top.sv", top(off("`include \"inst.svh\""))}, inst}},
+        {"refused", {{"top.sv", top(off("`include \"inst.svh\""), "<clk>")}, sub, inst}},
+        {"refused",
+         {port, {"top.sv", top(off("`include \"inst.svh\""))},
+          {"other.sv", "module sub2(input logic e); endmodule\n"
+                       "module m;\n logic e;\n `include \"inst.svh\"\nendmodule\n"},
+          inst}},
+        // Given to a macro that nobody defines, and written by one.
+        {"refused", {port, {"top.sv", top("`UNKNOWN(sub u(.*);)\n")}}},
+        {"refused", {port, {"top.sv", "`define SUB sub u(.*);\n" + top(off("`SUB"))}}},
+        {"refused",
+         {{"top.sv", "`include \"m.svh\"\n" + top(off("`INST(sub)"), "<clk>")}, sub,
+          {"m.svh", "`define ALL(m) m u(.*);\n`define INST(m) `ALL(m)\n"}}},
+        {"refused", {port, {"top.sv", "`ifdef OFF\n`define SUB sub u(.*);\n`else\n`define SUB\n`endif\n" + top("`SUB\n")}}},
+        // Connected by name as well: the text says all that changes.
+        {"sub.sv:1 top.sv:3 ", {port, {"top.sv", top(off("sub u(.clk(d), .*);"))}}},
+        // A module without that port, a `.*` that connects nothing, one in a comment.
+        {"sub.sv:1 ",
+         {port, {"top.sv", "module other(input logic d); endmodule\n" + top(off("other u(.*);"))}}},
+        {"sub.sv:1 ",
+         {port, {"top.sv", "module e(.*);\nendmodule\n"
+                           "module t(input logic d);\n"
+                           " typedef union tagged { int A; void B; } u_t;\n u_t v;\n"
+                           " initial case (v) matches\n  tagged A .*: ;\n  default: ;\n endcase\n"
+                           " // sub u(.*);\nendmodule\n"}}},
+        // A macro that is expanded writes it: it is known what that connects.
+        {"sub.sv:1 ",
+         {port, {"top.sv", "`define INST(m) m u(.*);\nmodule other(input logic d); endmodule\n" + top("`INST(other)\n")}}},
+        {"refused", {port, {"top.sv", "`define INST(m) m u(.*);\n" + top("`INST(sub)\n")}}},
+        {"top.sv:3 top.sv:5 ",
+         {{"top.sv", "`define INST(m) m u(.*);\nmodule other(input logic d); endmodule\n" + top("`INST(other)\nassign d = clk;\n", "<clk>")}}},
+        {"sub.sv:1 ",
+         {port, {"top.sv", "`define PAT(T) tagged T .*\nmodule t(input logic d);\n"
+                           " typedef union tagged { int A; void B; } u_t;\n u_t v;\n"
+                           " initial case (v) matches\n  `PAT(A): ;\n  default: ;\n endcase\nendmodule\n"}}},
+        // The port is in a branch that is off, whether the `.*` is or not, or in the text of a macro, as well.
+        {"refused", {{"top.sv", top("late u(.*);\n", "<clk>")},
+                     {"late.sv", "module late(input logic d\n" + off(", input logic clk") + "); endmodule\n"}}},
+        {"refused", {{"top.sv", top(off("late u(.*);"), "<clk>")},
+                     {"late.sv", off("module late(input logic clk); endmodule")}}},
+        {"refused", {{"top.sv", top(off("late u(.*);"), "<clk>")},
+                     {"late.sv", "module late(\n" + off("`include \"ports.svh\"") + "); endmodule\n"},
+                     {"on.sv", "module on(\n`include \"ports.svh\"\n); endmodule\n"},
+                     {"ports.svh", "input logic clk\n"}}},
+        {"refused", {{"top.sv", top(off("late u(.*);"), "<clk>")},
+                     {"late.sv", "`define PORTS input logic clk\n" + off("module late(`PORTS); endmodule")}}},
+        // Another signal of the name, nothing of which goes through a port.
+        {"q.sv:1 ", {{"q.sv", "module q; logic <clk>; endmodule\n"}, sub, {"top.sv", top(off("sub u(.*);"))}}},
+        {"q.sv:1 ", {{"q.sv", "module q; logic <clk>; endmodule\n"}, sub, {"top.sv", top("`UNKNOWN(sub u(.*);)\n")}}},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.files.front().second, each.files.back().second);
+        CHECK(renamed_from_first("clk", each.files) == each.places);
+    }
+}
+
+TEST_CASE("only a `.*` of a module that can have the name counts for its rename",
+          "[rename-complete][off-include]") {
+    std::vector<std::pair<std::string, std::string>> files{
+        {"p.sv", "module p(input logic <rare>); endmodule\n"}};
+    for (int i = 0; i < 300; ++i) {
+        const auto n = std::to_string(i);
+        files.push_back({"q" + n + ".sv", "module o" + n + "(input logic d); endmodule\nmodule q" + n +
+                                              "(input logic d);\n`ifdef OFF\no" + n +
+                                              " u(.*);\n`endif\nendmodule\n"});
+    }
+    CHECK(renamed_from_first("rare", files) == "p.sv:1 ");
+    files.push_back({"r.sv", "module r(input logic rare);\n`ifdef OFF\np u(.*);\n`endif\nendmodule\n"});
+    CHECK(renamed_from_first("rare", files) == "refused");
+}
+
 TEST_CASE("a header that the guard keeps out of one branch, read in another, is of both",
           "[rename-complete][off-include]") {
     const std::string guarded =

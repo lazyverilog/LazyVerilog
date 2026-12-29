@@ -887,6 +887,9 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const VariablePatternSyntax& node) {
         declare(node.variableName, DeclKind::Local, expr(ExprKind::Other));
     }
+    void handle(const WildcardPatternSyntax& node) { wildcard(node.star); }
+    void handle(const WildcardPortListSyntax& node) { wildcard(node.star); }
+    void handle(const WildcardUdpPortListSyntax& node) { wildcard(node.star); }
     void handle(const TaggedPatternSyntax& node) {
         use(node.memberName, Role::PatternKey);
         walk(node.pattern);
@@ -1230,12 +1233,15 @@ struct Builder : SyntaxVisitor<Builder> {
         for (const auto* connection : instance.connections)
             if (const auto* port = connection->as_if<NamedPortConnectionSyntax>())
                 named = expr(ExprKind::Arg, string(port->name.valueText()), kNone, named);
-        of = expr(ExprKind::Call, kNone, of, named);
+        wildcard(star, expr(ExprKind::Call, kNone, of, named));
+    }
+    void wildcard(const Token& star, Id of = kNone) {
         Use each;
         each.name = string("");
         each.scope = scope;
         each.qualifier = of;
         each.role = Role::Wildcard;
+        each.macro = macro_writing(star);
         add(each, star);
     }
     void handle(const HierarchyInstantiationSyntax& node) {

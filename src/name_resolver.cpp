@@ -1978,12 +1978,28 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     }
     if (only.empty())
         incomplete(result, name);
+    // A port that is in a branch which is off is of a second reading of the module.
+    const auto readings = [&](std::vector<DeclRef> modules) {
+        for (size_t i = 0, count = modules.size(); i < count; ++i) {
+            const auto& decl = project_.decl(modules[i]);
+            for (const auto shard : project_.shards_of(project_.uri(modules[i]))) {
+                const auto& graph = project_.graph(shard);
+                if (shard == modules[i].shard || !project_.file(shard).again)
+                    continue;
+                const auto [first, last] = graph.declared(graph.find(project_.name(modules[i])));
+                for (const auto* each = first; each != last; ++each)
+                    if (each->line == decl.line && each->col == decl.col)
+                        modules.push_back({shard, uint32_t(each - graph.decls.data())});
+            }
+        }
+        return modules;
+    };
     // `.*` connects by name what is not connected otherwise.
     for (const auto i : shards) {
         const auto& graph = project_.graph(i);
         const auto [first, last] = graph.used(graph.find(""));
         for (const auto* use = first; use != last; ++use) {
-            if (use->role != Role::Wildcard)
+            if (use->role != Role::Wildcard || use->qualifier == kNone)
                 continue;
             const auto& call = graph.exprs[use->qualifier];
             bool named = false;
@@ -1993,7 +2009,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
                 continue;
             const Context at{i, use->scope, {}, use->line, use->col};
             bool port = false, own_port = false;
-            for (const auto& module : this->named(at, call.base).decls)
+            for (const auto& module : readings(this->named(at, call.base).decls))
                 if (const auto inner = project_.decl(module).inner; inner != kNone)
                     for (const auto& each :
                          this->declared(opening({module.shard, inner}), name, false, nullptr).decls)
