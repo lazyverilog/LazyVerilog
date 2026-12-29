@@ -507,6 +507,8 @@ public:
     int width(size_t p) const { return width_[p]; }
     int gap(size_t p) const { return gap_[p]; }
     size_t code_before(size_t p) const { return code_before_[p]; }
+    // The line ends between the comment `p` and the code after it.
+    bool ends_before_code(size_t p) const { return ends_before_code_[p]; }
     size_t code_after(size_t p) const { return code_after_[p]; }
     // ExpressionParser's getCurrentPrecedence(): a binary operator's level,
     // kConditional for a ternary's `?` and `:`, 0 for what ends an
@@ -583,9 +585,13 @@ private:
                 last_code = p;
             }
         }
+        ends_before_code_.assign(n_, false);
         size_t after = npos;
+        bool ends = true; // a line starts at `after` or at a comment before it
         for (size_t q = n_; q-- > 0;) {
             code_after_[q] = after;
+            ends_before_code_[q] = ends;
+            ends = fixed_[q] || (ends && is_comment(tok(q)));
             if (!is_comment(tok(q)))
                 after = q;
         }
@@ -610,6 +616,7 @@ private:
     std::vector<int> level_;
     std::vector<size_t> code_before_;
     std::vector<size_t> code_after_;
+    std::vector<bool> ends_before_code_;
 };
 
 // clang's ExpressionParser: the fake parentheses around each binary
@@ -1451,12 +1458,15 @@ private:
     // step, and the statement without a layout when every state meets it.
     // One is not: before a chained conditional that a `/* k */` leads as a
     // list item (`foo(a, /* k */ c ? x : d ? y : z)`).
-    // Never before a comment (clang's canBreakBefore: only
-    // where the input broke, which the formatter does not read), nor after a
-    // `//`, which ends its line already; after a block comment at clang's
-    // cost for it (split_penalty(): 1000).
+    // Not before a comment, unless it leads an operand (leads_operand()); nor
+    // after a `//`, which ends its line already; after a block comment at
+    // clang's cost for it (split_penalty(): 1000).
     bool can_break_before(size_t p) const {
-        if (p == 0 || s_.comment(p) || s_.line_comment(p - 1))
+        if (p == 0 || (s_.comment(p) && !leads_operand(s_.tok(p))) || s_.line_comment(p - 1))
+            return false;
+        // The line's end after the comments would leave them a line of their
+        // own (can_break() has why none is made).
+        if (s_.comment(p) && s_.ends_before_code(p))
             return false;
         const size_t prev = s_.code_before(p);
         if (prev == npos)
@@ -1582,6 +1592,10 @@ private:
             if (const ParenState* list = list_state(st, structural_[p]))
                 return layout_breaks_at(*list, p);
         if (!candidate_[p])
+            return false;
+        // No line of comments only: read again, each is an own-line comment,
+        // whose line the rules place, not the search.
+        if (st.line_first > s_.code_before(p))
             return false;
         const ParenState& top = st.stack.top;
         if (!s_.binary(p) && !s_.comma(p) && top.no_line_break_in_operand)
@@ -1763,10 +1777,11 @@ private:
         // An operand after an operator the line did not break at may not
         // break inside (unless the operator has two operands).  One that
         // starts the line broke there: a ternary's `:`, any after a comment's
-        // line (clang's BreakBeforeOperator).
+        // line (clang's BreakBeforeOperator).  So did the line that starts
+        // between the two, with the operand's comment.
         if (!s_.comment(p) && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
             s_.level(prev) != kAssignment && s_.level(prev) != kRelational &&
-            s_.level(prev) != kSpaceship && prev != st.line_first) {
+            s_.level(prev) != kSpaceship && prev > st.line_first) {
             const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&
                                       !s_.conditional(prev);
             if (!two_operands)

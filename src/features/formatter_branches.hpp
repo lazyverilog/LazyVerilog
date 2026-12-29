@@ -387,6 +387,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.item_first = item_first;
         s.item_parent = npos;
     }
+    SyntaxPass::mark_operand_comments(tokens); // from the roles just copied
     run_finish_passes(tokens, opts);
 }
 

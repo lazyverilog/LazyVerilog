@@ -1165,33 +1165,9 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     return {};
 }
 
-// Does the line `i` starts continue the item before it?  A line break inside
-// an item is a continuation: the line is indented one level past the item's
-// first line (`assign d = a +` / `b;`, `localparam // p` / `P = 1;`,
-// `l1: // first` / `x = 1;`), as clang-format indents the continuation
-// lines of an unwrapped line.  A line that starts an item (starts_item: a
-// statement, a declaration, a case item, a header, a footer, and a directive
-// or an own-line comment between items) continues nothing; the user's break
-// after an unknown macro the parser says the item goes on past
-// (MacroLineBreak) continues it, and a member of a brace body whose members
-// are no items (member_kind) does not.  The other rules are the item's own
-// layout, which no continuation adds to; each names the case it covers.
-inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
+// line_continues() of the line the code token `i` is the first code of.
+inline bool code_continues_item(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
     const Tok& t = tokens[i];
-    if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
-        return false;
-    // After a format-off region (`a = b` / `// verilog_format: off` / ... /
-    // `// verilog_format: on` / `z = 1;`): the region's text is no code the
-    // parser read, so whether it ended the item is unknown; the line starts
-    // afresh, as the region's own lines do.
-    if (ends_verbatim_line(tokens[i - 1]))
-        return false;
-    // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
-    // belongs with the line it sits above, and continues as that line does.
-    if (is_comment(t)) {
-        const size_t nx = layout_next(tokens, i + 1, tokens.size());
-        return !t.immutable.syntax.starts_item && nx != npos && line_continues(tokens, opts, nx);
-    }
     // A directive is a line of its own (`` logic [ `` / `` `ifdef W `` / `63`),
     // and a whitespace-sensitive macro's arguments keep the user's lines.
     if (t.lex.is_directive || t.mutable_.macro.suppress_wrapping)
@@ -1301,6 +1277,40 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     return true;
 }
 
+// Does the line `i` starts continue the item before it?  A line break inside
+// an item is a continuation: the line is indented one level past the item's
+// first line (`assign d = a +` / `b;`, `localparam // p` / `P = 1;`,
+// `l1: // first` / `x = 1;`), as clang-format indents the continuation
+// lines of an unwrapped line.  A line that starts an item (starts_item: a
+// statement, a declaration, a case item, a header, a footer, and a directive
+// or an own-line comment between items) continues nothing; the user's break
+// after an unknown macro the parser says the item goes on past
+// (MacroLineBreak) continues it, and a member of a brace body whose members
+// are no items (member_kind) does not.  The other rules are the item's own
+// layout, which no continuation adds to; each names the case it covers.
+inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
+    const Tok& t = tokens[i];
+    if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
+        return false;
+    // After a format-off region (`a = b` / `// verilog_format: off` / ... /
+    // `// verilog_format: on` / `z = 1;`): the region's text is no code the
+    // parser read, so whether it ended the item is unknown; the line starts
+    // afresh, as the region's own lines do.
+    if (ends_verbatim_line(tokens[i - 1]))
+        return false;
+    // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
+    // belongs with the line it sits above, and continues as that line does.
+    // So does a line that starts with an operand's comment (`/* c */ d`): it
+    // is inside the item its operator is in.
+    if (is_comment(t)) {
+        const size_t nx = layout_next(tokens, i + 1, tokens.size());
+        if (t.immutable.syntax.starts_item || nx == npos)
+            return false;
+        return wrap_starts_line(tokens, opts, nx) ? line_continues(tokens, opts, nx)
+                                                  : leads_operand(tokens[nx - 1]) && code_continues_item(tokens, opts, nx);
+    }
+    return code_continues_item(tokens, opts, i);
+}
 
 inline bool is_module_header_import_semicolon(const TokenStream& tokens, size_t semi) {
     if (semi >= tokens.size() || !kind_is(tokens[semi], TK::Semicolon))
@@ -2267,8 +2277,8 @@ public:
                     ((t.immutable.input_trivia.starts_original_line && !leads_code) ||
                      continues_own_line_run)
                     ? CommentRole::OwnLine : CommentRole::Trailing;
-                t.immutable.comment.leads_code =
-                    leads_code && t.immutable.comment.role == CommentRole::Trailing;
+                if (leads_code && t.immutable.comment.role == CommentRole::Trailing)
+                    t.immutable.comment.lead = CommentLead::Item;
                 t.immutable.comment.ends_line =
                     i + 1 >= tokens.size() ||
                     tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
@@ -2540,8 +2550,41 @@ public:
         // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, an EventSeparator, a header's item_body,
         // and a brace-body member's member_kind.
-        if (items == Items::Parse)
+        if (items == Items::Parse) {
             StructureParser(tokens).run();
+            mark_operand_comments(tokens);
+        }
+    }
+
+    // The block comments between a binary operator and its operand are the operand's
+    // (CommentLead::Operand), wherever the input breaks the line around them, so a
+    // second run reads what the first one did.  Not one a line's end after a `//` or an
+    // own-line comment parts from the operand, nor across a directive; and a comment of
+    // several lines, which the line search does not lay out, keeps its role.  Needs the
+    // operators' roles.
+    static void mark_operand_comments(TokenStream& tokens) {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!is_code_token(tokens[i]) || kind_is(tokens[i], TK::Comma) ||
+                !line_breaker_detail::is_binary_level(tokens[i], line_breaker_detail::operator_level_at(tokens, i)))
+                continue;
+            const size_t operand = next_code(tokens, i + 1, tokens.size());
+            if (operand == npos)
+                break;
+            const auto leads = [](const Tok& t) {
+                return is_block_comment(t) && !is_passthrough(t) &&
+                       t.lex.text.find('\n') == std::string::npos;
+            };
+            if (!std::all_of(tokens.begin() + i + 1, tokens.begin() + operand,
+                             [&](const Tok& t) { return leads(t) || is_line_comment(t); }))
+                continue;
+            for (size_t k = operand; --k > i && leads(tokens[k]);) {
+                CommentFacts& c = tokens[k].immutable.comment;
+                if (c.role == CommentRole::OwnLine && tokens[k + 1].immutable.input_trivia.original_newlines_before > 0)
+                    break;
+                c.role = CommentRole::Trailing;
+                c.lead = CommentLead::Operand;
+            }
+        }
     }
 
 private:
@@ -3709,7 +3752,7 @@ private:
     // With no column limit, the line `k` starts is a user's break
     // read_input_breaks() kept.
     bool kept_input_break_before(const TokenStream& tokens, size_t k) const {
-        if (opts_.has_line_limit() || !is_code_token(tokens[k]))
+        if (opts_.has_line_limit() || (!is_code_token(tokens[k]) && !leads_operand(tokens[k])))
             return false;
         const size_t prev = layout_prev(tokens, k);
         return prev != npos && tokens[prev].lex.ends_source_line && input_break_end(tokens, prev) == k - 1 &&
