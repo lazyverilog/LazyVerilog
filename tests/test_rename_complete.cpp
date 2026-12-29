@@ -264,6 +264,23 @@ void check_refused(const Project& project, const std::string& why) {
         }
 }
 
+/// The places that the rename of @p symbol from its first mark, which is in the first of
+/// @p files, changes, as "file:line "; or "refused".
+std::string renamed_from_first(const std::string& symbol,
+                               const std::vector<std::pair<std::string, std::string>>& files) {
+    const Project project(symbol, files);
+    const auto& file = project.files.front();
+    Analyzer analyzer;
+    project.load(analyzer, file.name, false);
+    const auto at = Project::position(file.text, file.marks.front());
+    std::string refusal, places;
+    for (const auto& place : analyzer.rename_locations(project.uri(file.name), at.line,
+                                                       at.character, "other", refusal))
+        places += fs::path(path_from_file_uri(place.uri)).filename().string() + ":" +
+                  std::to_string(place.line + 1) + " ";
+    return refusal.empty() ? places : "refused";
+}
+
 /// From every marked name: changed everywhere or refused, never the one without
 /// the other.
 void check_complete_or_refused(const Project& project) {
@@ -3374,20 +3391,66 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
                {"f.svh", "assert property (@(posedge clk) 1);\n"}},
               "p.sv:1 "},
          }) {
-        const auto& asked = each.files.front().first;
-        const Project project("clk", each.files);
-        CAPTURE(asked, project.file(asked).text, each.places);
-        Analyzer analyzer;
-        project.load(analyzer, asked, false);
-        const auto& file = project.file(asked);
-        const auto at = Project::position(file.text, file.marks.front());
-        std::string refusal, places;
-        for (const auto& place : analyzer.rename_locations(project.uri(asked), at.line,
-                                                           at.character, "other", refusal))
-            places += fs::path(path_from_file_uri(place.uri)).filename().string() + ":" +
-                      std::to_string(place.line + 1) + " ";
-        CAPTURE(refusal);
-        CHECK((refusal.empty() ? places : "refused") == each.places);
+        CAPTURE(each.files.front().second);
+        CHECK(renamed_from_first("clk", each.files) == each.places);
+    }
+}
+
+TEST_CASE("a header that the guard keeps out of one branch, read in another, is of both",
+          "[rename-complete][off-include]") {
+    const std::string guarded =
+        "`ifndef G\n`define G\nassert property (@(posedge clk) 1);\n`endif\n";
+    const auto branch = [](const std::string& name, const std::string& file) {
+        return "`ifdef " + name + "\n`include \"" + file + "\"\n`endif\n";
+    };
+    const auto module = [](const std::string& name, const std::string& clk, const std::string& body) {
+        return "module " + name + "(input logic " + clk + ");\n" + body + "endmodule\n";
+    };
+    const std::string on = "`ifndef FORMAL\n`include \"g.svh\"\n`endif\n";
+    using Files = std::vector<std::pair<std::string, std::string>>;
+    const auto renamed = [](const Files& files) { return renamed_from_first("clk", files); };
+    // The header is read through another one.  Its text is of both modules: refused.
+    const std::pair<std::string, std::string> g{"g.svh", "`include \"f.svh\"\n"}, f{"f.svh", guarded};
+    CHECK(renamed({{"p.sv", module("o", "clk", on) + module("p", "<clk>", branch("FORMAL", "f.svh"))},
+                   g, f}) == "refused");
+    CHECK(renamed({{"p.sv", module("o", "<clk>", on) + module("p", "clk", branch("FORMAL", "f.svh"))},
+                   g, f}) == "refused");
+    CHECK(renamed({{"p.sv", module("o", "clk", branch("A", "g.svh")) +
+                                module("p", "<clk>", branch("B", "f.svh"))},
+                   g, f}) == "refused");
+    // The other module is of a file of its own: both change.
+    CHECK(renamed({{"p.sv", on + module("p", "<clk>", branch("FORMAL", "f.svh"))},
+                   {"g.svh", module("gm", "clk", "`include \"f.svh\"\n")},
+                   f}) == "f.svh:3 g.svh:1 p.sv:4 ");
+    // Read through a header in the same branch, and so nothing where it stands.
+    CHECK(renamed({{"p.sv", "`include \"g.svh\"\n" + module("p", "<clk>", branch("A", "f.svh"))},
+                   {"g.svh", "class c; int clk;\n`include \"f.svh\"\nendclass\n"},
+                   {"f.svh", "`ifndef G\n`define G\nfunction void h(); clk = 1; endfunction\n`endif\n"}}) ==
+          "p.sv:2 ");
+    // Whatever the first module is read with, it reads the header: the second never does.
+    const std::string always = "`ifdef A\n`include \"f.svh\"\n`else\n`include \"f.svh\"\n`endif\n",
+                      again = "`include \"f.svh\"\n";
+    CHECK(renamed({{"p.sv", module("p", "<clk>", always) + module("q", "clk", again)}, f}) ==
+          "f.svh:3 p.sv:1 ");
+    CHECK(renamed({{"p.sv", module("p", "clk", always) + module("q", "<clk>", again)}, f}) ==
+          "p.sv:8 ");
+    CHECK(renamed({{"p.sv", module("p", "<clk>", "`ifdef B\n" + always + "`else\n" + again + "`endif\n") +
+                                module("q", "clk", again)},
+                   f}) == "f.svh:3 p.sv:1 ");
+    // With neither A nor B it is the second that does: the text is of both.
+    CHECK(renamed({{"p.sv", module("p", "<clk>", "`ifdef A\n" + again + "`elsif B\n" + again + "`endif\n") +
+                                module("q", "clk", again)},
+                   f}) == "f.svh:3 p.sv:1 p.sv:8 ");
+    // As often as it is there, each time in a branch of its own.
+    for (const int count : {2, 17, 18, 40}) {
+        std::string body;
+        for (int i = 0; i < count; ++i)
+            body += branch("M" + std::to_string(i), "f.svh");
+        CAPTURE(count);
+        CHECK(renamed({{"p.sv", module("p", "<clk>", body)}, f}) == "f.svh:3 p.sv:1 ");
+        CHECK(renamed({{"p.sv", module("p", "<clk>", "") + body},
+                       {"f.svh", "`ifndef G\n`define G\nclass hc; int clk; endclass\n`endif\n"}}) ==
+              "p.sv:1 ");
     }
 }
 

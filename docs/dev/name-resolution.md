@@ -143,7 +143,11 @@ file, the file with that branch is read with it: only so is it known what the na
 there. The text is one, so the modules on both sides change together; where two modules
 read it in the same way and only one is asked for, the rename stops. Which file an
 `include` finds is `IncludeSearch`'s answer, and a place counts as read when the parser came
-to it. What stands in a design unit of the `include`d file means the
+to it. The text with every branch taken can have two `include`s of a guarded file that no
+configuration has both of, and the parser then skips the second. The graph of that reading has
+an edge for it all the same (`names::KeptOut`), unless the `include` that did read the file,
+itself or through another header, is in every configuration that comes to the second, or each
+branch of a conditional with an `` `else `` has one (`names::Branches`). What stands in a design unit of the `include`d file means the
 same wherever that is `include`d, so it asks for no such reading. A file that nobody
 indexed and that has it is judged as the rest of those are, wherever it is. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
 

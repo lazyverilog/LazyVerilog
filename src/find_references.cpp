@@ -39,10 +39,11 @@ constexpr size_t kMaxNotIndexedForRename = 10000;
 /// The name graphs of @p state's text and of the files it `include`s, its own
 /// under its canonical uri.
 std::vector<names::File> read_names(const DocumentState& state,
-                                    const std::vector<names::CallText>* calls = nullptr) {
+                                    const std::vector<names::CallText>* calls = nullptr,
+                                    std::span<const names::KeptOut> kept_out = {}) {
     std::vector<names::File> files;
     const auto own = uri_from_path(state.normalized_path);
-    for (auto& each : names::build(*state.tree, {}, calls)) {
+    for (auto& each : names::build(*state.tree, {}, calls, kept_out)) {
         const auto uri = each.uri == state.uri ? own : each.uri;
         if (own != state.uri) { // it is open under a symlinked path
             auto graph = std::make_shared<names::Graph>(*each.graph);
@@ -1170,35 +1171,66 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
     wanted.insert(wanted.end(), includes.begin(), includes.end());
     const auto& uri = each.open ? each.open->uri : each.uri;
     const auto places = names::unread_includes(text, each.includes);
-    const auto take_followed = [&](slang::syntax::SyntaxTree& tree) {
-        const auto own = tree.getSourceBufferIds();
-        std::map<std::string, size_t> read; // where each file was first
+    const std::optional<names::Branches> branches =
+        places.empty() ? std::nullopt : std::optional<names::Branches>(text);
+    // Takes off `includes` what @p tree, of @p before bytes and `text`, has read, and gives
+    // what it would have, had it not more branches than one configuration.
+    const auto take_followed = [&](slang::syntax::SyntaxTree& tree, size_t before,
+                                   bool every_branch) {
+        std::vector<names::KeptOut> kept_out;
+        if (!branches)
+            return kept_out;
+        // By which `include`s of its own the text comes to each file, and to each buffer.
+        std::unordered_map<std::string, names::Branches::Places> by;
+        std::unordered_map<uint32_t, size_t> led_by;
+        std::unordered_set<size_t> came_to;
         for (const auto& include : tree.getIncludeDirectives()) {
             if (!include.syntax)
                 continue;
             const auto at = include.syntax->directive.location();
-            if (std::ranges::count(own, at.buffer()) == 0)
+            const auto outer = led_by.find(at.buffer().getId());
+            const bool own = outer == led_by.end();
+            if (own && at.offset() < before)
                 continue;
-            const auto place = std::ranges::find(places, at.offset(), &names::UnreadName::offset);
-            if (place == places.end())
-                continue;
+            const auto offset = own ? at.offset() - before : outer->second;
             const bool followed = include.buffer.id.valid();
-            const auto [before, first] = read.try_emplace(place->file, at.offset());
-            // What its guard keeps out has been read before; that counts if whoever
-            // comes here has read it there, or in another header.
-            if (followed || first || names::taken_with(text, before->second, at.offset()))
-                std::erase_if(includes,
-                              [&](const auto& each) { return each.offset == at.offset(); });
+            if (followed) {
+                led_by.emplace(include.buffer.id.getId(), offset);
+                branches->add(offset, by[uri_from_path(normalize_filesystem_path(
+                                          tree.sourceManager().getFullPath(include.buffer.id)))]);
+            }
+            const auto place =
+                own ? std::ranges::lower_bound(places, offset, {}, &names::UnreadName::offset)
+                    : places.end();
+            if (place == places.end() || place->offset != offset)
+                continue;
+            if (!followed) {
+                auto& others = by[place->file];
+                if (others.empty())
+                    continue; // nobody knows why it was not read
+                if (!branches->taken_with(others, offset)) {
+                    if (!every_branch)
+                        continue; // one that is not here can have it before
+                    kept_out.push_back({at, place->file});
+                    branches->add(offset, others);
+                }
+            }
+            came_to.insert(offset);
         }
+        std::erase_if(includes, [&](const auto& each) { return came_to.contains(each.offset); });
+        return kept_out;
     };
-    const auto read = [&](const std::string& what, const std::vector<names::CallText>& calls) {
+    // Of @p what, which is @p before bytes and a way to write `text`.
+    const auto read = [&](const std::string& what, const std::vector<names::CallText>& calls,
+                          size_t before, bool every_branch) {
         std::shared_ptr<names::Graph> graph;
         if (const auto parsed = parse(uri, what); parsed && parsed->tree) {
-            for (const auto& file : read_names(*parsed, &calls))
+            std::vector<names::KeptOut> kept_out;
+            if (what.size() == before + text.size()) // else places are not those of `text`
+                kept_out = take_followed(*parsed->tree, before, every_branch);
+            for (const auto& file : read_names(*parsed, &calls, kept_out))
                 if (file.uri == each.uri)
                     graph = std::make_shared<names::Graph>(*file.graph);
-            if (graph && what.size() == text.size()) // else places are not those of `text`
-                take_followed(*parsed->tree);
         }
         return graph;
     };
@@ -1211,13 +1243,14 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
     join(*each.graph);
     auto readings = names::readings(text, *each.graph, wanted);
     if (each.outside)
-        readings.insert(readings.begin(), names::Rewritten{text, {}, {}});
+        readings.insert(readings.begin(), names::Rewritten{text, readings.empty(), {}, {}});
     const auto take = [&](const names::Rewritten& reading) {
-        auto graph = read(reading.text, reading.calls);
+        auto graph = read(reading.text, reading.calls, 0, reading.every_branch);
         if (graph && reading.calls.empty() && !graph->unexpanded.empty())
             if (const auto before = define({each.uri, graph, false, each.projects});
                 !before.text.empty()) {
-                graph = read(before.text + reading.text, {});
+                graph =
+                    read(before.text + reading.text, {}, before.text.size(), reading.every_branch);
                 if (graph)
                     take_off(*graph, each.uri, before);
             }
@@ -1261,19 +1294,6 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
         if (each.left.empty() && includes.empty())
             break;
     }
-    // What a guard kept out, since another branch has the same: without that.
-    std::vector<names::UnreadName> stuck;
-    for (int more = 16; !includes.empty() && more > 0; --more) {
-        const auto place = includes.front();
-        std::vector<size_t> others;
-        for (const auto& other : places)
-            if (other.file == place.file && other.offset != place.offset)
-                others.push_back(other.offset);
-        take({names::reading_around(text, place.offset, others), {}, {}});
-        if (std::erase_if(includes, [&](const auto& at) { return at.offset == place.offset; }))
-            stuck.push_back(place);
-    }
-    std::ranges::move(stuck, std::back_inserter(each.left));
     std::ranges::move(includes, std::back_inserter(each.left));
     for (auto& at : each.left) {
         at.dotted |= !at.macro.empty(); // the macro can write `pkg::` before it
