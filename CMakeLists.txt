@@ -892,6 +892,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_syntax_index.cpp
     tests/test_shared_header_scaling.cpp
     tests/test_index_cache.cpp
+    tests/test_index_cache_writer.cpp
     tests/test_project_root.cpp
     tests/test_implicit_project.cpp
     tests/test_cancelled_requests.cpp

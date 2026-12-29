@@ -9767,10 +9767,11 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         for (const auto& validated : validated_uris)
             live_uris.insert(validated);
 
-        index_cache_writer_.reserve(1);
+        auto reservation = index_cache_writer_.reserve(1);
         index_cache_writer_.queue(PendingShardWrite{.prune_only = true,
                                                     .generation = generation,
-                                                    .live_uris = std::move(live_uris)});
+                                                    .live_uris = std::move(live_uris)},
+                                  reservation);
     }
 
     if (hits.empty())
@@ -10954,6 +10955,8 @@ struct Analyzer::ParsedProjectFile {
         headers_to_cache;
     /// Adopted filelist entries' own shards, to write once the lock is gone.
     std::vector<PendingShardWrite> adopted_to_cache;
+    /// For the writes above, until queue_shard_writes() has queued them all or something threw.
+    IndexCacheWriter::Reservation reserved_writes;
 };
 
 void Analyzer::background_index_loop() const {
@@ -11501,7 +11504,7 @@ void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
             if (header_index)
                 ++reserved;
         }
-        index_cache_writer_.reserve(reserved);
+        file.reserved_writes = index_cache_writer_.reserve(reserved);
     }
 
     indexer_.release_active(job);
@@ -11523,10 +11526,10 @@ void Analyzer::queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) 
             .stands_alone = file.stands_alone,
             .config = inputs.config_digest,
             .generation = job.generation,
-        });
+        }, file.reserved_writes);
     }
     for (auto& write : file.adopted_to_cache)
-        index_cache_writer_.queue(std::move(write));
+        index_cache_writer_.queue(std::move(write), file.reserved_writes);
     std::vector<std::string> includer_dependencies;
     if (!file.headers_to_cache.empty()) {
         includer_dependencies.reserve(file.state->include_dependencies.size() + 1);
@@ -11558,7 +11561,7 @@ void Analyzer::queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) 
             .role = IndexCache::ShardRole::Header,
             .config = inputs.config_digest,
             .generation = job.generation,
-        });
+        }, file.reserved_writes);
     }
 }
 

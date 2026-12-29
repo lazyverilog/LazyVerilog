@@ -52,42 +52,69 @@ struct PendingShardWrite {
 /// back to parsing.
 class IndexCacheWriter {
   public:
+    /// Writes that will be queued, and that wait_until_idle() waits for until they
+    /// are: each queue() takes one off, and those that never come end with this.
+    class Reservation {
+      public:
+        Reservation() = default;
+        Reservation(Reservation&& other) noexcept
+            : writer_(std::exchange(other.writer_, nullptr)),
+              count_(std::exchange(other.count_, 0)) {}
+        Reservation& operator=(Reservation&& other) noexcept {
+            std::swap(writer_, other.writer_);
+            std::swap(count_, other.count_);
+            return *this;
+        }
+        ~Reservation();
+
+      private:
+        friend class IndexCacheWriter;
+        Reservation(IndexCacheWriter& writer, size_t count) : writer_(&writer), count_(count) {}
+        IndexCacheWriter* writer_{nullptr};
+        size_t count_{0};
+    };
+
     /// @p perform does one write, without the lock.  It decides whether the write is
     /// still wanted: a shard of an old burst is not.
-    explicit IndexCacheWriter(std::function<void(const PendingShardWrite&)> perform)
-        : perform_(std::move(perform)) {}
+    /// @p own_thread: whether a thread does the writes; see has_core_to_spare().
+    explicit IndexCacheWriter(std::function<void(const PendingShardWrite&)> perform,
+                              bool own_thread = has_core_to_spare())
+        : perform_(std::move(perform)), own_thread_(own_thread) {}
 
-    void queue(PendingShardWrite write);
+    /// Says that @p count writes will be queued; see `reserved_`.
+    [[nodiscard]] Reservation reserve(size_t count);
+    /// @p reservation: what this write was announced with.
+    void queue(PendingShardWrite write, Reservation& reservation);
     /// Perform every queued shard write on the calling thread, when there is no writer
     /// thread, which is the one-CPU case: see queue().  Called once a burst has
-    /// published its index, and by stop().
+    /// published its index.
     void drain_if_inline();
-    /// Says that @p count writes will be queued; see `reserved_`.
-    void reserve(size_t count);
     /// Block until every write that is reserved or queued is done.
     void wait_until_idle();
-    /// Does what is queued, takes nothing more and joins the thread.
+    /// Takes nothing more, does what is queued and joins the thread.
     void stop();
 
   private:
+    static bool has_core_to_spare();
     void loop();
-    /// Run one dequeued write and take it off the count; the caller added it to
-    /// `writing_`.  Shared by the writer thread and the inline drain.
-    void perform(PendingShardWrite write);
-    void drain();
-    /// True when writes go on the queue with no thread behind it.
-    static bool inline_drain();
+    /// Whether the caller, with @p lock, is to call write_queued().
+    bool inline_work_waits() const { return !own_thread_ && !writing_ && !queue_.empty(); }
+    /// Does the queued writes until there are none.  Called and returns with @p lock,
+    /// which is released for each write, and only while nobody else is `writing_`.
+    void write_queued(std::unique_lock<std::mutex>& lock);
+    void perform(const PendingShardWrite& write) const;
 
     const std::function<void(const PendingShardWrite&)> perform_;
+    const bool own_thread_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<PendingShardWrite> queue_;
     std::thread thread_;
     bool stop_{false};
-    /// Taken from the queue and not yet done.  A count: with no writer thread the
-    /// indexing worker and whoever waits both write, and the first to finish must
-    /// not say that the other has.
-    size_t writing_{0};
+    /// Whether somebody is in write_queued().  One at a time: with no writer thread
+    /// the indexing worker and whoever waits both come to write, and a sweep must not
+    /// run beside a write.
+    bool writing_{false};
     /// Shards a worker has committed and will hand over, but has not yet.
     ///
     /// A worker finishes a file inside map_mutex_ -- decrementing the active
