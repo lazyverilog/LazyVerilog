@@ -1241,24 +1241,20 @@ bool Branches::taken_with(const Places& places, size_t offset) const {
     }
 }
 
-bool in_design_unit(std::string_view text, size_t at) {
-    static const std::unordered_set<std::string_view> opens{"module", "macromodule", "package",
-                                                            "interface", "program"};
-    static const std::unordered_set<std::string_view> closes{"endmodule", "endpackage",
-                                                             "endinterface", "endprogram"};
+bool in_package(std::string_view text, size_t at) {
+    if (text.find("package") == text.npos)
+        return false;
     auto code = only_code(text);
     each_define(text, [&](const DefineText& define) {
         blank(code, size_t(define.name.data() - text.data()),
               size_t(define.body.data() - text.data()) + define.body.size());
     });
     std::optional<size_t> opened;
-    std::string_view before;
     each_word(std::string_view(code).substr(0, at), [&](std::string_view word) {
-        if (closes.contains(word) || (word == "class" && before == "interface"))
+        if (word == "endpackage")
             opened.reset();
-        else if (opens.contains(word) && before != "virtual" && before != "extern")
+        else if (word == "package")
             opened = size_t(word.data() - code.data());
-        before = word;
     });
     if (!opened)
         return false;

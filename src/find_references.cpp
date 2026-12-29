@@ -703,16 +703,27 @@ struct AllNotFollowed {
         return false;
     }
 };
-/// Whether what stands in @p scope of @p graph means the same wherever the file is
-/// `include`d: it is in a design unit of that file.
-bool in_own_unit(const names::Graph& graph, names::Id scope) {
+/// Whether a use of @p name in @p scope of @p graph can mean what is around the `include`
+/// of the file: nothing is around a package, but a module is nested in the one that has
+/// the `include` and sees the names there.
+bool sees_outside(const names::Graph& graph, names::Id scope, names::Id name) {
+    for (; scope != names::kNone && scope != 0; scope = graph.scopes[scope].parent) {
+        if (graph.scopes[scope].kind == names::ScopeKind::Package)
+            return false;
+        if (const auto [first, last] = graph.declared(scope, name); first != last)
+            return false;
+    }
+    return true;
+}
+/// Whether what @p scope of @p graph declares is of the scope that has the `include`.
+bool declares_outside(const names::Graph& graph, names::Id scope) {
     using names::ScopeKind;
     for (; scope != names::kNone && scope != 0; scope = graph.scopes[scope].parent)
         if (const auto kind = graph.scopes[scope].kind; kind == ScopeKind::Package ||
                                                         kind == ScopeKind::Module ||
                                                         kind == ScopeKind::Interface)
-            return true;
-    return false;
+            return false;
+    return true;
 }
 /// Those of the files of @p project, and of what only they lead to.  @p includes_of
 /// gives names::includes_in() of a file, @p text_of its text, and @p writes_unread
@@ -792,20 +803,23 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
     std::vector<std::string_view> followed;
     for (size_t i = 0; i < files.size(); ++i) {
         const auto& graph = *files[i].graph;
+        const auto id = graph.find(name);
         followed.clear();
         for (const auto& each : graph.includes) {
             const auto& uri = graph.files[each.file];
             followed.push_back(uri);
             if (const auto it = by_uri.find(uri);
-                it != by_uri.end() && it->second != i && !in_own_unit(graph, each.scope))
+                it != by_uri.end() && it->second != i && sees_outside(graph, each.scope, id))
                 edges[it->second].push_back({i, {}});
         }
         if (const auto& spellings = includes_of(files[i]); !spellings.empty())
             look(i, spellings, followed);
-        const auto id = graph.find(name);
         const auto [use, last_use] = graph.used(id);
         const auto [decl, last_decl] = graph.declared(id);
-        const auto open = [&](const auto& at) { return !in_own_unit(graph, at.scope); };
+        const auto open = [&](const names::Use& at) {
+            return sees_outside(graph, at.scope, stands_dotted(at) ? names::kNone : id);
+        };
+        const auto declares = [&](const auto& at) { return declares_outside(graph, at.scope); };
         const auto [nameless, last_nameless] = graph.used(graph.find(""));
         const bool connects =
             renaming && std::any_of(nameless, last_nameless, [&](const names::Use& at) {
@@ -813,7 +827,8 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
             });
         if (writes_unread(files[i]))
             unread.push_back(i);
-        if (!connects && std::none_of(use, last_use, open) && std::none_of(decl, last_decl, open))
+        if (!connects && std::none_of(use, last_use, open) &&
+            std::none_of(decl, last_decl, declares))
             continue;
         leads[i] = true;
         dotted[i] = connects ||
@@ -825,10 +840,7 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
     for (size_t i = files.size(); i < all.size(); ++i) { // grows
         const auto text = text_of(all[i].uri);
         look(i, names::includes_in(text), {});
-        // The signals that a `.*` in a module connects are those of the same file.
-        all[i].writes = std::ranges::any_of(unread_in(text, {}), [&](const auto& at) {
-            return !at.wildcard || !names::in_design_unit(text, at.offset);
-        });
+        all[i].writes = !unread_in(text, {}).empty();
     }
     leads.resize(all.size());
     dotted.resize(all.size());
@@ -836,9 +848,8 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
         if (!edges.contains(i))
             continue;
         const auto text = text_of(all[i].uri);
-        if (std::ranges::all_of(unread_in(text, *files[i].graph), [&](const auto& at) {
-                return names::in_design_unit(text, at.offset);
-            }))
+        if (std::ranges::all_of(unread_in(text, *files[i].graph),
+                                [&](const auto& at) { return names::in_package(text, at.offset); }))
             continue;
         leads[i] = dotted[i] = true;
         todo.push_back(i);
@@ -860,7 +871,7 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
             todo.push_back(i);
         }
     std::unordered_map<std::string, std::vector<std::string>> next;
-    std::set<std::pair<size_t, std::string>> in_unit;
+    std::set<std::pair<size_t, std::string>> in_package;
     while (!todo.empty()) {
         const auto to = todo.back();
         todo.pop_back();
@@ -876,12 +887,12 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
                     const auto text = text_of(all[by].uri);
                     settled = true;
                     names::each_include(text, [&](size_t at, std::string_view as) {
-                        settled = settled && (as != spelling || names::in_design_unit(text, at));
+                        settled = settled && (as != spelling || names::in_package(text, at));
                     });
                     if (settled)
-                        in_unit.emplace(by, spelling);
+                        in_package.emplace(by, spelling);
                 }
-                settled = in_unit.contains({by, spelling});
+                settled = in_package.contains({by, spelling});
             }
             next[all[by].uri].push_back(all[to].uri);
             if (settled)

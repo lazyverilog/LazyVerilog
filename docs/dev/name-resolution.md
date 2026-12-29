@@ -158,8 +158,10 @@ to it. The text with every branch taken can have two `include`s of a guarded fil
 configuration has both of, and the parser then skips the second. The graph of that reading has
 an edge for it all the same (`names::KeptOut`), unless the `include` that did read the file,
 itself or through another header, is in every configuration that comes to the second, or each
-branch of a conditional with an `` `else `` has one (`names::Branches`). What stands in a design unit of the `include`d file means the
-same wherever that is `include`d, so it asks for no such reading. A file that nobody
+branch of a conditional with an `` `else `` has one (`names::Branches`). What stands in a package of the `include`d file means the
+same wherever that is `include`d, so it asks for no such reading. A module or an interface
+is nested in the one that has the `include` and sees the names there: only what it declares
+itself is settled. A file that nobody
 indexed and that has it is judged as the rest of those are, wherever it is. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
 
 A client can report no change of a closed file. So a rename first compares each with the
