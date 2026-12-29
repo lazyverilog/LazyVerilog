@@ -795,6 +795,7 @@ add_library(lazyverilog-core STATIC
     src/analyzer.cpp
     src/dynamic_file_index.cpp
     src/background_compiler.cpp
+    src/background_indexer.cpp
     src/syntax_index.cpp
     src/syntax_index_shared.cpp
     src/name_graph.cpp

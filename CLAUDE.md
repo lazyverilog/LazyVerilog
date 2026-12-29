@@ -50,7 +50,7 @@ ctest --test-dir build                     # all
 - A file `include`d in N places is one graph and N `names::Shard`s (one per including scope); a class file listed and `include`d in its package is in both, and `Resolver::family()` joins them.
 - Validate `file_id`s at read via `Reader::file_id()`, not `r.u32()`.
 - Adding a field in `src/syntax_index.hpp` ⇒ update codec in `src/index_cache.cpp` + bump `kFormatVersion` (also for `shard_path()` renames).
-- `prune_missing_sources()` runs once per full reindex only (`background_full_reindex_generation_`).
+- `prune_missing_sources()` runs once per full reindex only (`BackgroundIndexer::full_reindex_generation()`).
 - Warm tests must distinguish hit from reparse (see "an unchanged project is served from the shards" in `tests/test_index_cache.cpp`).
 
 ## AST vs Index
