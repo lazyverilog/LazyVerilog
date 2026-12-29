@@ -2940,6 +2940,26 @@ TEST_CASE("index cache: nothing of an unsaved buffer is left when it is closed",
     }
 }
 
+TEST_CASE("index cache: an unsaved header is not read from the shards", "[index-cache]") {
+    // What includes it is closed and its shard is up to date with the disk.
+    CacheProject project("unsaved-header");
+    project.write("part.svh", "class part; endclass\n");
+    project.write("pkg.sv", "package p;\n`include \"part.svh\"\nendpackage\n");
+    const auto uri = uri_from_path((project.root() / "part.svh").string());
+    Analyzer analyzer;
+    project.index(analyzer, {"pkg.sv"});
+    for (const std::string name : {"typed", "retyped"}) {
+        analyzer.enqueue_parse(uri, "class part; endclass\nclass " + name + "; endclass\n");
+        REQUIRE(analyzer.wait_until_read());
+        analyzer.wait_for_background_index_idle();
+        std::set<std::string> classes;
+        for (const auto& shard : analyzer.project_index_snapshot()->shards)
+            for (const auto& each : shard.index->classes)
+                classes.insert(each.name);
+        CHECK(classes == std::set<std::string>{"part", name});
+    }
+}
+
 TEST_CASE("index cache: unsaved text goes though no project file includes the buffer",
           "[index-cache]") {
     CacheProject project("closed-unsaved-unlisted");
