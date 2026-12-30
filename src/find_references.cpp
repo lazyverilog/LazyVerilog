@@ -1805,7 +1805,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto places = names_of_all->place;
     const auto lists_unread = [&](const std::string& file, const std::string& wanted) {
         const auto it = places->find(file);
-        return it != places->end() && (*extra)[it->second].index &&
+        // Of a file that only the parse of an open one has read, nobody has listed it.
+        return it == places->end() || !(*extra)[it->second].index ||
                std::ranges::binary_search((*extra)[it->second].index->unlisted_names, wanted);
     };
 

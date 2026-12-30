@@ -3406,6 +3406,35 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
     }
 }
 
+TEST_CASE("a name in a branch that is off is found in whatever file is open",
+          "[rename-complete][off-open]") {
+    const std::string decl = "package k; class c; int <name>; endclass endpackage\n",
+                      use = "module u; import k::*; c i; initial i.name = 1; endmodule\n",
+                      off = "`ifdef BAR\n" + use + "`endif\n",
+                      lib = "`ifdef FOO\n`include \"lib.svh\"\n`endif\n";
+    struct Case {
+        std::string open, places;
+        std::vector<std::pair<std::string, std::string>> files;
+    };
+    const Case cases[] = {
+        // Of the project, and all of it is off.
+        {"u.sv", "k.sv:1 u.sv:2 ", {{"k.sv", decl}, {"u.sv", off}}},
+        // A part of what no index holds: only the parse of the open file has read it.
+        {"lib.svh", "k.sv:1 u.svh:2 ",
+         {{"k.sv", decl + lib}, {"lib.svh", "module v; endmodule\n`include \"u.svh\"\n"},
+          {"u.svh", off}}},
+        {"lib.svh", "k.sv:1 u.svh:3 ",
+         {{"k.sv", "package k; class c; int <name>; endclass\n" + lib + "endpackage\n"},
+          {"lib.svh", "class e extends c;\n`include \"u.svh\"\nendclass\n"},
+          {"u.svh", "function void f();\n`ifdef BAR\nname = 1;\n`endif\nendfunction\n"}}},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.files.back().second);
+        CHECK(renamed_from_first("name", each.files) == each.places);
+        CHECK(renamed_from_first("name", each.files, each.open) == each.places);
+    }
+}
+
 TEST_CASE("a `.*` in a branch that is off connects by name like any other",
           "[rename-complete][off-include]") {
     using Files = std::vector<std::pair<std::string, std::string>>;
