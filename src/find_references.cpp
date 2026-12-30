@@ -39,11 +39,10 @@ constexpr size_t kMaxNotIndexedForRename = 10000;
 /// The name graphs of @p state's text and of the files it `include`s, its own
 /// under its canonical uri.
 std::vector<names::File> read_names(const DocumentState& state,
-                                    const std::vector<names::CallText>* calls = nullptr,
-                                    std::span<const names::KeptOut> kept_out = {}) {
+                                    const std::vector<names::CallText>* calls = nullptr) {
     std::vector<names::File> files;
     const auto own = uri_from_path(state.normalized_path);
-    for (auto& each : names::build(*state.tree, {}, calls, kept_out)) {
+    for (auto& each : names::build(*state.tree, {}, calls)) {
         const auto uri = each.uri == state.uri ? own : each.uri;
         if (own != state.uri) { // it is open under a symlinked path
             auto graph = std::make_shared<names::Graph>(*each.graph);
@@ -84,7 +83,7 @@ std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
         if (covers(use.line, use.col, graph.text(use.name)) && use.macro == names::kNone)
             return answer(use.col, graph.text(use.name));
     for (const auto& each : names::unread_names(state.text, graph))
-        if (!each.wildcard && covers(each.line, each.col, each.name))
+        if (covers(each.line, each.col, each.name))
             return answer(each.col, each.name);
     return std::nullopt;
 }
@@ -271,11 +270,9 @@ class NameWriters {
             return found;
         const auto& graph = *file.graph;
         std::set<std::pair<int, int>> written;
-        const bool wildcard = name_ == names::kWildcard;
         const auto id = graph.find(name_);
         for (const auto& use : graph.uses)
-            if (use.macro != names::kNone &&
-                (wildcard ? use.role == names::Role::Wildcard : use.name == id))
+            if (use.macro != names::kNone && use.name == id)
                 written.emplace(use.line, use.col);
         for (const auto& decl : graph.decls)
             if (decl.macro != names::kNone && decl.name == id)
@@ -294,8 +291,7 @@ class NameWriters {
                 }))
                 continue;
             if (const auto& how = writes(*reading, *call.macro); !how.empty())
-                for (auto& each : found.emplace(*call.macro, how).first->second)
-                    each.wildcard = wildcard;
+                found.emplace(*call.macro, how);
         }
         return found;
     }
@@ -568,30 +564,6 @@ class NameWriters {
     std::unordered_map<std::string, std::vector<Call>> calls_;
 };
 
-/// Those that write a name and those that write a `.*`, which can use it.
-class UseWriters {
-  public:
-    UseWriters(const std::string& name, const names::Project& project,
-               const std::vector<std::shared_ptr<const DocumentState>>& states,
-               const std::vector<ExtraIndexInfo>& extra,
-               const std::vector<NameWriters::Outside>& outside = {})
-        : name_(name, project, states, extra, outside),
-          wildcard_(names::kWildcard, project, states, extra, outside) {}
-    /// As NameWriters::called_in().
-    names::Writers called_in(const names::File& file, bool outside = false) {
-        auto found = name_.called_in(file, outside);
-        for (auto& [macro, how] : wildcard_.called_in(file, outside))
-            std::ranges::move(how, std::back_inserter(found[macro]));
-        return found;
-    }
-    std::unordered_set<std::string> included_by(const std::set<std::string_view>& files) {
-        return name_.included_by(files);
-    }
-
-  private:
-    NameWriters name_, wildcard_;
-};
-
 /// A file that writes a name where its parse did not look.
 struct Unread {
     std::string uri;
@@ -604,63 +576,7 @@ struct Unread {
     names::Writers writers{}; ///< that it calls
     names::Includes includes{}; ///< see NotFollowed
     bool outside{false};        ///< nobody read it before: `graph` is empty
-    bool renaming{true};        ///< what uses the name without writing it counts
-    std::shared_ptr<const names::Words> with_port{}; ///< see names::unread_uses()
 };
-
-/// What is unread in @p text of @p each when its parse is @p graph.
-std::vector<names::UnreadName> unread_in(const Unread& each, std::string_view text,
-                                         const names::Graph& graph, const std::string& name) {
-    return each.renaming ? names::unread_uses(text, graph, name, each.writers, each.with_port.get())
-                         : names::unread_names(text, graph, name);
-}
-
-/// The design units that can have a port called @p name, for names::unread_uses(): those
-/// that a graph has one of, and of the files of which @p is_hidden, where one can be that
-/// no graph has, each unit and each of the names that @p unread_of gives.
-/// None if one is of no unit that is known.
-std::shared_ptr<const names::Words>
-with_port(const names::Project& project, const std::string& name,
-          const std::function<bool(const names::File&)>& is_hidden,
-          const std::function<std::vector<std::string>(const names::File&)>& unread_of) {
-    auto found = std::make_shared<names::Words>();
-    bool known = true;
-    const auto unit = [&](uint32_t shard, names::Id scope) {
-        for (;;) {
-            const auto at = project.whole({shard, scope});
-            const auto& each = project.scope(at);
-            if (each.kind == names::ScopeKind::Module || each.kind == names::ScopeKind::Interface)
-                found->insert(
-                    std::hash<std::string_view>{}(project.graph(at.shard).text(each.name)));
-            known &= each.kind != names::ScopeKind::Elsewhere;
-            if (each.parent == names::kNone)
-                return;
-            shard = at.shard;
-            scope = each.parent;
-        }
-    };
-    std::vector<bool> hidden(project.files().size());
-    for (size_t i = 0; i < hidden.size(); ++i)
-        if (const auto& file = project.files()[i]; is_hidden(file)) {
-            hidden[i] = true;
-            for (const auto& each : unread_of(file))
-                found->insert(std::hash<std::string_view>{}(each));
-        }
-    for (uint32_t i = 0; i < project.shards().size(); ++i) {
-        const auto& graph = project.graph(i);
-        const auto [first, last] = graph.declared(graph.find(name));
-        for (const auto* decl = first; decl != last; ++decl)
-            if (decl->kind == names::DeclKind::Port)
-                unit(i, decl->scope);
-        if (hidden[project.shards()[i].file])
-            for (names::Id scope = 0; scope < graph.scopes.size(); ++scope)
-                if (const auto kind = graph.scopes[scope].kind; scope == 0 ||
-                                                                kind == names::ScopeKind::Module ||
-                                                                kind == names::ScopeKind::Interface)
-                    unit(i, scope);
-    }
-    return known ? std::move(found) : nullptr;
-}
 
 /// Whether @p use can mean a name that no scope around it declares.
 bool stands_dotted(const names::Use& use) {
@@ -703,42 +619,26 @@ struct AllNotFollowed {
         return false;
     }
 };
-/// Whether a use of @p name in @p scope of @p graph can mean what is around the `include`
-/// of the file: nothing is around a package, but a module is nested in the one that has
-/// the `include` and sees the names there.
-bool sees_outside(const names::Graph& graph, names::Id scope, names::Id name) {
-    for (; scope != names::kNone && scope != 0; scope = graph.scopes[scope].parent) {
-        if (graph.scopes[scope].kind == names::ScopeKind::Package)
-            return false;
-        if (const auto [first, last] = graph.declared(scope, name); first != last)
-            return false;
-    }
-    return true;
-}
-/// Whether what @p scope of @p graph declares is of the scope that has the `include`.
-bool declares_outside(const names::Graph& graph, names::Id scope) {
+/// Whether what stands in @p scope of @p graph means the same wherever the file is
+/// `include`d: it is in a design unit of that file.
+bool in_own_unit(const names::Graph& graph, names::Id scope) {
     using names::ScopeKind;
     for (; scope != names::kNone && scope != 0; scope = graph.scopes[scope].parent)
         if (const auto kind = graph.scopes[scope].kind; kind == ScopeKind::Package ||
                                                         kind == ScopeKind::Module ||
                                                         kind == ScopeKind::Interface)
-            return false;
-    return true;
+            return true;
+    return false;
 }
 /// Those of the files of @p project, and of what only they lead to.  @p includes_of
 /// gives names::includes_in() of a file, @p text_of its text, and @p writes_unread
-/// whether it has the name where its parse did not look.  @p renaming: a `.*` counts
-/// like the name.
+/// whether it has the name where its parse did not look.
 AllNotFollowed
 not_followed(const names::Project& project, const std::string& name, IncludeSearch& search,
              const std::function<const std::vector<std::string>&(const names::File&)>& includes_of,
-             const std::function<bool(const names::File&)>& writes_unread, bool renaming,
+             const std::function<bool(const names::File&)>& writes_unread,
              const std::function<std::string(const std::string& uri)>& text_of) {
     const auto& files = project.files();
-    const auto unread_in = [&](std::string_view text, const names::Graph& graph) {
-        return renaming ? names::unread_uses(text, graph, name)
-                        : names::unread_names(text, graph, name);
-    };
     const auto base = [](std::string_view path) {
         size_t at = path.size();
         while (at > 0 && path[at - 1] != '/' && path[at - 1] != '\\' && path[at - 1] != '"' &&
@@ -803,36 +703,26 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
     std::vector<std::string_view> followed;
     for (size_t i = 0; i < files.size(); ++i) {
         const auto& graph = *files[i].graph;
-        const auto id = graph.find(name);
         followed.clear();
         for (const auto& each : graph.includes) {
             const auto& uri = graph.files[each.file];
             followed.push_back(uri);
             if (const auto it = by_uri.find(uri);
-                it != by_uri.end() && it->second != i && sees_outside(graph, each.scope, id))
+                it != by_uri.end() && it->second != i && !in_own_unit(graph, each.scope))
                 edges[it->second].push_back({i, {}});
         }
         if (const auto& spellings = includes_of(files[i]); !spellings.empty())
             look(i, spellings, followed);
+        const auto id = graph.find(name);
         const auto [use, last_use] = graph.used(id);
         const auto [decl, last_decl] = graph.declared(id);
-        const auto open = [&](const names::Use& at) {
-            return sees_outside(graph, at.scope, stands_dotted(at) ? names::kNone : id);
-        };
-        const auto declares = [&](const auto& at) { return declares_outside(graph, at.scope); };
-        const auto [nameless, last_nameless] = graph.used(graph.find(""));
-        const bool connects =
-            renaming && std::any_of(nameless, last_nameless, [&](const names::Use& at) {
-                return at.role == names::Role::Wildcard && at.qualifier != names::kNone && open(at);
-            });
+        const auto open = [&](const auto& at) { return !in_own_unit(graph, at.scope); };
         if (writes_unread(files[i]))
             unread.push_back(i);
-        if (!connects && std::none_of(use, last_use, open) &&
-            std::none_of(decl, last_decl, declares))
+        if (std::none_of(use, last_use, open) && std::none_of(decl, last_decl, open))
             continue;
         leads[i] = true;
-        dotted[i] = connects ||
-                    std::any_of(decl, last_decl, [](const auto& at) { return at.scope == 0; }) ||
+        dotted[i] = std::any_of(decl, last_decl, [](const auto& at) { return at.scope == 0; }) ||
                     std::any_of(use, last_use,
                                 [&](const auto& at) { return open(at) && stands_dotted(at); });
         todo.push_back(i);
@@ -840,7 +730,8 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
     for (size_t i = files.size(); i < all.size(); ++i) { // grows
         const auto text = text_of(all[i].uri);
         look(i, names::includes_in(text), {});
-        all[i].writes = !unread_in(text, {}).empty();
+        all[i].writes =
+            text.find(name) != std::string::npos && !names::unread_names(text, {}, name).empty();
     }
     leads.resize(all.size());
     dotted.resize(all.size());
@@ -848,8 +739,8 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
         if (!edges.contains(i))
             continue;
         const auto text = text_of(all[i].uri);
-        if (std::ranges::all_of(unread_in(text, *files[i].graph),
-                                [&](const auto& at) { return names::in_package(text, at.offset); }))
+        if (std::ranges::all_of(names::unread_names(text, *files[i].graph, name),
+                                [&](const auto& at) { return names::in_design_unit(text, at.offset); }))
             continue;
         leads[i] = dotted[i] = true;
         todo.push_back(i);
@@ -871,7 +762,7 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
             todo.push_back(i);
         }
     std::unordered_map<std::string, std::vector<std::string>> next;
-    std::set<std::pair<size_t, std::string>> in_package;
+    std::set<std::pair<size_t, std::string>> in_unit;
     while (!todo.empty()) {
         const auto to = todo.back();
         todo.pop_back();
@@ -887,12 +778,12 @@ not_followed(const names::Project& project, const std::string& name, IncludeSear
                     const auto text = text_of(all[by].uri);
                     settled = true;
                     names::each_include(text, [&](size_t at, std::string_view as) {
-                        settled = settled && (as != spelling || names::in_package(text, at));
+                        settled = settled && (as != spelling || names::in_design_unit(text, at));
                     });
                     if (settled)
-                        in_package.emplace(by, spelling);
+                        in_unit.emplace(by, spelling);
                 }
-                settled = in_package.contains({by, spelling});
+                settled = in_unit.contains({by, spelling});
             }
             next[all[by].uri].push_back(all[to].uri);
             if (settled)
@@ -936,27 +827,17 @@ struct Seen {
     std::set<std::string_view> own_files;
     names::Project::Reach reach{names::Project::Reach::Never};
     std::set<names::Project::Reach> each_reach;
-    bool port{false}; ///< which a `.*` anywhere can connect
     /// What the files of its own `include`, in any branch, for from(UnreadName).
     std::unordered_set<std::string> included;
 
     Seen(const names::Project& project, const std::set<names::DeclRef>& family) {
         for (const auto& ref : family) {
             const auto scope = project.whole({ref.shard, project.decl(ref).scope});
-            port |= project.decl(ref).kind == names::DeclKind::Port;
             each_reach.insert(project.reach(ref));
             reach = *each_reach.rbegin();
             own_files.insert(project.uri(ref));
             for (const auto& part : project.parts(scope))
                 own_files.insert(project.file(part.shard).uri);
-        }
-        // It can be the scope that goes on where nobody knows which one does.
-        for (uint32_t i = 0; i < project.shards().size(); ++i) {
-            const auto& graph = project.graph(i);
-            for (const auto& each : graph.goes_on)
-                if (own_files.contains(graph.files[each.file]))
-                    for (const auto& part : project.parts({i, each.scope}))
-                        own_files.insert(project.file(part.shard).uri);
         }
     }
     bool from(std::string_view file, bool dotted) const {
@@ -966,9 +847,6 @@ struct Seen {
     /// What nobody read, @p at of @p file.
     bool from(std::string_view file, const names::UnreadName& at) const {
         using Reach = names::Project::Reach;
-        if (at.wildcard) // it connects a port, or what is seen where it stands
-            return port || own_files.contains(file) || included.contains(std::string(file)) ||
-                   each_reach.contains(Reach::Anywhere);
         if ((at.writer.empty() && !at.includes) || at.dotted)
             return from(file, at.dotted);
         return own_files.contains(file) || included.contains(std::string(file)) ||
@@ -1012,20 +890,13 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
     const auto together = [&](names::DeclRef a, names::DeclRef b) {
         return filter.admits(project.uri(a), filter.projects_of(project.uri(b)));
     };
-    // Once for all that a file, which can be in many texts, has of a unit.
-    std::set<std::tuple<std::string_view, std::string_view, int>> done;
-    const auto is_new = [&](names::DeclRef ref, std::string_view unit, auto kind) {
-        return done.emplace(project.uri(ref), unit, int(kind)).second;
-    };
-    std::set<names::DeclRef> have(meant.begin(), meant.end());
     // A design unit the project declares twice is one name: which of the two a
     // use means is a matter of what is compiled.
     for (size_t i = 0, count = meant.size(); i < count; ++i)
-        if (project.whole({meant[i].shard, project.decl(meant[i]).scope}).scope == 0 &&
-            is_new(meant[i], "", project.decl(meant[i]).kind))
+        if (project.decl(meant[i]).scope == 0 && project.whole({meant[i].shard, 0}).scope == 0)
             for (const auto& twin : project.unit(name))
                 if (project.decl(twin).kind == project.decl(meant[i]).kind &&
-                    together(twin, meant[i]) && have.insert(twin).second)
+                    together(twin, meant[i]))
                     meant.push_back(twin);
     // So is what others see of it: a port, a name of a package.
     for (size_t i = 0, count = meant.size(); i < count; ++i) {
@@ -1038,8 +909,6 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
               (decl.kind == names::DeclKind::Port || decl.kind == names::DeclKind::Parameter ||
                decl.kind == names::DeclKind::TypeParameter)))
             continue;
-        if (!is_new(meant[i], unit, kind))
-            continue;
         for (const auto& twin : project.unit(unit)) {
             const auto inner = project.decl(twin).inner;
             if (inner == names::kNone || project.scope({twin.shard, inner}).kind != kind ||
@@ -1050,7 +919,7 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
                 const auto [first, last] = graph.declared(part.scope, graph.find(name));
                 for (const auto* each = first; each != last; ++each)
                     if (const names::DeclRef ref{part.shard, uint32_t(each - graph.decls.data())};
-                        have.insert(ref).second)
+                        std::ranges::find(meant, ref) == meant.end())
                         meant.push_back(ref);
             }
         }
@@ -1077,20 +946,8 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
         const auto own = uri_from_path(each->normalized_path);
         if (!have.insert(own).second)
             continue;
-        // As it is read where it is `include`d, open or not: by itself a buffer cannot say
-        // what a text means that goes on in a scope of another file, or ends one.
-        std::shared_ptr<const names::Graph> indexed;
-        if (const auto it = places.find(own); it != places.end()) {
-            const auto digest = IndexCache::digest_source_buffer(each->text);
-            if (const auto& index = *extra[it->second].index;
-                index.text_digest == std::pair{digest.lo, digest.hi})
-                indexed = index.names;
-        }
         for (const auto& file : *document_names(*each))
-            if (file.uri != own)
-                included.push_back(file);
-            else
-                files.push_back(indexed ? names::File{own, indexed} : file);
+            (file.uri == own ? files : included).push_back(file);
     }
     files.reserve(files.size() + extra.size());
     for (size_t i = 0; i < extra.size(); ++i)
@@ -1283,7 +1140,8 @@ std::string look_for_unread(Unread& each, const std::string& name) {
             return {};
         disk = std::move(*text);
     }
-    each.left = unread_in(each, each.open ? each.open->text : disk, *each.graph, name);
+    each.left = names::unread_names(each.open ? each.open->text : disk, *each.graph, name,
+                                    each.writers);
     std::ranges::move(switched_off(each, each.open ? each.open->text : disk),
                       std::back_inserter(each.left));
     each.failed = false;
@@ -1303,7 +1161,7 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
         disk = std::move(*text);
     }
     const std::string& text = each.open ? each.open->text : disk;
-    each.left = unread_in(each, text, *each.graph, name);
+    each.left = names::unread_names(text, *each.graph, name, each.writers);
     each.failed = false;
     auto includes = switched_off(each, text);
     if (each.left.empty() && includes.empty())
@@ -1312,66 +1170,35 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
     wanted.insert(wanted.end(), includes.begin(), includes.end());
     const auto& uri = each.open ? each.open->uri : each.uri;
     const auto places = names::unread_includes(text, each.includes);
-    const std::optional<names::Branches> branches =
-        places.empty() ? std::nullopt : std::optional<names::Branches>(text);
-    // Takes off `includes` what @p tree, of @p before bytes and `text`, has read, and gives
-    // what it would have, had it not more branches than one configuration.
-    const auto take_followed = [&](slang::syntax::SyntaxTree& tree, size_t before,
-                                   bool every_branch) {
-        std::vector<names::KeptOut> kept_out;
-        if (!branches)
-            return kept_out;
-        // By which `include`s of its own the text comes to each file, and to each buffer.
-        std::unordered_map<std::string, names::Branches::Places> by;
-        std::unordered_map<uint32_t, size_t> led_by;
-        std::unordered_set<size_t> came_to;
+    const auto take_followed = [&](slang::syntax::SyntaxTree& tree) {
+        const auto own = tree.getSourceBufferIds();
+        std::map<std::string, size_t> read; // where each file was first
         for (const auto& include : tree.getIncludeDirectives()) {
             if (!include.syntax)
                 continue;
             const auto at = include.syntax->directive.location();
-            const auto outer = led_by.find(at.buffer().getId());
-            const bool own = outer == led_by.end();
-            if (own && at.offset() < before)
+            if (std::ranges::count(own, at.buffer()) == 0)
                 continue;
-            const auto offset = own ? at.offset() - before : outer->second;
+            const auto place = std::ranges::find(places, at.offset(), &names::UnreadName::offset);
+            if (place == places.end())
+                continue;
             const bool followed = include.buffer.id.valid();
-            if (followed) {
-                led_by.emplace(include.buffer.id.getId(), offset);
-                branches->add(offset, by[uri_from_path(normalize_filesystem_path(
-                                          tree.sourceManager().getFullPath(include.buffer.id)))]);
-            }
-            const auto place =
-                own ? std::ranges::lower_bound(places, offset, {}, &names::UnreadName::offset)
-                    : places.end();
-            if (place == places.end() || place->offset != offset)
-                continue;
-            if (!followed) {
-                auto& others = by[place->file];
-                if (others.empty())
-                    continue; // nobody knows why it was not read
-                if (!branches->taken_with(others, offset)) {
-                    if (!every_branch)
-                        continue; // one that is not here can have it before
-                    kept_out.push_back({at, place->file});
-                    branches->add(offset, others);
-                }
-            }
-            came_to.insert(offset);
+            const auto [before, first] = read.try_emplace(place->file, at.offset());
+            // What its guard keeps out has been read before; that counts if whoever
+            // comes here has read it there, or in another header.
+            if (followed || first || names::taken_with(text, before->second, at.offset()))
+                std::erase_if(includes,
+                              [&](const auto& each) { return each.offset == at.offset(); });
         }
-        std::erase_if(includes, [&](const auto& each) { return came_to.contains(each.offset); });
-        return kept_out;
     };
-    // Of @p what, which is @p before bytes and a way to write `text`.
-    const auto read = [&](const std::string& what, const std::vector<names::CallText>& calls,
-                          size_t before, bool every_branch) {
+    const auto read = [&](const std::string& what, const std::vector<names::CallText>& calls) {
         std::shared_ptr<names::Graph> graph;
         if (const auto parsed = parse(uri, what); parsed && parsed->tree) {
-            std::vector<names::KeptOut> kept_out;
-            if (what.size() == before + text.size()) // else places are not those of `text`
-                kept_out = take_followed(*parsed->tree, before, every_branch);
-            for (const auto& file : read_names(*parsed, &calls, kept_out))
+            for (const auto& file : read_names(*parsed, &calls))
                 if (file.uri == each.uri)
                     graph = std::make_shared<names::Graph>(*file.graph);
+            if (graph && what.size() == text.size()) // else places are not those of `text`
+                take_followed(*parsed->tree);
         }
         return graph;
     };
@@ -1384,14 +1211,13 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
     join(*each.graph);
     auto readings = names::readings(text, *each.graph, wanted);
     if (each.outside)
-        readings.insert(readings.begin(), names::Rewritten{text, readings.empty(), {}, {}});
+        readings.insert(readings.begin(), names::Rewritten{text, {}, {}});
     const auto take = [&](const names::Rewritten& reading) {
-        auto graph = read(reading.text, reading.calls, 0, reading.every_branch);
+        auto graph = read(reading.text, reading.calls);
         if (graph && reading.calls.empty() && !graph->unexpanded.empty())
             if (const auto before = define({each.uri, graph, false, each.projects});
                 !before.text.empty()) {
-                graph =
-                    read(before.text + reading.text, {}, before.text.size(), reading.every_branch);
+                graph = read(before.text + reading.text, {});
                 if (graph)
                     take_off(*graph, each.uri, before);
             }
@@ -1422,7 +1248,8 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
                 move_back(decl.call_line, decl.call_col);
             }
             std::erase_if(each.left,
-                          [&, still = unread_in(each, text, *graph, name)](const auto& at) {
+                          [&, still = names::unread_names(text, *graph, name,
+                                                              each.writers)](const auto& at) {
                               return !std::ranges::binary_search(still, at.offset, {},
                                                                  &names::UnreadName::offset);
                           });
@@ -1434,6 +1261,19 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
         if (each.left.empty() && includes.empty())
             break;
     }
+    // What a guard kept out, since another branch has the same: without that.
+    std::vector<names::UnreadName> stuck;
+    for (int more = 16; !includes.empty() && more > 0; --more) {
+        const auto place = includes.front();
+        std::vector<size_t> others;
+        for (const auto& other : places)
+            if (other.file == place.file && other.offset != place.offset)
+                others.push_back(other.offset);
+        take({names::reading_around(text, place.offset, others), {}, {}});
+        if (std::erase_if(includes, [&](const auto& at) { return at.offset == place.offset; }))
+            stuck.push_back(place);
+    }
+    std::ranges::move(stuck, std::back_inserter(each.left));
     std::ranges::move(includes, std::back_inserter(each.left));
     for (auto& at : each.left) {
         at.dotted |= !at.macro.empty(); // the macro can write `pkg::` before it
@@ -1805,50 +1645,33 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto places = names_of_all->place;
     const auto lists_unread = [&](const std::string& file, const std::string& wanted) {
         const auto it = places->find(file);
-        // Of a file that only the parse of an open one has read, nobody has listed it.
-        return it == places->end() || !(*extra)[it->second].index ||
+        return it != places->end() && (*extra)[it->second].index &&
                std::ranges::binary_search((*extra)[it->second].index->unlisted_names, wanted);
-    };
-
-    const auto writes_unread = [&](const names::File& file, const std::string& wanted) {
-        if (const auto it = open.find(file.uri); it != open.end())
-            return it->second->text.find(wanted) != std::string::npos &&
-                   !names::unread_names(it->second->text, *file.graph, wanted).empty();
-        return lists_unread(file.uri, wanted);
     };
 
     // What the parse of a file did not look at is read again, another way.
     std::vector<Unread> unread, too_many;
     AllNotFollowed lead_to_it;
     const auto names_at_first = names_of_all; // which `writers` is of
-    std::optional<UseWriters> writers;
-    std::shared_ptr<const names::Words> connected; // see with_port()
+    std::optional<NameWriters> writers;
     const auto own_uri = uri_from_path(state->normalized_path);
     {
         if (rename_refusal && !this_file_only)
             writers.emplace(name, names_of_all->project, states, *extra);
         std::unordered_map<const names::File*, names::Includes> includes;
-        std::unordered_map<const names::File*, names::Writers> called;
         const auto add = [&](const names::File& file) {
             Unread each{file.uri, {}, {}, true, nullptr, file.graph, file.projects};
-            each.renaming = rename_refusal != nullptr;
-            each.with_port = connected;
-            const auto lists = [&](const auto& has) {
-                return has(name) || (each.renaming && has(names::kWildcard));
-            };
             if (const auto it = includes.find(&file); it != includes.end())
                 each.includes = std::move(it->second);
-            if (const auto it = called.find(&file); it != called.end())
-                each.writers = std::move(it->second);
+            if (writers)
+                each.writers = writers->called_in(file);
             if (const auto it = open.find(file.uri); it != open.end()) {
                 each.open = it->second;
                 if (each.writers.empty() && each.includes.empty() &&
-                    !lists([&](const auto& wanted) {
-                        return it->second->text.find(wanted) != std::string::npos;
-                    }))
+                    it->second->text.find(name) == std::string::npos)
                     return;
             } else if (each.writers.empty() && each.includes.empty() &&
-                       !lists([&](const auto& wanted) { return lists_unread(file.uri, wanted); })) {
+                       !lists_unread(file.uri, name)) {
                 return;
             }
             unread.push_back(std::move(each));
@@ -1872,10 +1695,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     return index ? index->includes_named : none;
                 },
                 [&](const names::File& file) {
-                    return writes_unread(file, name) ||
-                           (rename_refusal && writes_unread(file, names::kWildcard));
+                    const auto it = open.find(file.uri);
+                    return it == open.end()
+                               ? lists_unread(file.uri, name)
+                               : it->second->text.find(name) != std::string::npos &&
+                                     !names::unread_names(it->second->text, *file.graph, name).empty();
                 },
-                rename_refusal != nullptr,
                 [&](const std::string& file) {
                     if (const auto it = open.find(file); it != open.end())
                         return it->second->text;
@@ -1892,36 +1717,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                       .projects = each.projects,
                                       .includes = std::move(each.includes),
                                       .outside = true});
-            for (const auto& file : project.files())
-                if (writers)
-                    if (auto calls = writers->called_in(file); !calls.empty())
-                        called.emplace(&file, std::move(calls));
-            const auto unread_of = [&](const names::File& file) {
-                std::vector<std::string> found;
-                if (const auto it = open.find(file.uri); it != open.end())
-                    for (const auto& at : names::unread_names(it->second->text, *file.graph))
-                        found.emplace_back(at.name);
-                else if (const auto closed = places->find(file.uri);
-                         closed != places->end() && (*extra)[closed->second].index)
-                    found = (*extra)[closed->second].index->unlisted_names;
-                return found;
-            };
-            if (rename_refusal &&
-                std::ranges::none_of(lead_to_it.files, [](const NotFollowed& each) {
-                    return each.file == NotFollowed::npos && each.writes;
-                }))
-                connected = with_port(
-                    project, name,
-                    [&](const names::File& file) {
-                        return includes.contains(&file) || called.contains(&file) ||
-                               writes_unread(file, name);
-                    },
-                    unread_of);
             std::ranges::for_each(project.files(), add);
         }
         // A call can give what is a default else: only the text tells.
         in_parallel(unread.size(), [&](size_t i) {
-            if (unread[i].renaming)
+            if (!unread[i].writers.empty() || !unread[i].includes.empty())
                 look_for_unread(unread[i], name);
         });
         std::erase_if(unread,
@@ -2052,6 +1852,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     if (renamed)
         (*renamed)->projects = projects;
+    const auto writes_unread = [&](const names::File& file, const std::string& wanted) {
+        if (const auto it = open.find(file.uri); it != open.end())
+            return !names::unread_names(it->second->text, *file.graph, wanted).empty();
+        return lists_unread(file.uri, wanted);
+    };
     std::vector<Location> result;
     const auto refuse = [&](const std::string& why) {
         if (rename_refusal && rename_refusal->empty())
@@ -2153,12 +1958,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     };
     if (rename_refusal && rename_refusal->empty()) {
         auto seen = rule_out(found, name);
-        const auto unwritten = [](const Unread& each) {
-            return std::ranges::any_of(
-                each.left, [](const auto& at) { return at.wildcard || !at.writer.empty(); });
+        const auto by_macro = [](const Unread& each) {
+            return std::ranges::any_of(each.left, [](const auto& at) { return !at.writer.empty(); });
         };
-        if (writers &&
-            (std::ranges::any_of(unread, unwritten) || std::ranges::any_of(too_many, unwritten)))
+        if (writers && (std::ranges::any_of(unread, by_macro) || std::ranges::any_of(too_many, by_macro)))
             seen.included = writers->included_by(seen.own_files);
         for (const auto& each : unread) {
             if (!filter.admits(each.uri, projects))
@@ -2171,10 +1974,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (left != each.left.end()) {
                 if (!left->writer.empty())
                     refuse("the macro `" + left->writer + "`, used at " +
-                           place(each.uri, left->line) + ", can write `" +
-                           (left->wildcard
-                                ? names::kWildcard + "`, which connects `" + name + "` by its name"
-                                : name + "` itself, which a rename cannot change"));
+                           place(each.uri, left->line) + ", can write `" + name +
+                           "` itself, which a rename cannot change");
                 cannot_tell(name, each.uri, left->line,
                             left->includes ? "what it `include`s there cannot be read with it"
                                            : "this part of the file cannot be read");
@@ -2441,10 +2242,6 @@ class Analyzer::LeftOut {
         std::vector<std::pair<std::string, int>> made; ///< see MacroPlace, and the line
         void read(std::string_view text) {
             words = words_of(text);
-            if (text.find(names::kWildcard) != text.npos) {
-                words.push_back(hash(names::kWildcard));
-                std::ranges::sort(words);
-            }
             int line = 1;
             size_t counted = 0;
             names::each_macro(text, [&](const names::MacroPlace& at) -> size_t {
@@ -3032,7 +2829,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         outside_files.push_back({file.uri, &file.words});
     if (std::ranges::any_of(left.files, [](const auto& file) { return !file.defines.empty(); }))
         for (const auto& [each, found] : changed) {
-            UseWriters writers(each, known, states, extra, outside_files);
+            NameWriters writers(each, known, states, extra, outside_files);
             Seen seen(known, found->family);
             seen.included = writers.included_by(seen.own_files);
             for (const auto& file : known.files()) {
@@ -3049,8 +2846,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                 for (const auto& call : at.left)
                     if (!call.writer.empty() && seen.from(file.uri, call))
                         return "the macro `" + call.writer + "`, used at " +
-                               place(file.uri, call.line) + ", can write `" +
-                               (call.wildcard ? names::kWildcard : each) +
+                               place(file.uri, call.line) + ", can write `" + each +
                                "` itself, in a file that is not indexed; not renaming it";
             }
         }

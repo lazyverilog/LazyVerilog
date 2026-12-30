@@ -381,8 +381,6 @@ WrittenBy written_by(const DefineText& define) {
                 continue;
             }
             const char c = text[at];
-            if (text.compare(at, 2, kWildcard) == 0)
-                found.words.push_back({kWildcard, false, stands(at), param, {}});
             const bool escaped = c == '\\' && !in_string;
             if (!escaped && !is_word(c)) {
                 depth += c == '(' || c == '[' || c == '{';
@@ -464,8 +462,6 @@ std::vector<std::string> macro_words(std::string_view text) {
                 at = std::max(past_quiet(line, at), at + 1);
                 continue;
             }
-            if (line.compare(at, 2, kWildcard) == 0)
-                words.push_back(line.substr(at, 2));
             if (line[at] == '\\' && past_escaped(line, at + 1) > at + 1)
                 words.push_back(line.substr(at + 1, past_escaped(line, at + 1) - at - 1));
             const auto past = past_word(line, at);
@@ -764,10 +760,8 @@ static std::pair<bool, bool> without_a_dot(std::string_view text) {
     return {binds, inherits};
 }
 
-/// unread_names(), and with @p writers unread_uses() of @p only.
-static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
-                                      std::string_view only, const Writers* writers,
-                                      const Words* with_port = nullptr) {
+std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
+                                     std::string_view only, const Writers& writers) {
     std::unordered_set<uint64_t> read;
     const auto key = [](int line, int col) {
         return (uint64_t(uint32_t(line)) << 32) | uint32_t(col);
@@ -776,8 +770,7 @@ static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
     if (only.empty())
         read.reserve(graph.uses.size() + graph.decls.size());
     for (const auto& use : graph.uses)
-        if (use.macro == kNone &&
-            (only.empty() || use.name == wanted || use.role == Role::Wildcard))
+        if (use.macro == kNone && (only.empty() || use.name == wanted))
             read.insert(key(use.line, use.col));
     for (const auto& decl : graph.decls)
         if (decl.macro == kNone && (only.empty() || decl.name == wanted))
@@ -785,15 +778,14 @@ static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
 
     for (const auto& at : graph.pasted)
         read.insert(key(at.line, at.col));
-    // By a macro that is called there: the name, and a `.*`.
-    std::array<std::unordered_set<uint64_t>, 2> written;
-    if (writers && !writers->empty()) {
+    std::unordered_set<uint64_t> written; // by a macro that is called there
+    if (!writers.empty()) {
         for (const auto& use : graph.uses)
-            if (use.macro != kNone && (use.name == wanted || use.role == Role::Wildcard))
-                written[use.role == Role::Wildcard].insert(key(use.line, use.col));
+            if (use.macro != kNone && use.name == wanted)
+                written.insert(key(use.line, use.col));
         for (const auto& decl : graph.decls)
             if (decl.macro != kNone && decl.name == wanted)
-                written[0].insert(key(decl.call_line, decl.call_col));
+                written.insert(key(decl.call_line, decl.call_col));
     }
 
     const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
@@ -813,69 +805,46 @@ static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
     struct Open {
         std::string_view macro;
         size_t tick, depth, argument{0};
-        std::array<bool, 2> written{}; ///< as above, by it or by what it is given
+        bool written{false}; ///< the name, by it or by what it is given
     };
     std::vector<Open> calls;
     std::optional<std::pair<bool, bool>> context;
-    size_t statement = 0;     // where the one that is read starts, or what is before it
-    bool calls_macro = false; // that statement
-    const auto connects = [&](size_t star) {
-        bool found = calls_macro || !calls.empty() || !with_port;
-        if (!found)
-            each_word(text.substr(statement, star - statement), [&](std::string_view word) {
-                found |= with_port->contains(std::hash<std::string_view>{}(word));
-            });
-        return found;
-    };
     /// The call at @p tick of the macro whose name ends at @p end.
     const auto called = [&](std::string_view macro, size_t tick, size_t end) {
         const auto col = place_of(tick);
         // What a call in the arguments of another writes has the place of that,
         // or its own when that is read as a system task.
-        std::array<bool, 2> written_here{};
-        for (const bool wildcard : {false, true})
-            written_here[wildcard] =
-                written[wildcard].contains(key(line, col)) ||
-                std::ranges::any_of(calls, [&](const Open& in) { return in.written[wildcard]; });
-        const auto it = writers->find(std::string(macro));
-        if (it == writers->end())
+        const bool written_here = written.contains(key(line, col)) ||
+                                  std::ranges::any_of(calls, &Open::written);
+        const auto it = writers.find(std::string(macro));
+        if (it == writers.end() || written_here)
             return written_here;
         const auto given = given_at(text, end);
+        if (!context)
+            context = without_a_dot(text);
         const auto site = calls.empty() ? before_in(text, tick) : Before::Dot;
-        for (const bool wildcard : {false, true}) {
-            if (written_here[wildcard])
+        UnreadName each{only, tick, line, col, {}};
+        for (const auto& how : it->second) {
+            if (how.param >= 0 && size_t(how.param) < given.size() && given[size_t(how.param)])
                 continue;
-            UnreadName each{wildcard ? std::string_view(kWildcard) : only, tick, line, col, {}};
-            each.wildcard = wildcard;
-            for (const auto& how : it->second) {
-                if (how.wildcard != wildcard ||
-                    (how.param >= 0 && size_t(how.param) < given.size() &&
-                     given[size_t(how.param)]))
-                    continue;
-                each.writer = it->first;
-                each.key |= how.before == Before::Key;
-                each.dotted |= how.before == Before::Dot ||
-                               (how.before == Before::Nothing && site == Before::Dot);
-            }
-            if (each.writer.empty())
-                continue;
-            each.call = calls.empty() ? std::string_view::npos : calls.front().tick;
-            if (!context)
-                context = without_a_dot(text);
-            std::tie(each.binds, each.inherits) = *context;
-            found.push_back(std::move(each));
+            each.writer = it->first;
+            each.key |= how.before == Before::Key;
+            each.dotted |= how.before == Before::Dot ||
+                           (how.before == Before::Nothing && site == Before::Dot);
         }
-        return written_here;
+        each.call = calls.empty() ? std::string_view::npos : calls.front().tick;
+        std::tie(each.binds, each.inherits) = *context;
+        if (!each.writer.empty())
+            found.push_back(std::move(each));
+        return false;
     };
     const auto add = [&](std::string_view name, size_t start) {
-        const bool wildcard = name == kWildcard;
-        if (!only.empty() && name != only && !(wildcard && writers))
+        if (!only.empty() && name != only)
             return;
         const auto col = place_of(start);
-        if (read.contains(key(line, col)) || (wildcard && !connects(start)))
+        if (read.contains(key(line, col)))
             return;
         UnreadName each{name, start, line, col, {}};
-        each.wildcard = wildcard;
         if (!calls.empty()) {
             each.macro = calls.back().macro;
             each.argument = calls.back().argument;
@@ -917,9 +886,7 @@ static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
                 at = past_line(text, at);
                 break;
             case Directive::None: {
-                calls_macro = true;
-                const auto wrote =
-                    writers && !writers->empty() ? called(name, tick, end) : std::array<bool, 2>{};
+                const bool wrote = !writers.empty() && called(name, tick, end);
                 if (const auto open = past_space(text, at);
                     open < text.size() && text[open] == '(') {
                     calls.push_back({name, tick, ++depth, 0, wrote});
@@ -949,26 +916,11 @@ static std::vector<UnreadName> unread(std::string_view text, const Graph& graph,
                 depth -= depth > 0;
             } else if (c == ',' && !calls.empty() && calls.back().depth == depth) {
                 ++calls.back().argument;
-            } else if (text.compare(at, 2, kWildcard) == 0) {
-                add(kWildcard, ++at); // its place is that of the star
-            } else if (c == ';') {
-                statement = at;
-                calls_macro = false;
             }
             ++at;
         }
     }
     return found;
-}
-
-std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only) {
-    return unread(text, graph, only, nullptr);
-}
-std::vector<UnreadName> unread_uses(std::string_view text, const Graph& graph,
-                                    std::string_view name, const Writers& writers,
-                                    const Words* with_port) {
-    return unread(text, graph, name, &writers, with_port);
 }
 
 std::vector<UnreadName> unread_includes(std::string_view text, const Includes& wanted) {
@@ -1003,7 +955,6 @@ void blank(std::string& in, size_t start, size_t end) {
 
 struct Chain {
     std::vector<std::pair<size_t, size_t>> branches;
-    bool has_else{false}; ///< it always takes one of them
 };
 /// Where each branch of each conditional in @p text is, and where the directives are.
 std::pair<std::vector<Chain>, std::vector<std::pair<size_t, size_t>>>
@@ -1027,7 +978,7 @@ conditionals(std::string_view text) {
         case Directive::If:
             at = past_word(text, past_space(text, at));
             open.push_back(chains.size());
-            chains.push_back({{{at, text.size()}}, false});
+            chains.push_back({{{at, text.size()}}});
             directives.emplace_back(tick, at);
             break;
         case Directive::Else:
@@ -1035,7 +986,6 @@ conditionals(std::string_view text) {
                 at = past_word(text, past_space(text, at));
             if (!open.empty()) {
                 auto& branches = chains[open.back()].branches;
-                chains[open.back()].has_else |= name == "else";
                 branches.back().second = tick;
                 branches.emplace_back(at, text.size());
                 directives.emplace_back(tick, at);
@@ -1127,7 +1077,7 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
         return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
-        result.push_back({base, chains.empty(), {}, calls_of(base)});
+        result.push_back({base, {}, calls_of(base)});
     size_t most = 0;
     for (const auto& chain : chains)
         most = std::max(most, chain.branches.size());
@@ -1141,10 +1091,10 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
                 if (i != std::min(pick, chain.branches.size() - 1))
                     blank(one, chain.branches[i].first, chain.branches[i].second);
         auto found = calls_of(one);
-        result.push_back({std::move(one), false, {}, std::move(found)});
+        result.push_back({std::move(one), {}, std::move(found)});
     }
     if (!chains.empty())
-        result.push_back({all, true, {}, calls_of(all)});
+        result.push_back({all, {}, calls_of(all)});
     // `$m(a)` is no member of a class, nor of a covergroup.
     struct Around {
         std::string_view before, after;
@@ -1196,72 +1146,56 @@ void only_not_taken(std::string_view text, const Graph& graph, std::vector<Unrea
                   [&](const auto& each) { return !not_taken(text, chains, each, read); });
 }
 
-Branches::Branches(std::string_view text) {
-    const auto chains = conditionals(text).first;
-    branches_.push_back({0, std::string_view::npos, 0, 0});
-    one_of_.resize(1 + chains.size());
-    for (size_t i = 0; i < chains.size(); ++i)
-        for (const auto& [start, end] : chains[i].branches)
-            branches_.push_back({start, end, 0, 1 + i});
-    std::ranges::sort(branches_, {}, &Branch::start);
-    for (size_t i = 1; i < branches_.size(); ++i) {
-        if (const auto of = branches_[i].conditional; chains[of - 1].has_else)
-            one_of_[of].push_back(i);
-        auto in = i - 1;
-        while (branches_[in].end <= branches_[i].start)
-            in = branches_[in].in;
-        branches_[i].in = in;
+bool taken_with(std::string_view text, size_t a, size_t b) {
+    for (const auto& chain : conditionals(text).first)
+        for (const auto& [start, end] : chain.branches)
+            if (start <= a && a < end && !(start <= b && b < end))
+                return false;
+    return true;
+}
+
+std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without) {
+    std::string result(text);
+    const auto [chains, directives] = conditionals(text);
+    for (const auto& [start, end] : directives)
+        blank(result, start, end);
+    for (const auto& chain : chains) {
+        const auto has = [](const auto& branch, size_t offset) {
+            return branch.first <= offset && offset < branch.second;
+        };
+        auto taken = std::ranges::find_if(
+            chain.branches, [&](const auto& branch) { return has(branch, at); });
+        if (taken == chain.branches.end())
+            taken = std::ranges::find_if(chain.branches, [&](const auto& branch) {
+                return std::ranges::none_of(without, [&](size_t each) { return has(branch, each); });
+            });
+        for (auto it = chain.branches.begin(); it != chain.branches.end(); ++it)
+            if (it != taken)
+                blank(result, it->first, it->second);
     }
+    return result;
 }
 
-size_t Branches::around(size_t offset) const {
-    auto at = size_t(std::ranges::upper_bound(branches_, offset, {}, &Branch::start) -
-                     branches_.begin()) -
-              1;
-    while (branches_[at].end <= offset)
-        at = branches_[at].in;
-    return at;
-}
-
-void Branches::add(size_t offset, Places& places) const {
-    for (auto at = around(offset); places.insert(at).second; at = branches_[at].in) {
-        const auto& one_of = one_of_[branches_[at].conditional];
-        if (one_of.empty() ||
-            !std::ranges::all_of(one_of, [&](size_t each) { return places.contains(each); }))
-            break;
-    }
-}
-
-bool Branches::taken_with(const Places& places, size_t offset) const {
-    for (auto at = around(offset);; at = branches_[at].in) {
-        if (places.contains(at))
-            return true;
-        if (at == 0)
-            return false;
-    }
-}
-
-bool in_package(std::string_view text, size_t at) {
-    if (text.find("package") == text.npos)
-        return false;
+bool in_design_unit(std::string_view text, size_t at) {
+    static const std::unordered_set<std::string_view> opens{"module", "macromodule", "package",
+                                                            "interface", "program"};
+    static const std::unordered_set<std::string_view> closes{"endmodule", "endpackage",
+                                                             "endinterface", "endprogram"};
     auto code = only_code(text);
     each_define(text, [&](const DefineText& define) {
         blank(code, size_t(define.name.data() - text.data()),
               size_t(define.body.data() - text.data()) + define.body.size());
     });
     std::optional<size_t> opened;
+    std::string_view before;
     each_word(std::string_view(code).substr(0, at), [&](std::string_view word) {
-        if (word == "endpackage")
+        if (closes.contains(word) || (word == "class" && before == "interface"))
             opened.reset();
-        else if (word == "package")
+        else if (opens.contains(word) && before != "virtual" && before != "extern")
             opened = size_t(word.data() - code.data());
+        before = word;
     });
-    if (!opened)
-        return false;
-    const Branches branches(text);
-    Branches::Places unit;
-    branches.add(*opened, unit);
-    return branches.taken_with(unit, at);
+    return opened && taken_with(text, *opened, at);
 }
 
 std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
