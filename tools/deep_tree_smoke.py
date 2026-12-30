@@ -5,9 +5,9 @@
       open `module`: opened, indexed and compiled, each by its own thread.  The
       server still answers afterwards.
 
-It runs them with a stack limit of 512 KB, what macOS gives a thread, so that a
-thread with the platform's stack is found on Linux too.  Windows has no such
-limit to set; its 1 MB stands there.
+On Linux it runs them with a stack limit of 512 KB, so that a thread with the
+platform's stack is found there too.  macOS and Windows give a thread 512 KB and
+1 MB whatever the limit is, and macOS refuses to lower it.
 
     tools/deep_tree_smoke.py --binary build/lazyverilog-lsp --lint build/lazyverilog-lint
 """
@@ -81,7 +81,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=60.0)
     args = ap.parse_args()
 
-    if os.name == "posix":
+    if sys.platform == "linux":
         import resource
         _, hard = resource.getrlimit(resource.RLIMIT_STACK)
         resource.setrlimit(resource.RLIMIT_STACK, (STACK, hard))  # the children's

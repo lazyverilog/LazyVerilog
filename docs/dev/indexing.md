@@ -90,7 +90,7 @@ workers of its own (the patch in `CMakeLists.txt`), and `Impl::dispatcher` joins
 
 There is no exception for a thread that reads no tree: an invariant test (`[thread]`) forbids
 `std::thread` in `src/` and `tools/`.  `deep-tree-smoke` runs the server and the lint CLI on deep
-files under a stack limit of 512 KB.
+files, on Linux under a stack limit of 512 KB.
 
 ## Current-file structural index cache
 
