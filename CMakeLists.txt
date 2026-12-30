@@ -543,7 +543,7 @@ endif()
 # Patch: give LspCpp's RemoteEndPoint a reader-thread hook for incoming messages.
 #
 # LspCpp reads framed messages on one thread and asio::post()s each of them to a
-# thread pool; with max_workers = 1 that pool runs them strictly in order.  So a
+# thread pool; with one thread in it that pool runs them strictly in order.  So a
 # handler only ever sees messages that have already been dispatched, and cannot
 # tell that a newer edit to the same document is already in flight — the pending
 # work is in asio's own task queue, which has no introspection API, and each
@@ -673,6 +673,35 @@ if(_end_done EQUAL -1)
            _end_cpp "${_end_cpp}")
     file(WRITE "${_rep_h}" "${_end_h}")
     file(WRITE "${_rep_cpp}" "${_end_cpp}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Patch: the server supplies the thread that handles messages.
+#
+# LspCpp's pool makes its own threads, with the stack the platform gives, and a
+# handler reads syntax trees; see src/thread.hpp.  A RemoteEndPoint with no
+# workers makes none, and the server's own thread joins the pool here.
+# Idempotent; the inserted text is in cmake/lspcpp/.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_hand_cpp_anchor "void RemoteEndPoint::stop()")
+file(READ "${_rep_h}" _hand_h)
+file(READ "${_rep_cpp}" _hand_cpp)
+string(FIND "${_hand_h}" "handleMessages" _hand_done)
+if(_hand_done EQUAL -1)
+    string(FIND "${_hand_h}" "${_rep_h_anchor}" _hand_h_at)
+    string(FIND "${_hand_cpp}" "${_hand_cpp_anchor}" _hand_cpp_at)
+    if(_hand_h_at EQUAL -1 OR _hand_cpp_at EQUAL -1)
+        message(FATAL_ERROR
+            "Could not patch LspCpp's RemoteEndPoint to handle messages on the server's thread. "
+            "The pinned LspCpp revision has probably moved and the anchors no longer match its "
+            "source. Re-derive them before bumping GIT_TAG.")
+    endif()
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lspcpp/remote_endpoint_handle.h.in" _hand_h_insert)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lspcpp/remote_endpoint_handle.cpp.in" _hand_cpp_insert)
+    string(REPLACE "${_rep_h_anchor}" "${_rep_h_anchor}\n${_hand_h_insert}" _hand_h "${_hand_h}")
+    string(REPLACE "${_hand_cpp_anchor}" "${_hand_cpp_insert}${_hand_cpp_anchor}" _hand_cpp "${_hand_cpp}")
+    file(WRITE "${_rep_h}" "${_hand_h}")
+    file(WRITE "${_rep_cpp}" "${_hand_cpp}")
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -811,6 +840,7 @@ add_library(lazyverilog-core STATIC
     src/include_search.cpp
     src/index_cache_writer.cpp
     src/shard_store.cpp
+    src/thread.cpp
     src/open_documents.cpp
     src/project_root.cpp
     src/implicit_project.cpp
@@ -919,6 +949,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_selection_range.cpp
     tests/test_rename.cpp
     tests/test_name_resolution.cpp
+    tests/test_thread.cpp
     tests/test_rename_complete.cpp
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
@@ -1138,6 +1169,13 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(rename-smoke PROPERTIES TIMEOUT 120)
+    add_test(
+        NAME deep-tree-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/deep_tree_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+                --lint $<TARGET_FILE:lazyverilog-lint>
+    )
+    set_tests_properties(deep-tree-smoke PROPERTIES TIMEOUT 240)
     add_test(
         NAME inlay-refresh-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/inlay_refresh_smoke.py

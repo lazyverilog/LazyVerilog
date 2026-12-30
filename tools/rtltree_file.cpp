@@ -1,6 +1,7 @@
 #include "banner.hpp"
 #include "cli_project.hpp"
 #include "string_utils.hpp"
+#include "thread.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -31,7 +32,7 @@ void print_tree(const RtlTreeNode& node, const CliProject& project, int depth, s
 
 } // namespace
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
     print_startup_banner("lazyverilog-rtltree", argc, argv);
 
     std::string filelist_arg;
@@ -94,4 +95,8 @@ int main(int argc, char* argv[]) {
 
     print_tree(*tree, project, 0, std::cout);
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }

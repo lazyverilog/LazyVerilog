@@ -9,12 +9,13 @@
 #include "banner.hpp"
 #include "features/formatter.hpp"
 #include "config.hpp"
+#include "thread.hpp"
 
 static void print_usage(std::ostream& out) {
     out << "Usage: lazyverilog-fmt [-i|--in-place] [--log <log-dir>] [--] <file>\n";
 }
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
     print_startup_banner("lazyverilog-fmt", argc, argv);
 
     const char* log_path = nullptr;
@@ -125,4 +126,8 @@ int main(int argc, char* argv[]) {
         std::cerr << e.what() << "\n";
         return 2;
     }
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }

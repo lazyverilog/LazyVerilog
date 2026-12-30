@@ -1,4 +1,5 @@
 #pragma once
+#include "thread.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -10,7 +11,6 @@
 #include <limits>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -192,6 +192,6 @@ class BackgroundIndexer {
     // keep them.  That is one full directory sweep per keystroke on a shared
     // header; see Analyzer::preload_cached_shards().
     uint64_t full_reindex_generation_{std::numeric_limits<uint64_t>::max()};
-    std::vector<std::thread> workers_;
+    std::vector<Thread> workers_;
     std::atomic<bool> stop_{false};
 };

@@ -1,0 +1,7 @@
+// ── LazyVerilog patch: messages are handled on the caller's thread ────────
+void RemoteEndPoint::handleMessages()
+{
+    d_ptr->tp->attach();
+}
+// ── end LazyVerilog patch ─────────────────────────────────────────────────
+

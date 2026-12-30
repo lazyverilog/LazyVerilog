@@ -1,0 +1,9 @@
+
+    // ── LazyVerilog patch: messages are handled on the caller's thread ────
+    //
+    /// Handle messages on the calling thread, in order, until finishMessages()
+    /// or stop() and the last message has been handled.  For an endpoint with
+    /// max_workers 0, whose pool has no thread of its own; call it once, after
+    /// startProcessingMessages().  This object must outlive the call.
+    void handleMessages();
+    // ── end LazyVerilog patch ─────────────────────────────────────────────

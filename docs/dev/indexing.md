@@ -74,6 +74,24 @@ filelist entry already has an index in `ShardStore::files()`, prefer that cached
 and attach the live `DocumentState` separately for callers that truly need AST
 access.
 
+## The stack of a thread that reads trees
+
+The parser, the index, the name graph, the features and slang's elaboration all recurse into
+nested code, so the nesting of a file is the depth of the stack that reads it.  What a thread
+gets by default differs: 512 KB on macOS, 1 MB on Windows, `ulimit -s` elsewhere.
+
+So every thread of the server and of the tools is a `Thread` (`src/thread.hpp`): `std::thread`
+with a stack of `Thread::kStackBytes`; the bytes per level of what was
+measured stand above it.  It is address space, not memory; where there is not enough of it (`ulimit -v`), the
+thread gets the default size.  It holds over 10000 levels of each construct that was measured; the
+parser has no limit of its own for all of them, so code nested deeper than that still ends the server,
+which is accepted: no real code comes near.  The thread that handles messages is one as well: LspCpp makes no
+workers of its own (the patch in `CMakeLists.txt`), and `Impl::dispatcher` joins its pool.
+
+There is no exception for a thread that reads no tree: an invariant test (`[thread]`) forbids
+`std::thread` in `src/` and `tools/`.  `deep-tree-smoke` runs the server and the lint CLI on deep
+files, on Linux under a stack limit of 512 KB.
+
 ## Current-file structural index cache
 
 Some features need index-shaped facts even for the currently open file: RTL

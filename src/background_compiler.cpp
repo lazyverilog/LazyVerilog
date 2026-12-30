@@ -134,7 +134,7 @@ void BackgroundCompiler::configure(BackgroundCompilerConfig config) {
             // One worker, started the first time compilation is enabled.  It
             // compiles the whole design, so a second one would only duplicate
             // that compile and its peak memory.
-            worker_ = std::thread([this] {
+            worker_ = Thread([this] {
                 apply_background_thread_nice(kBackgroundCompilerNiceValue);
                 worker_loop();
             });
@@ -163,7 +163,7 @@ void BackgroundCompiler::schedule_in(std::chrono::milliseconds delay) {
 }
 
 void BackgroundCompiler::stop() {
-    std::thread worker;
+    Thread worker;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_)

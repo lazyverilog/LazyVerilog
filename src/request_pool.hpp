@@ -1,11 +1,11 @@
 #pragma once
+#include "thread.hpp"
 
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <iostream>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 /// Runs read-only request handlers off the thread that reads messages.
@@ -116,5 +116,5 @@ private:
     std::deque<std::function<void()>> queue_;
     size_t                            running_{0};
     bool                              stop_{false};
-    std::vector<std::thread>          workers_;
+    std::vector<Thread>               workers_;
 };

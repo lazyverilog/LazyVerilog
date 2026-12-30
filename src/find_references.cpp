@@ -8,6 +8,7 @@
 #include "index_cache.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
+#include "thread.hpp"
 #include "unread_names.hpp"
 
 #include <algorithm>
@@ -22,7 +23,6 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <system_error>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -101,7 +101,7 @@ void in_parallel(size_t count, const std::function<void(size_t)>& work) {
                 std::cerr << "[lazyverilog] references parse: " << e.what() << "\n";
             }
     };
-    std::vector<std::thread> threads;
+    std::vector<Thread> threads;
     for (size_t i = 1; i < std::min<size_t>(count, std::clamp(available_cpu_count(), 1u, 8u)); ++i)
         try {
             threads.emplace_back(drain);

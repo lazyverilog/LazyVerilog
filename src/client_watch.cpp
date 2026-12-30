@@ -1,4 +1,5 @@
 #include "client_watch.hpp"
+#include "thread.hpp"
 
 #ifdef _WIN32
 
@@ -75,7 +76,7 @@ void watch_client(int client_pid, std::function<void()> on_gone) {
     if (client_pid <= 1 || !descends_from(client_pid))
         return;
     // Detached: it outlasts whatever is stuck, and ends with the process.
-    std::thread([client = static_cast<pid_t>(client_pid), on_gone = std::move(on_gone)] {
+    Thread([client = static_cast<pid_t>(client_pid), on_gone = std::move(on_gone)] {
         while (!has_ended(client))
             std::this_thread::sleep_for(kPoll);
         on_gone();
