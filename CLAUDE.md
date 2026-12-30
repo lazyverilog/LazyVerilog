@@ -19,10 +19,11 @@ ctest --test-dir build                     # all
 ```
 - Windows CI has no POSIX libc: guard POSIX-only calls (e.g. `setenv`) with `#ifdef _WIN32`, tests included.
 - No `thread_local` with a non-trivial destructor (patched deps included): MinGW's emulated TLS frees a thread's storage before running them, so thread exit corrupts the heap. Use a mutex-guarded `static` or a trivially destructible pointer.
+- Threads are `Thread` (`src/thread.hpp`), never `std::thread`, in `src/` and `tools/`: reading a syntax tree recurses, and the platform's stack (512 KB on macOS) is too small. `main()` of a tool runs on `run_on_thread()`. Guard: `[thread]`.
 
 ## Performance
 - Startup: `tools/startup_bench.py [--cpus 0] [--trace] [--warm|--no-cache]`. Report index ms (full CPU and `--cpus 0`), user CPU, maxRSS; report cold/warm/no-cache separately. Compare commits via `index-bench` built in a worktree (`--binary`), same `CMAKE_BUILD_TYPE` both sides. Workers = CPU slice (`src/cpu_budget.cpp`), max 8.
-- Edit path: `tools/edit_latency_bench.py <root> <file> [--cpus 0]`. Neovim sends whole-file `foldingRange` + `inlayHint` on every `didChange`, while the parse is still running (`DocumentState::tree` null); requests are serialized (`max_workers = 1`).
+- Edit path: `tools/edit_latency_bench.py <root> <file> [--cpus 0]`. Neovim sends whole-file `foldingRange` + `inlayHint` on every `didChange`, while the parse is still running (`DocumentState::tree` null); requests are serialized (one thread, `Impl::dispatcher` in `src/server.cpp`).
 - `provide_folding_range()` uses the token scan only — no AST/cache. Don't add an AST pass. Fold columns are UTF-16 units, excluding `\r\n`.
 - `foldingRangeProvider`/`inlayHintProvider` are always advertised `true`; `[folding].enable`/`[inlay_hint].enable` are honored in the handler by returning nothing. Dynamic registration was removed on purpose — don't reintroduce it.
 - No AST walks / whole-project merges on request paths; consume published snapshots. Cache merged open-buffer indexes per URI.
