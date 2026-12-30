@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <slang/text/SourceLocation.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -73,8 +72,7 @@ enum class ScopeKind : uint8_t {
     With, ///< `randomize() with {}`: names of the object of type `base` first
     Bind, ///< `bind m ...`: the names of `m`
     /// Opened in another file and going on in this one, which is not the text
-    /// `include`d there.  It has the name it has in that file, see Graph::goes_on, and
-    /// no parent if it is around the one that this file stands in.
+    /// `include`d there: what it declares is not known here.
     Elsewhere,
 };
 
@@ -159,8 +157,7 @@ enum class Role : uint8_t {
     EndLabel,   ///< `endclass : c`; names the scope it is in
     PatternKey, ///< `'{id: 1}`; `qualifier` the value it fills, when known
     /// `.*`; `name` is empty and `qualifier` a Call of the module, with an Arg for
-    /// each port connected by name.  None in a pattern or a module's own port list,
-    /// where it connects nothing.
+    /// each port connected by name.
     Wildcard,
     /// In the arguments of a macro nobody expanded.  What the macro makes of them
     /// is not known: `imm` of `RANDOMIZE_WITH(item, imm == 1;) is a member of
@@ -214,18 +211,7 @@ struct Specialized {
 struct Included {
     uint32_t file{0};
     Id scope{kNone};
-    Id leaves{kNone}; ///< Graph::leaves of the file, as it was read here
     bool operator==(const Included&) const = default;
-};
-
-/// A scope Elsewhere and the file that opens it.
-struct Opened {
-    uint32_t file{0};
-    Id scope{kNone};
-    /// What opens it is in a branch of a conditional that ends before the scope does: in
-    /// another configuration the text goes on in a scope with another head.
-    bool in_branch{false};
-    bool operator==(const Opened&) const = default;
 };
 
 /// An argument that a macro makes a part of another token: `get_``A`, `8'h``A`.
@@ -253,11 +239,6 @@ struct Graph {
     /// Every `C #(...)`, for what a type parameter can be.
     std::vector<Specialized> specialized;
     std::vector<Included> includes;
-    /// Of the scopes Elsewhere, the file that opened each: the text of this one goes on in it.
-    std::vector<Opened> goes_on;
-    /// The scopes that its text opens and does not end, from the outermost in: `p c`.  What
-    /// `include`s it goes on in them.  kNone: in none.
-    Id leaves{kNone};
     /// Macros this file calls that nothing it read defines, sorted.
     std::vector<std::string> unexpanded;
     /// Sorted.  What is written there is no use, unless there is one as well.
@@ -287,21 +268,12 @@ struct CallText {
     size_t start{0}, end{0};
 };
 
-/// An `include` whose file the tree of a text with more branches than one configuration
-/// has not read there, since the guard of the file kept it out.
-struct KeptOut {
-    slang::SourceLocation at;
-    std::string file; ///< its uri
-};
-
 /// The graph of every file @p tree read, or of each of @p only and in its order.
 /// @p calls: where the text of the tree calls macros nobody expanded, written as
 /// system tasks.  Without them, a name the parser skipped after a syntax error is
 /// taken to mean what it would where it stands.
-/// @p kept_out: `include`s that are of the graph like those the tree followed.
 std::vector<FileGraph> build(const slang::syntax::SyntaxTree& tree,
                              std::span<const std::string> only = {},
-                             const std::vector<CallText>* calls = nullptr,
-                             std::span<const KeptOut> kept_out = {});
+                             const std::vector<CallText>* calls = nullptr);
 
 } // namespace names

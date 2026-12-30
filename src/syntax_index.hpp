@@ -447,8 +447,7 @@ struct SyntaxIndex {
     std::shared_ptr<const names::Graph> names;
 
     /// Names this file writes that `names` has no use of here: in the
-    /// arguments of a macro nothing expanded, or switched off; and names::kWildcard for
-    /// a `.*` there.  Sorted.  A search
+    /// arguments of a macro nothing expanded, or switched off.  Sorted.  A search
     /// for a name reads the files that write it, and no other.
     std::vector<std::string> unlisted_names;
     /// False for an index of an open buffer, whose text is at hand.

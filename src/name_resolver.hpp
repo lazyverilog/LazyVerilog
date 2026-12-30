@@ -44,14 +44,9 @@ void hand_down_projects(std::vector<File>& files);
 /// A file, or a file at one of the places that `include` it.
 struct Shard {
     uint32_t file{0};
-    uint32_t by{kNone}; ///< the shard and the scope its text goes into, if any
+    /// The scope its text goes into, or none.
+    uint32_t by{0};
     Id scope{kNone};
-    /// The shard of the file whose text it is read in, itself or what leads to it by
-    /// `include`, if that tells what it means: see Project::text().
-    uint32_t text{kNone};
-    uint32_t includer{kNone}; ///< the shard of the file that `include`s it here, if any
-    /// The text reads it here more than once, and with it what it `include`s.
-    bool repeated{false};
 };
 
 struct DeclRef {
@@ -87,17 +82,8 @@ class Project {
 
     /// Whether @p shard is a second reading of its file, or `include`d in one.
     bool read_again(uint32_t shard) const;
-    /// @p scope, or what it is a part of: the scope a file is `include`d in, or the one
-    /// that goes on in it.
+    /// @p scope, or what it is a part of: the scope a file is `include`d in.
     ScopeRef whole(ScopeRef scope) const;
-    /// Whether @p part is of a scope whose head another configuration has another of: see
-    /// Opened::in_branch.  What the scope has but for such parts is not known there.
-    bool behind_a_branch(ScopeRef part) const;
-    /// The text that @p shard is of, by the shard of the file that nothing `include`s: of
-    /// a file that opens a scope for another one, as `module tb;`, or goes on in one, and
-    /// of what `include`s such.  Each text has its own shard of these files, and so its
-    /// own scope.  None: the shard is of every text that leads to it.
-    uint32_t text(uint32_t shard) const;
     /// What parts() answers, to iterate over.  Holds the scope itself, which is
     /// most often all there is, so nothing here points at the caller's.
     class Parts {
@@ -110,8 +96,7 @@ class Project {
         ScopeRef scope_;
         std::span<const ScopeRef> all_; ///< the project's; empty: only scope_
     };
-    /// @p scope, a whole one, scope 0 of each file `include`d in it, and what it is
-    /// where it goes on.
+    /// @p scope, a whole one, and scope 0 of each file `include`d in it.
     Parts parts(ScopeRef scope) const;
     /// How text outside of the scope of @p decl can name it.
     enum class Reach : uint8_t {
@@ -123,36 +108,20 @@ class Project {
         Anywhere,
     };
     Reach reach(DeclRef decl) const;
-    /// Declarations of @p name outside any design unit: of what only @p text has, see
-    /// text(), or in every file.
-    std::span<const DeclRef> unit(std::string_view name, uint32_t text = kNone) const;
+    /// Declarations of @p name outside any design unit, in every file.
+    std::span<const DeclRef> unit(std::string_view name) const;
     /// What a second reading of a file declares as well is the first one's.
     void prefer_first_reading(std::vector<DeclRef>& decls) const;
-    /// Shards with an `import` outside any design unit, like unit().
-    std::span<const uint32_t> unit_imports(uint32_t text = kNone) const;
+    /// Shards with an `import` outside any design unit.
+    std::span<const uint32_t> unit_imports() const { return unit_imports_; }
 
   private:
-    /// What is outside any design unit.
-    struct Outside {
-        std::unordered_map<std::string_view, std::vector<DeclRef>> decls;
-        std::vector<uint32_t> imports;
-    };
-    void link_split_scopes();
-    /// The shard outside of any scope that @p shard is in the text of, or itself.
-    uint32_t root(uint32_t shard) const;
-    /// Whether what @p shard goes on in can be in @p opener, and in one reading of it
-    /// alone: a text that reads a file twice opens each scope of it twice.
-    bool one_reading(uint32_t opener, uint32_t shard) const;
-    const Outside* outside(uint32_t text) const;
     std::vector<File> files_;
     std::vector<Shard> shards_;
     std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri_;
     std::map<ScopeRef, std::vector<ScopeRef>> parts_;
-    /// Of scopes Elsewhere, the one that goes on there; not of those nobody knows.
-    std::map<ScopeRef, ScopeRef> opened_;
-    std::set<ScopeRef> in_branch_; ///< those of Opened::in_branch
-    /// Of the project by kNone, and of each text().
-    std::map<uint32_t, Outside> outside_;
+    std::unordered_map<std::string_view, std::vector<DeclRef>> unit_;
+    std::vector<uint32_t> unit_imports_;
     std::vector<ScopeRef> interfaces_;
 };
 
@@ -316,9 +285,6 @@ class Resolver {
     Found in_package(std::string_view package, std::string_view name, bool type_only,
                      const Context& at, std::set<ScopeRef>& seen);
     Found in_unit(const Context& at, std::string_view name, bool type_only) const;
-    /// @p name as the first of @p shards has it that has an `import` of it outside any
-    /// design unit.
-    Found unit_imported(std::span<const uint32_t> shards, std::string_view name, bool type_only);
     /// Display: the one class or type any package has of @p name, for text that
     /// does not see it: a file no package `include`s yet, or an `import` to come.
     Found packaged(std::string_view name);
@@ -360,9 +326,7 @@ class Resolver {
     Type find_base(const Type& cls);
     Type with_arguments(Type of, Id args, const Context& at);
     Type member_call(const Type& of, std::string_view name) const;
-    ScopeRef parent(ScopeRef scope) const { return opening(around(scope)); }
-    /// The same, as the part of it that @p scope stands in.
-    ScopeRef around(ScopeRef scope) const { return {scope.shard, project_.scope(scope).parent}; }
+    ScopeRef parent(ScopeRef scope) const;
     ScopeRef opening(ScopeRef scope) const { return project_.whole(scope); }
     Meaning meaning(Found&& found) const;
     /// @p found, of the member @p name of something.  A legal name that nothing
@@ -382,8 +346,7 @@ class Resolver {
     int distance(const Context& at, const std::vector<DeclRef>& decls);
     /// The scopes that are @p scope in another reading of the file or another
     /// branch: `begin : g` after an `if` and after its `else`.
-    using Twins = std::shared_ptr<const std::vector<ScopeRef>>;
-    Twins twins(ScopeRef scope);
+    const std::vector<ScopeRef>& twins(ScopeRef scope);
     /// Why @p family cannot be told to be all that has to change.
     void incomplete(References& result, std::string_view name);
     /// The classes above @p cls that declare a virtual @p name.
@@ -406,11 +369,8 @@ class Resolver {
     std::map<std::tuple<DeclRef, std::string, bool>, Found, std::less<>> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
     std::map<std::string, Found, std::less<>> packaged_;
-    /// What an `import` outside any design unit gives, of any file.
-    std::map<std::pair<std::string, bool>, Found> unit_imported_;
     std::map<std::string, Found, std::less<>> upward_;
-    /// One object for those of a file that has a shard in many texts.
-    std::map<ScopeRef, Twins> twins_;
+    std::map<ScopeRef, std::vector<ScopeRef>> twins_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.

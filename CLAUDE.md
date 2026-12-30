@@ -57,7 +57,7 @@ ctest --test-dir build                     # all
 - Open buffer: live slang `SyntaxTree` is authoritative; derive index facts from it, cache per `DocumentState`.
 - Closed/project files: `SyntaxIndex` shards only — no retained ASTs.
 - Header declarations live in the header's own shard; resolve through it (`docs/dev/indexing.md`).
-- What a name means (references, rename, highlight) is the resolver's answer over name graphs (`names::Graph` in every shard, `src/name_graph.*`, `src/name_resolver.*`, `docs/dev/name-resolution.md`). A new way to write a use is a new expression or role in the graph builder, never a text rule in a feature. Unsure is `Unknown` with a reason, and rename refuses: complete or refused, never partial (`[rename-complete]`, `[names]`).
+- What a name means (references, rename, highlight) is the resolver's answer over name graphs (`names::Graph` in every shard, `src/name_graph.*`, `src/name_resolver.*`, `docs/dev/name-resolution.md`). A new way to write a use is a new expression or role in the graph builder, never a text rule in a feature. Unsure is `Unknown` with a reason, and rename refuses: complete or refused (`[rename-complete]`, `[names]`), within one configuration: what other configurations and includers mean is an accepted limit ("Known limits" in that doc), don't patch its cases one by one.
 
 ## Formatter
 - Entry: `src/features/formatter.cpp` → `format_source()`. Token-based, idempotent.

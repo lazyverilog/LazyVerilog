@@ -7,18 +7,18 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 /// Names a file writes where the parse did not look: switched off by an `ifdef,
 /// or an argument of a macro that was not expanded or does not use it.
+///
+/// This finds text that writes the name.  What another configuration makes of text that was
+/// read, or that does not write it, is a limit that is accepted: "Known limits" in
+/// docs/dev/name-resolution.md.
 namespace names {
 
-/// What stands for a `.*` among the words of a text: it uses a name without writing it.
-inline const std::string kWildcard = ".*";
-
 struct UnreadName {
-    std::string_view name; ///< or kWildcard
+    std::string_view name;
     size_t offset{0};
     int line{0}; ///< 1-based, as in Graph
     int col{0};
@@ -28,7 +28,6 @@ struct UnreadName {
     size_t argument{0};
     size_t call{std::string_view::npos};
     bool dotted{false}; ///< after a `.` or a `::`
-    bool wildcard{false}; ///< a `.*`, or what `writer` can write is one
     /// The macro whose own text can write the name, when this is the call of one; and
     /// what the file has where a name of elsewhere stands without a dot.
     std::string writer;
@@ -51,26 +50,17 @@ enum class Before : uint8_t {
 struct Writes {
     Before before{Before::Other};
     int param{-1}; ///< only the default of this parameter does, when a call leaves it out
-    bool wildcard{false}; ///< no name, but a `.*`
     bool operator==(const Writes&) const = default;
 };
-/// The macros whose text writes a name, or a `.*`.
+/// The macros whose text writes a name.
 using Writers = std::unordered_map<std::string, std::vector<Writes>>;
 
-/// The identifiers of @p text, and each `.*`, that @p graph has no declaration or use of
-/// at their place; @p only that name if not empty.  Not those of comments, strings and
-/// directives, nor the text of a `define.
+/// The identifiers of @p text @p graph has no declaration or use of at their
+/// place, @p only that name if not empty.  Not those of comments, strings and
+/// directives, nor the text of a `define.  With @p writers of the name @p only also
+/// the calls of one that @p graph has no such name of.
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only = {});
-/// Names, by their hash.
-using Words = std::unordered_set<size_t>;
-/// Those that can use @p name: it, each `.*`, and the calls of one of @p writers that
-/// @p graph has no such name or `.*` of.  @p with_port: if given, the modules that can
-/// have a port of that name; a `.*` counts where its statement has one of them, or
-/// calls a macro, which can write one.
-std::vector<UnreadName> unread_uses(std::string_view text, const Graph& graph,
-                                    std::string_view name, const Writers& writers = {},
-                                    const Words* with_port = nullptr);
+                                     std::string_view only = {}, const Writers& writers = {});
 /// By how an `include` is written, see includes_in(), the uri of what it finds, and
 /// UnreadName::dotted.
 struct IncludedFile {
@@ -83,31 +73,13 @@ std::vector<UnreadName> unread_includes(std::string_view text, const Includes& w
 /// Keeps of @p places those in a branch that the parse of @p text, which read @p graph,
 /// did not take.
 void only_not_taken(std::string_view text, const Graph& graph, std::vector<UnreadName>& places);
-/// The branches of the conditionals of a text, each in the one it stands in.  What two
-/// conditionals ask is taken to be unrelated.
-class Branches {
-  public:
-    explicit Branches(std::string_view text);
-    /// Some places of the text, as the branches that no configuration takes without
-    /// reading one of them.
-    using Places = std::unordered_set<size_t>;
-    void add(size_t offset, Places& places) const;
-    /// Whether no configuration reads @p offset without one of @p places.
-    bool taken_with(const Places& places, size_t offset) const;
-
-  private:
-    struct Branch {
-        size_t start{0}, end{0};
-        size_t in{0}; ///< the branch around its conditional
-        size_t conditional{0};
-    };
-    size_t around(size_t offset) const;
-    std::vector<Branch> branches_; ///< by their start; the first is the whole text
-    /// The branches of each conditional; empty if it can take none of them.
-    std::vector<std::vector<size_t>> one_of_;
-};
-/// Whether the offset @p at is in a package.
-bool in_package(std::string_view text, size_t at);
+/// Whether every branch of a conditional that has the offset @p a has @p b too.
+bool taken_with(std::string_view text, size_t a, size_t b);
+/// @p text with the branches of each conditional that has the offset @p at, and of any
+/// other the first with none of the offsets @p without.
+std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without);
+/// Whether the offset @p at is in a module, an interface, a package or a program.
+bool in_design_unit(std::string_view text, size_t at);
 
 /// The `define on line @p line of @p text, 1-based, with all lines it goes on for
 /// and what stands before it blanked; empty if there is none.
@@ -232,8 +204,6 @@ int macro_written_on(std::string_view text, std::string_view name);
 /// @p text written so that a parse reads more of it, line for line.
 struct Rewritten {
     std::string text;
-    /// Whether it has every branch.  One that has not lacks what the others `include`.
-    bool every_branch{false};
     /// Text put in before what follows on its line, to take off its columns.
     struct Inserted {
         int line{0}, col{0}, size{0};

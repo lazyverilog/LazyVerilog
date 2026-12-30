@@ -29,55 +29,6 @@ buffer alike, and stored in the shard:
 | unexpanded | macros the file calls that its parse had no definition of |
 | pasted | arguments a macro makes a part of another token (`` get_``A ``, `` 8'h``A ``), with the name that is made: no use of what they spell, unless there is one as well. Then the made name changes too (`Resolver::made()`): it is checked like the name itself, and the rename is refused unless every use and declaration of it is made by a call that changes; slang is patched to tell (`PreprocessorMetadata::pasted`, in `CMakeLists.txt`) |
 
-A file's text stands in the scope around its `include`, which can be one that another
-file opened: `class o;` in one header, `endclass` in the third. By which scope that is, the
-order of the whole text decides (`Enclosing`), not what one file shows. Such a scope is
-`ScopeKind::Elsewhere` in the graph of the file that goes on in it, with its name, and
-`goes_on` says which file opened it. An `include` stands before all that it reads: a file that
-ends a scope stands in it, and what follows the end is in a scope further out. `names::Project`
-finds the scope in the opener's graph, by the name and the place, and `whole()` and `parts()`
-treat the two as one. Where that graph is not there, or has two such scopes, a name looked up
-through the scope is Unknown and the rename is refused.
-
-What such a text means depends on what is around it. So a file that opens a scope for another
-file or goes on in one, and each file that `include`s it, has a `Shard` for every text that reads
-it (`Project::text()`: the file that nothing `include`s), as a header has one for every scope
-that it is read in. `module tb;` in a header of many tests is a scope of each test. A lookup in
-it, by a declaration, an `import`, an `extends` or a member, meets only what that test has: no
-step filters anything. From outside, the scope is the one of any test, as with a module that is
-declared twice. Its declarations in all of them are one name (`Resolver::twins()`): what two
-tests both declare changes in both.
-
-A text that reads the opener twice has each of its scopes twice, whatever the opener's graph
-says, and which one another file goes on in is not known (`Project::one_reading()`).
-
-When what opens the scope is in a branch of a conditional that ends before the scope does
-(`Opened::in_branch`), another configuration has another head there: `class o extends a;` or
-`class o extends b;` with one body. In the text behind it a name is known if that text declares
-it, or if a package has it (`k::name`). What it could have from the head, or from further out, is
-Unknown. So is which virtual method one that it declares overrides: a rename is refused if there
-is another virtual method of the name.
-
-The guard of a header is no such branch. A guard is the `` `ifndef `` that a file begins with, with
-the `` `define `` of the same name behind it, and the `` `endif `` that the file ends with: all the
-text of the file is in it, so every configuration reads that once. Two headers with one guard, the
-first of them `include`d in a branch that is off, break this: the other configuration reads the
-first and not the second. That is not looked for, and a rename of a name that only the first
-one's head leads to does not see the text behind the second.
-
-A buffer whose text the index has read is what the index says it is (`project_files()`), so an
-answer is the same whether a file is open or not: by itself a text that ends a scope of
-another file cannot be read. A rename waits until the index has read every buffer.
-
-An unsaved edit of a header is read again by one closed file that `include`s it. The others keep
-the graph of the saved text until the header is saved. Each graph has the scopes that a text
-leaves open (`Graph::leaves`), and what it read of the files that it `include`s
-(`Included::leaves`). If these are not all equal for a header, an edit has ended the scope that
-such a file goes on in, or has opened another in it: which one goes on there is not known, in any
-file that `include`s the header. An edit that leaves the same scopes open changes nothing here.
-The same is so of a header that a macro of its includers makes end the scope in one and not in
-another, whichever is read first.
-
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
 package, and two packages that include one file each have its class. A file also
@@ -187,30 +138,13 @@ the nearest. What stands before the name in that text counts: a bare `clk` is of
 module around the call, only `u.clk` can be of another, and a member of a struct needs the
 dot. So does a default of a parameter, which only a call without that argument writes.
 
-A `.*` uses a name without writing it. It is listed like a word (`names::kWildcard`), in
-`unlisted_names` and in `macro_words`, and a rename has each one that nobody read, or that a
-macro can write there, read again as if it were the name (`names::unread_uses()`): the resolver
-then says whether it connects what is renamed. It counts only where the module of the
-instance can have a port of the name (`with_port()`): a graph has the port, or the file has
-the name, or a way to write it, where nobody read. The module's name is looked for in the
-statement of the `.*`; a macro called there can write any. One that stays unread stops the rename of
-any port, and of what is seen where it stands. The graph has a use without a module for the
-`.*` of a pattern or a module's own port list: read, and of no name. Not looked for: the `.*`
-of a file that no index holds and that does not write the name.
-
 When a switched-off branch `include`s a file that has the name, or one that leads to such a
 file, the file with that branch is read with it: only so is it known what the name means
 there. The text is one, so the modules on both sides change together; where two modules
 read it in the same way and only one is asked for, the rename stops. Which file an
 `include` finds is `IncludeSearch`'s answer, and a place counts as read when the parser came
-to it. The text with every branch taken can have two `include`s of a guarded file that no
-configuration has both of, and the parser then skips the second. The graph of that reading has
-an edge for it all the same (`names::KeptOut`), unless the `include` that did read the file,
-itself or through another header, is in every configuration that comes to the second, or each
-branch of a conditional with an `` `else `` has one (`names::Branches`). What stands in a package of the `include`d file means the
-same wherever that is `include`d, so it asks for no such reading. A module or an interface
-is nested in the one that has the `include` and sees the names there: only what it declares
-itself is settled. A file that nobody
+to it. What stands in a design unit of the `include`d file means the
+same wherever that is `include`d, so it asks for no such reading. A file that nobody
 indexed and that has it is judged as the rest of those are, wherever it is. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
 
 A client can report no change of a closed file. So a rename first compares each with the
@@ -238,6 +172,38 @@ that the open file `include`s and reads without that declaration (another `` `if
 
 A file that is listed and `include`d has two shards when it does not read the same on its
 own. Its graph is the one of the place that `include`s it.
+
+## Known limits
+
+The index reads a file in one configuration and keeps one meaning of each name. What another
+configuration, or another place that `include`s the file, would make of it is not worked out.
+These are accepted limits, not open bugs. In them a rename can change a part of the places, or
+one too many, without a message:
+
+- **A `.*` in a branch that is off.** It writes no name, so nothing says that it connects the
+  port or signal that is renamed.
+- **An `include` in a branch that is off** is followed when its path is written out, but not in
+  each case:
+    - an include guard can keep the header out when the branches are read together,
+    - the path can be a macro, or the `include` be in the text of one,
+    - a module or interface nested in the header is taken to mean the same everywhere.
+- **A conditional that decides what a name outside of it means:** another `import`, base class,
+  type or instance in each branch, or a nearer declaration in one of them.
+- **A header that uses a macro each includer defines differently,** such as
+  `` class o extends `BASE; ``. The index has the header as one of them reads it.
+- **A class, function or module that one file opens and another ends.** What a file between them
+  writes is taken to be in the scope around it.
+- **An unread name in a part of a library** that no index holds and an open file `include`s.
+
+The other way round, a rename that could be done is refused when many guarded `include`s of one
+file each stand in a branch of their own, or when a file of a library that no index holds has the
+name and only another such file says where it goes. The latter is slow as well: each of those
+files is parsed at every request.
+
+**Do not patch these one by one.** Each case that is closed has another behind it, because the
+cause is the one configuration. Closing them needs declarations, imports and scopes that carry
+the condition they exist under, and a lookup that answers for each. To refuse whenever a
+conditional could matter is no way out: that stops renames in much of ordinary code.
 
 ## Cost
 

@@ -57,9 +57,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 42: the words the text of its macros writes, what it can `include`,
 // and the call that wrote a declaration.
 // 43: the digest of the text a shard was read from.
-// 44: a `.*` that nobody read, one in the text of a macro, and one that connects nothing.
-// 45: an `include` in a scope that another file opened.
-constexpr uint32_t kFormatVersion = 45;
+// 44, 45: were on main with facts that are taken out again; 46 is 43 but for the number.
+constexpr uint32_t kFormatVersion = 46;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -882,7 +881,7 @@ static_assert(uint8_t(names::Role::Unhandled) < 32, "names::Role no longer fits 
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Graph) == 296, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
 static_assert(sizeof(SyntaxIndex) == 936, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
@@ -1448,14 +1447,7 @@ static void write_names(Writer& w, const names::Graph& g) {
     w.seq(g.includes, [&](const names::Included& i) {
         w.small(i.file);
         w.small(i.scope);
-        w.small(i.leaves);
     });
-    w.seq(g.goes_on, [&](const names::Opened& o) {
-        w.small(o.file);
-        w.small(o.scope);
-        w.boolean(o.in_branch);
-    });
-    w.small(g.leaves);
     w.seq(g.unexpanded, [&](const std::string& s) { w.str(s); });
     w.seq(g.pasted, [&](const names::Pasted& p) {
         w.small(uint32_t(p.line));
@@ -1556,7 +1548,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         u.form = names::Form(how & 3);
         u.name = text(u.role == names::Role::Unwritten);
         u.scope = below(scopes, false);
-        u.qualifier = below(exprs, true);
+        u.qualifier = below(exprs, u.role != names::Role::Wildcard);
         u.macro = text(true);
         u.line = int(r.small());
         u.col = int(r.small());
@@ -1582,17 +1574,8 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         names::Included i;
         i.file = file();
         i.scope = below(scopes, false);
-        i.leaves = text(true);
         return i;
     });
-    g.goes_on = r.seq<names::Opened>([&] {
-        names::Opened o;
-        o.file = file();
-        o.scope = below(scopes, false);
-        o.in_branch = r.boolean();
-        return o;
-    });
-    g.leaves = text(true);
     g.unexpanded = r.seq<std::string>([&] { return std::string(r.str()); });
     g.pasted = r.seq<names::Pasted>([&] {
         names::Pasted p;

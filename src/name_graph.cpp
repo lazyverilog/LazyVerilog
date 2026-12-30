@@ -5,11 +5,7 @@
 #include "syntax_index_shared.hpp"
 
 #include <algorithm>
-#include <functional>
-#include <numeric>
-#include <optional>
 #include <ranges>
-#include <unordered_map>
 #include <unordered_set>
 
 #include <slang/diagnostics/PreprocessorDiags.h>
@@ -74,27 +70,25 @@ struct TextHash {
 /// Takes from the graph of a whole tree what one file needs.
 class Extract {
   public:
-    /// @p openers: of each scope of @p whole, the file that opens it.  @p in_branch: see
-    /// Opened::in_branch.
-    Extract(const Graph& whole, const std::vector<uint32_t>& openers,
-            std::function<bool(Id)> in_branch)
-        : whole_(whole), openers_(openers), in_branch_(std::move(in_branch)),
-          strings_(whole.strings.size()), exprs_(whole.exprs.size()), scopes_(whole.scopes.size()),
-          above_(whole.scopes.size()) {}
+    explicit Extract(const Graph& whole)
+        : whole_(whole), strings_(whole.strings.size()), exprs_(whole.exprs.size()),
+          scopes_(whole.scopes.size()) {}
 
-    /// @p part has entries of the whole graph, whose ids it uses, and is of the file
-    /// @p home.  What that writes stands in the scope @p around; another that it does not
-    /// open is Elsewhere.  @p kept are scopes that it opens and that others have to find,
-    /// kept when nothing of it is in them.
-    Graph operator()(Graph part, uint32_t home, Id around, const std::vector<Id>& kept) {
+    /// @p part has entries of the whole graph, whose ids it uses.  What it
+    /// writes stands in the scope @p around; @p elsewhere are other scopes that
+    /// are not opened in this file.  @p bodies are of the methods it writes
+    /// outside of their class, kept when nothing is in them yet.
+    Graph operator()(Graph part, Id around, const std::vector<Id>& elsewhere,
+                     const std::vector<Id>& bodies) {
         ++turn_;
         out_ = {};
-        home_ = home;
-        around_ = around;
         out_.scopes.push_back({});
-        for (auto id = around; id != kNone; id = whole_.scopes[id].parent)
-            above_[id] = turn_;
         scopes_[around] = {turn_, 0};
+        for (const auto id : elsewhere) {
+            scopes_[id] = {turn_, Id(out_.scopes.size())};
+            out_.scopes.push_back({});
+            out_.scopes.back().kind = ScopeKind::Elsewhere;
+        }
         for (auto& decl : part.decls) {
             decl.scope = scope(decl.scope);
             decl.inner = scope(decl.inner);
@@ -113,11 +107,10 @@ class Extract {
         }
         for (auto& each : part.includes)
             each.scope = scope(each.scope);
-        for (const auto id : kept)
+        for (const auto id : bodies)
             scope(id);
         part.scopes = std::move(out_.scopes);
         part.exprs = std::move(out_.exprs);
-        part.goes_on = std::move(out_.goes_on);
         sort(part);
         return part;
     }
@@ -134,18 +127,9 @@ class Extract {
         if (scopes_[id].turn == turn_)
             return scopes_[id].id;
         auto each = whole_.scopes[id];
-        const bool elsewhere = openers_[id] != home_;
-        // What is around `around`, only the file that has the `include` knows.
-        const bool outer = elsewhere && each.parent != kNone && each.parent != around_ &&
-                           above_[each.parent] == turn_;
-        each.parent = outer ? kNone : scope(each.parent);
+        each.parent = scope(each.parent);
         const auto to = Id(out_.scopes.size());
         scopes_[id] = {turn_, to};
-        if (elsewhere) {
-            out_.scopes.push_back({ScopeKind::Elsewhere, each.name, each.parent});
-            out_.goes_on.push_back({openers_[id], to, in_branch_(id)});
-            return to;
-        }
         out_.scopes.push_back(each);
         const auto base = expr(each.base), implements = expr(each.implements);
         out_.scopes[to].base = base;
@@ -185,9 +169,6 @@ class Extract {
                 visit(import.package);
                 visit(import.item);
             }
-            for (auto& include : part.includes)
-                visit(include.leaves);
-            visit(part.leaves);
         };
         each_name([&](Id& name) {
             if (name != kNone && strings_[name].turn != turn_) {
@@ -215,12 +196,8 @@ class Extract {
     }
 
     const Graph& whole_;
-    const std::vector<uint32_t>& openers_;
-    std::function<bool(Id)> in_branch_;
     std::vector<Mapped> strings_, exprs_, scopes_;
-    std::vector<uint32_t> above_; ///< the turn in which a scope is `around` or outside of it
-    uint32_t turn_{0}, home_{0};
-    Id around_{kNone};
+    uint32_t turn_{0};
     Graph out_;
 };
 
@@ -239,10 +216,9 @@ struct Builder : SyntaxVisitor<Builder> {
         std::vector<uint32_t> scopes, decls, uses, imports, specialized;
     } homes;
     /// What each scope covers of its file's text: where an `include in it is.
-    /// Of each scope but the unit, the first of which is scope 1.
     struct Extent {
         slang::SourceLocation start, end;
-        bool ended{true}; ///< by a token that is there
+        Id scope{kNone};
     };
     std::vector<Extent> extents;
 
@@ -447,8 +423,7 @@ struct Builder : SyntaxVisitor<Builder> {
         homes.scopes.push_back(home(node.getFirstToken()));
         const auto id = Id(graph.scopes.size() - 1);
         extents.push_back({sm.getFullyExpandedLoc(node.getFirstToken().location()),
-                           sm.getFullyExpandedLoc(node.getLastToken().location()),
-                           !node.getLastToken().isMissing()});
+                           sm.getFullyExpandedLoc(node.getLastToken().location()), id});
         return id;
     }
     template <typename F> void inside(Id id, F&& f) {
@@ -912,9 +887,6 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const VariablePatternSyntax& node) {
         declare(node.variableName, DeclKind::Local, expr(ExprKind::Other));
     }
-    void handle(const WildcardPatternSyntax& node) { wildcard(node.star); }
-    void handle(const WildcardPortListSyntax& node) { wildcard(node.star); }
-    void handle(const WildcardUdpPortListSyntax& node) { wildcard(node.star); }
     void handle(const TaggedPatternSyntax& node) {
         use(node.memberName, Role::PatternKey);
         walk(node.pattern);
@@ -1258,15 +1230,12 @@ struct Builder : SyntaxVisitor<Builder> {
         for (const auto* connection : instance.connections)
             if (const auto* port = connection->as_if<NamedPortConnectionSyntax>())
                 named = expr(ExprKind::Arg, string(port->name.valueText()), kNone, named);
-        wildcard(star, expr(ExprKind::Call, kNone, of, named));
-    }
-    void wildcard(const Token& star, Id of = kNone) {
+        of = expr(ExprKind::Call, kNone, of, named);
         Use each;
         each.name = string("");
         each.scope = scope;
         each.qualifier = of;
         each.role = Role::Wildcard;
-        each.macro = macro_writing(star);
         add(each, star);
     }
     void handle(const HierarchyInstantiationSyntax& node) {
@@ -1782,205 +1751,6 @@ struct Builder : SyntaxVisitor<Builder> {
     }
 };
 
-/// The innermost scope around a place.  By the order of the whole text, not by the
-/// file: one file can open a scope that goes on in the next.
-class Enclosing {
-  public:
-    explicit Enclosing(Builder& builder) : builder_(builder), by_start_(builder.extents.size()) {
-        std::iota(by_start_.begin(), by_start_.end(), Id(1));
-        // They are opened in this order but for a few, and to compare places in two files
-        // is a walk up their `include`s.
-        const auto earlier = [&](Id a, Id b) { return before(start(a), start(b)); };
-        if (!std::ranges::is_sorted(by_start_, earlier))
-            std::ranges::stable_sort(by_start_, earlier);
-    }
-    Id operator()(slang::SourceLocation at) const {
-        const auto after = std::ranges::partition_point(
-            by_start_, [&](Id scope) { return before(start(scope), at); });
-        auto scope = after == by_start_.begin() ? Id(0) : *std::prev(after);
-        while (scope != 0 && !before(at, builder_.extents[scope - 1].end))
-            scope = builder_.graph.scopes[scope].parent;
-        return scope;
-    }
-    /// What was read of a file, once.
-    struct Text {
-        uint32_t file{0};
-        uint32_t by{0}; ///< the file that `include`s it; the root: itself
-        slang::SourceLocation from{}, to{};
-        /// Around where it begins: one that ends in it, as well as one that ends behind it.
-        Id scope{0};
-        Id leaves{kNone}; ///< Graph::leaves
-    };
-    /// Finds the scopes of @p texts, which are in the order they begin in, each in or behind
-    /// the ones before it.  In one pass: to compare two places is a walk up their `include`s.
-    void place(std::vector<Text>& texts) const {
-        const auto& scopes = builder_.graph.scopes;
-        // What the whole text does not end is around the last scope, if any is.
-        std::vector<Id> around;
-        for (auto scope = by_start_.empty() ? Id(0) : by_start_.back(); scope != 0;
-             scope = scopes[scope].parent)
-            around.push_back(scope);
-        std::vector<bool> never_ends(scopes.size(), false);
-        for (const auto scope : std::views::reverse(around)) {
-            if (builder_.extents[scope - 1].ended)
-                break;
-            never_ends[scope] = true;
-        }
-
-        std::vector<size_t> open; // of by_start_, from the outermost in
-        size_t next = 0;
-        const auto go_to = [&](slang::SourceLocation at) {
-            for (; next < by_start_.size() && before(start(by_start_[next]), at); ++next) {
-                while (!open.empty() && by_start_[open.back()] != scopes[by_start_[next]].parent)
-                    open.pop_back();
-                open.push_back(next);
-            }
-            while (!open.empty() && !never_ends[by_start_[open.back()]] &&
-                   !before(at, builder_.extents[by_start_[open.back()] - 1].end))
-                open.pop_back();
-        };
-        struct Read {
-            Text& text;
-            size_t first; ///< of by_start_, that it can have opened
-        };
-        std::vector<Read> reading; // each in the one before it
-        const auto end_last = [&] {
-            const auto [text, first] = reading.back();
-            reading.pop_back();
-            go_to(text.to);
-            std::string path;
-            for (auto each = std::ranges::lower_bound(open, first); each != open.end(); ++each)
-                path.append(path.empty() ? "" : " ")
-                    .append(builder_.graph.text(scopes[by_start_[*each]].name));
-            if (!path.empty())
-                text.leaves = builder_.string(path);
-        };
-        for (auto& text : texts) {
-            while (!reading.empty() && !before(text.from, reading.back().text.to))
-                end_last();
-            go_to(text.from);
-            text.scope = open.empty() ? 0 : by_start_[open.back()];
-            reading.push_back({text, next});
-        }
-        while (!reading.empty())
-            end_last();
-    }
-
-  private:
-    slang::SourceLocation start(Id scope) const { return builder_.extents[scope - 1].start; }
-    bool before(slang::SourceLocation a, slang::SourceLocation b) const {
-        return builder_.sm.isBeforeInCompilationUnit(a, b).value_or(false);
-    }
-    Builder& builder_;
-    std::vector<Id> by_start_;
-};
-
-/// The directives of the conditionals of a tree, in the order of the whole text.  Not those of
-/// a guard, which has all the text of a file in it: every configuration reads that once.
-class Conditionals : public SyntaxVisitor<Conditionals> {
-  public:
-    explicit Conditionals(const SyntaxTree& tree) : sm_(tree.sourceManager()) {
-        tree.root().visit(*this);
-        for (const auto& [buffer, file] : files_)
-            if (!file.guard.empty() && branch_end(file.first, all_.size()) == file.last) {
-                all_[file.first - 1].step = Step::None;
-                all_[file.last].step = Step::None;
-            }
-    }
-    /// Whether @p from is in a branch that ends before @p to.
-    bool ends_between(slang::SourceLocation from, slang::SourceLocation to) const {
-        const auto behind = [&](slang::SourceLocation place) {
-            const auto is_before = [&](const Directive& each) {
-                return sm_.isBeforeInCompilationUnit(each.place, place).value_or(false);
-            };
-            return size_t(std::ranges::partition_point(all_, is_before) - all_.begin());
-        };
-        const auto last = behind(to);
-        return branch_end(behind(from), last) != last;
-    }
-
-  private:
-    friend SyntaxVisitor<Conditionals>;
-    enum class Step : uint8_t { None, In, Over, Out };
-    struct Directive {
-        slang::SourceLocation place;
-        Step step;
-    };
-    struct File {
-        size_t things{0};         ///< tokens and directives so far
-        std::string_view guard{}; ///< the name that it begins with asking for, and then defines
-        size_t first{0};          ///< the directive behind that
-        size_t last{0};           ///< the directive that the file ends with, or none
-    };
-    /// The first from @p at on that ends the branch @p at is in, or @p end.
-    size_t branch_end(size_t at, size_t end) const {
-        for (size_t depth = 0; at < end; ++at) {
-            const auto step = all_[at].step;
-            if (depth == 0 && (step == Step::Over || step == Step::Out))
-                return at;
-            depth += step == Step::In;
-            depth -= step == Step::Out;
-        }
-        return end;
-    }
-    void add(File& file, slang::SourceLocation place, Step step) {
-        file.last = all_.size();
-        all_.push_back({place, step});
-    }
-    void visitToken(Token token) {
-        for (const auto& trivia : token.trivia()) {
-            for (const auto& each : trivia.getSkippedTokens())
-                visitToken(each);
-            const auto* syntax = trivia.syntax();
-            if (!syntax)
-                continue;
-            if (trivia.kind == slang::parsing::TriviaKind::SkippedSyntax) {
-                syntax->visit(*this);
-                continue;
-            }
-            const auto place = sm_.getFullyExpandedLoc(syntax->getFirstToken().location());
-            auto& file = files_[place.buffer().getId()];
-            const auto things = file.things++;
-            file.last = kNowhere;
-            switch (syntax->kind) {
-            case SyntaxKind::IfNDefDirective:
-                if (things == 0)
-                    file.guard = syntax->as<ConditionalBranchDirectiveSyntax>()
-                                     .expr->getFirstToken()
-                                     .valueText();
-                [[fallthrough]];
-            case SyntaxKind::IfDefDirective:
-                add(file, place, Step::In);
-                if (things == 0)
-                    file.first = all_.size();
-                break;
-            case SyntaxKind::ElsIfDirective:
-            case SyntaxKind::ElseDirective:
-                add(file, place, Step::Over);
-                break;
-            case SyntaxKind::EndIfDirective:
-                add(file, place, Step::Out);
-                break;
-            default:
-                break;
-            }
-            if (things == 1 && (syntax->kind != SyntaxKind::DefineDirective ||
-                                file.guard != syntax->as<DefineDirectiveSyntax>().name.valueText()))
-                file.guard = {};
-        }
-        if (token.kind != TokenKind::EndOfFile) {
-            auto& file = files_[sm_.getFullyExpandedLoc(token.location()).buffer().getId()];
-            if (++file.things <= 2)
-                file.guard = {};
-            file.last = kNowhere;
-        }
-    }
-    static constexpr auto kNowhere = size_t(-1);
-    const slang::SourceManager& sm_;
-    std::vector<Directive> all_;
-    std::unordered_map<uint32_t, File> files_; ///< by buffer: one for each time it is read
-};
-
 /// The tokens a syntax error made the parser skip.
 struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
     std::vector<Token> tokens;
@@ -2002,8 +1772,7 @@ struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
 } // namespace
 
 std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only,
-                             const std::vector<CallText>* calls,
-                             std::span<const KeptOut> kept_out) {
+                             const std::vector<CallText>* calls) {
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
@@ -2021,29 +1790,35 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     tree.root().visit(builder);
     builder.give();
 
-    const Enclosing scope_at(builder);
-    const slang::SourceLocation root_text(tree.getSourceBufferIds().front(), 0);
-    const auto root = builder.files.for_location(index, sm, root_text);
-    std::vector<Enclosing::Text> texts{
-        {root, root, root_text, sm.getFullyExpandedLoc(tree.root().getLastToken().location())}};
+    // The innermost scope around a place, by the text it is written in.
+    const auto scope_at = [&](slang::SourceLocation at) {
+        size_t best = ~size_t(0);
+        Id scope = 0;
+        for (const auto& extent : builder.extents)
+            if (extent.start.buffer() == at.buffer() && extent.end.buffer() == at.buffer() &&
+                extent.start < at && at < extent.end &&
+                extent.end.offset() - extent.start.offset() < best) {
+                best = extent.end.offset() - extent.start.offset();
+                scope = extent.scope;
+            }
+        return scope;
+    };
+    struct Site {
+        uint32_t by{0}, file{0};
+        Id scope{0};
+    };
+    std::vector<Site> sites;
     for (const auto& include : tree.getIncludeDirectives()) {
         if (!include.syntax || !include.buffer.id.valid())
             continue;
-        const slang::SourceLocation text(include.buffer.id, 0);
-        texts.push_back(
-            {builder.files.for_location(index, sm, text),
-             builder.files.for_location(
-                 index, sm, sm.getFullyExpandedLoc(include.syntax->directive.location())),
-             text, text + sm.getSourceText(include.buffer.id).size()});
+        const auto at = sm.getFullyExpandedLoc(include.syntax->directive.location());
+        Site site;
+        site.by = builder.files.for_location(index, sm, at);
+        site.file =
+            builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0));
+        site.scope = scope_at(at);
+        sites.push_back(site);
     }
-    scope_at.place(texts);
-    // The scopes that each file's text stands in: those of its `include`s.
-    std::vector<std::vector<Id>> stands_in(index.source_files.size());
-    for (const auto& text : texts | std::views::drop(1))
-        stands_in[text.file].push_back(text.scope);
-    for (const auto& [at, file] : kept_out)
-        texts.push_back({index.intern_source_file(file), builder.files.for_location(index, sm, at),
-                         at, at, scope_at(at)});
 
     // `alu ref (.clk(clk));`: of a name in it is known where it stands.
     if (!calls && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {
@@ -2130,85 +1905,57 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
              made == builder.whole_names.end() ? std::string_view{} : made->second});
     }
 
-    builder.homes.scopes[0] = root;
     const auto& whole = builder.graph;
     const auto& homes = builder.homes;
     std::vector<Graph> graphs(index.source_files.size()); // each file has been met
     std::vector<Id> around(graphs.size(), kNone);
-    const auto is_in = [&](Id scope, Id outer) {
-        while (scope != outer && scope != kNone)
-            scope = whole.scopes[scope].parent;
-        return scope == outer;
-    };
-    // @p home writes something in @p scope: of the scopes its text stands in, the one that
-    // is around that, or that ends in the file before it.
-    const auto writes_in = [&](uint32_t home, Id scope) {
-        if (around[home] != kNone)
-            return;
-        around[home] = 0;
-        if (home >= stands_in.size())
-            return;
-        for (const auto stands : stands_in[home])
-            if (is_in(scope, stands) && is_in(stands, around[home]))
-                around[home] = stands;
-        if (around[home] == 0)
-            for (const auto stands : stands_in[home])
-                if (is_in(stands, scope))
-                    around[home] = stands;
-    };
-    std::vector<bool> goes_on(whole.scopes.size(), false); // in a file that did not open it
+    std::vector<std::vector<Id>> elsewhere(graphs.size());
     const auto sort_out = [&](const auto& from, const auto& home_of, auto Graph::*table) {
-        for (size_t i = 0; i < from.size(); ++i)
-            if (const auto home = home_of[i]; home < graphs.size()) {
-                (graphs[home].*table).push_back(from[i]);
-                writes_in(home, from[i].scope);
-                if (homes.scopes[from[i].scope] != home)
-                    goes_on[from[i].scope] = true;
-            }
+        for (size_t i = 0; i < from.size(); ++i) {
+            const auto home = home_of[i];
+            if (home >= graphs.size())
+                continue;
+            (graphs[home].*table).push_back(from[i]);
+            // What the file writes stands in the scope around the first of it.
+            auto outer = from[i].scope;
+            while (outer != 0 && homes.scopes[outer] == home)
+                outer = whole.scopes[outer].parent;
+            if (around[home] == kNone)
+                around[home] = outer;
+            else if (around[home] != outer && std::ranges::count(elsewhere[home], outer) == 0)
+                elsewhere[home].push_back(outer);
+        }
     };
     sort_out(whole.decls, homes.decls, &Graph::decls);
     sort_out(whole.uses, homes.uses, &Graph::uses);
     sort_out(whole.imports, homes.imports, &Graph::imports);
     sort_out(whole.specialized, homes.specialized, &Graph::specialized);
-    for (const auto& text : texts)
-        if (text.leaves != kNone && graphs[text.file].leaves == kNone) {
-            writes_in(text.file, text.scope);
-            graphs[text.file].leaves = text.leaves;
+    for (auto& site : sites)
+        if (site.by < graphs.size() && site.file != site.by) {
+            if (around[site.by] == kNone)
+                around[site.by] = 0;
+            graphs[site.by].includes.push_back(
+                {site.file, site.scope == 0 ? around[site.by] : site.scope});
         }
-    for (const auto& text : texts)
-        if (text.by < graphs.size() && text.file != text.by) {
-            writes_in(text.by, text.scope);
-            goes_on[text.scope] = true;
-            graphs[text.by].includes.push_back({text.file, text.scope, graphs[text.file].leaves});
-        }
-    // Those and the methods written outside of their class.
-    std::vector<std::vector<Id>> kept(graphs.size());
+    std::vector<std::vector<Id>> bodies(graphs.size());
     for (Id id = 0; id < whole.scopes.size(); ++id)
         if (const auto home = homes.scopes[id];
             home < graphs.size() && around[home] != kNone && id != around[home] &&
-            (goes_on[id] ||
-             (whole.scopes[id].kind == ScopeKind::Subroutine && whole.scopes[id].base != kNone)))
-            kept[home].push_back(id);
+            whole.scopes[id].kind == ScopeKind::Subroutine && whole.scopes[id].base != kNone)
+            bodies[home].push_back(id);
     std::vector<bool> wanted(graphs.size(), only.empty());
     for (const auto& uri : only)
         if (const auto it = index.source_file_ids.find(uri); it != index.source_file_ids.end())
             wanted[it->second] = true;
-    std::optional<Conditionals> conditionals; // few trees have such a scope
-    Extract extract(whole, homes.scopes, [&](Id scope) {
-        if (scope == 0)
-            return false;
-        if (!conditionals)
-            conditionals.emplace(tree);
-        const auto& extent = builder.extents[scope - 1];
-        return conditionals->ends_between(extent.start, extent.end);
-    });
+    Extract extract(whole);
     std::vector<FileGraph> result;
     for (uint32_t home = 0; home < graphs.size(); ++home) {
         if (!wanted[home])
             continue;
         auto graph = around[home] == kNone
                          ? Graph{}
-                         : extract(std::move(graphs[home]), home, around[home], kept[home]);
+                         : extract(std::move(graphs[home]), around[home], elsewhere[home],
+                                   bodies[home]);
         if (graph.scopes.empty())
             graph.scopes.push_back({});
         const auto map = [&](uint32_t& file) {
@@ -2230,10 +1977,8 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         }
         for (auto& decl : graph.decls)
             map(decl.file);
-        for (auto& each : graph.includes)
-            map(each.file);
-        for (auto& each : graph.goes_on)
-            map(each.file);
+        for (auto& include : graph.includes)
+            map(include.file);
         result.push_back(
             {index.source_files[home], std::make_shared<const Graph>(std::move(graph))});
     }

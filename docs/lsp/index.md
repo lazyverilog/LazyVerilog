@@ -20,6 +20,26 @@ Standard Language Server Protocol features. None of these need configuration exc
 Cross-file features need the project indexed through a filelist. See
 [Design & filelist](../design/index.md).
 
+## Limits of rename
+
+The server reads each file in one configuration: the defines and `include`s of your project. Look
+over the result of a rename when the name is used in code like this:
+
+- a `.*` connection, or an `include` by way of a macro, in an `` `ifdef `` branch that is off
+- code after an `` `ifdef `` that picks another `import`, base class or type:
+
+```systemverilog
+`ifdef A
+import a::*;
+`else
+import b::*;
+`endif
+initial val = 1;      // only the val of the branch that is on is known
+```
+
+- a header that several files `include` with different values of a macro it uses
+- a class or module that starts in one `include`d file and ends in another
+
 ## Document symbols
 
 The outline of the current file: modules, interfaces and packages with their ports, parameters,
