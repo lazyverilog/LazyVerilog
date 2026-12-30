@@ -693,9 +693,11 @@ TEST_CASE("names: a scope left open at every level of an `include` costs no more
           "[names][scaling]") {
     const auto cost_of = [](const std::string& head) {
         slang::SourceManager sm;
-        const auto header = (std::filesystem::current_path() / "itself.svh").generic_string();
-        const auto text = head + "`include \"" + header + "\"\n";
-        sm.assignText(header, text);
+        // The parser looks a header up by its canonical path, spelled the way of the system.
+        const auto header =
+            std::filesystem::weakly_canonical(std::filesystem::current_path() / "itself.svh");
+        const auto text = head + "`include \"" + header.generic_string() + "\"\n";
+        sm.assignText(header.string(), text);
         const auto tree = slang::syntax::SyntaxTree::fromText(text, sm, "t.sv");
         REQUIRE(tree->getIncludeDirectives().size() > 500);
         return scaling::cost([&] { CHECK(names::build(*tree).size() == 2); });
