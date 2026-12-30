@@ -27,7 +27,7 @@ Two things follow from this that are easy to get wrong:
   gives up when `DocumentState::tree` is null answers *every* editor request
   with nothing.  See "Answering before the parse lands" below.
 
-Requests are answered one at a time (`RemoteEndPoint(..., max_workers = 1)` in
+Requests are answered one at a time (on `Impl::dispatcher`, the one dispatch thread in
 `src/server.cpp`), so an expensive request does not just cost its own latency —
 it delays the completion or hover the user is actually waiting on.
 

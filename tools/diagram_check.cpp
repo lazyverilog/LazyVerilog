@@ -23,6 +23,7 @@
 #include "diagram_trace.hpp"
 #include "filelist.hpp"
 #include "string_utils.hpp"
+#include "thread.hpp"
 
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/Compilation.h>
@@ -841,7 +842,7 @@ int usage() {
 
 } // namespace
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
     std::string filelist, target;
     diagram::RenderOptions options;
     bool print = false;
@@ -955,4 +956,8 @@ int main(int argc, char* argv[]) {
               << " modules not in the elaborated design, " << checker.skipped
               << " connections or bodies slang could not resolve; " << checker.errors << " differences\n";
     return checker.errors || checker.modules == 0 ? 1 : 0;
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }

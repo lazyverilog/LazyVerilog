@@ -2,6 +2,7 @@
 
 #include "include_resolution.hpp"
 #include "index_cache.hpp"
+#include "thread.hpp"
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -9,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -109,7 +109,7 @@ class IndexCacheWriter {
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<PendingShardWrite> queue_;
-    std::thread thread_;
+    Thread thread_;
     bool stop_{false};
     /// Whether somebody is in write_queued().  One at a time: with no writer thread
     /// the indexing worker and whoever waits both come to write, and a sweep must not

@@ -2256,7 +2256,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
         parse_queue_.insert(uri);
         // Not once stop() began: nothing would join it.
         if (!parse_worker_.joinable() && !parse_stop_.load())
-            parse_worker_ = std::thread([this] { parse_worker_loop(); });
+            parse_worker_ = Thread([this] { parse_worker_loop(); });
     }
     parse_cv_.notify_one();
     return version;
@@ -9676,7 +9676,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         // by size, so a static split strands one thread on the generated
         // register blocks while the rest finish.
         std::atomic<size_t>      next{0};
-        std::vector<std::thread> workers;
+        std::vector<Thread>      workers;
         workers.reserve(worker_count - 1);
         const auto drain = [&] {
             for (size_t i = next.fetch_add(1, std::memory_order_relaxed); i < files.size();

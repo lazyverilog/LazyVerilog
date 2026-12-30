@@ -73,6 +73,7 @@
 #include "features/workspace_symbols.hpp"
 #include "features/document_symbols.hpp"
 #include "syntax_index.hpp"
+#include "thread.hpp"
 #include <rapidjson/document.h>
 #include <rapidjson/pointer.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -81,7 +82,6 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <thread>
 #include <iostream>
 #include <limits>
 #include <ranges>
@@ -488,11 +488,8 @@ struct LazyVerilogServer::Impl {
     std::shared_ptr<lsp::ProtocolJsonHandler> json_handler =
         std::make_shared<lsp::ProtocolJsonHandler>();
     std::shared_ptr<GenericEndpoint> endpoint = std::make_shared<GenericEndpoint>(log);
-    // max_workers=1: keeps LSP request handling serialized.  This avoids
-    // historical allocator/runtime races and keeps mutable server state such as
-    // diagnostics/config notifications simple.  Expensive project indexing and
-    // optional semantic compilation still run on their own background workers.
-    RemoteEndPoint remote_endpoint{json_handler, endpoint, log, lsp::JSONStreamStyle::Standard, 1};
+    // No workers of its own: `dispatcher` below handles the messages.
+    RemoteEndPoint remote_endpoint{json_handler, endpoint, log, lsp::JSONStreamStyle::Standard, 0};
     // Two is enough to keep a whole-file request from standing in front of the
     // next one while still leaving the machine to the indexer; on a single-core
     // slice there is nothing to overlap with, and one worker keeps the handoff
@@ -504,8 +501,22 @@ struct LazyVerilogServer::Impl {
     /// may still be in notify() when this object is gone.
     std::shared_ptr<Condition<bool>> input_ended = std::make_shared<Condition<bool>>();
     /// The last textDocument/selectionRange answer; see that handler.  Only
-    /// the dispatch thread touches it (max_workers=1 above).
+    /// the dispatch thread touches it.
     SelectionRanges last_selection_answer;
+    /// The dispatch thread.  One: it keeps LSP request handling serialized,
+    /// which avoids historical allocator/runtime races and keeps mutable server
+    /// state such as diagnostics/config notifications simple.  Expensive project
+    /// indexing and optional semantic compilation still run on their own
+    /// background workers.  Last, so that it is joined before what it uses goes.
+    Thread dispatcher;
+
+    ~Impl() {
+        // A server that never ran: its messages are dropped, not finished.
+        if (dispatcher.joinable()) {
+            remote_endpoint.stop();
+            dispatcher.join();
+        }
+    }
 };
 
 LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
@@ -614,6 +625,7 @@ LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
     impl_->remote_endpoint.setInputEnded(
         [ended = impl_->input_ended] { ended->notify(std::make_unique<bool>(true)); });
     impl_->remote_endpoint.startProcessingMessages(impl_->input, impl_->output);
+    impl_->dispatcher = Thread([this] { impl_->remote_endpoint.handleMessages(); });
 }
 
 LazyVerilogServer::~LazyVerilogServer() {
@@ -628,7 +640,7 @@ LazyVerilogServer::~LazyVerilogServer() {
     // applies nothing.
     stopping_ = true;
     // The entries stay: a running worker looks its own up when it finishes.
-    std::vector<std::thread> scans;
+    std::vector<Thread> scans;
     {
         std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
         for (auto& [root, worker] : scan_workers_)
@@ -664,6 +676,7 @@ void LazyVerilogServer::run() {
     // next byte, see StdInStream::end().)
     impl_->input_ended->wait();
     impl_->remote_endpoint.finishMessages();
+    impl_->dispatcher.join();
     impl_->request_pool.shutdown();
 
     // Stopped here, on the thread that started it, and never from a handler.
@@ -1007,7 +1020,7 @@ uint64_t LazyVerilogServer::request_implicit_scan(const std::string& key, bool r
     worker.rebuild |= rebuild;
     if (!starts)
         return request; // it scans once more when this pass ends
-    worker.thread = std::thread([this, key, exclude = implicit_exclude_] {
+    worker.thread = Thread([this, key, exclude = implicit_exclude_] {
         const auto set_asking = [this, &key](bool asking) {
             std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
             scan_workers_.at(key).asking = asking;

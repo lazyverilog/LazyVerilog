@@ -22,6 +22,7 @@
 #include "implicit_project.hpp"
 #include "perf_trace.hpp"
 #include "project_root.hpp"
+#include "thread.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -30,7 +31,7 @@
 #include <string>
 #include <vector>
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     print_startup_banner("index-bench", argc, argv);
 
     for (int i = 1; i < argc; ++i) {
@@ -135,4 +136,8 @@ int main(int argc, char** argv) {
     // worker, so they exceed the wall time above on a multi-core slice.
     std::cerr << perf_trace::summary();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }

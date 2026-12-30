@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analyzer.hpp"
+#include "thread.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -9,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -99,5 +99,5 @@ class BackgroundCompiler {
     bool pending_{false};
     std::chrono::steady_clock::time_point due_time_{};
     // Started by the first configure() that enables compilation; joined by stop().
-    std::thread worker_;
+    Thread worker_;
 };

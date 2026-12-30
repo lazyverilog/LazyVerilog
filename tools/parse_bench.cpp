@@ -2,6 +2,7 @@
 #include "document_state.hpp"
 #include "dynamic_file_index.hpp"
 #include "syntax_index.hpp"
+#include "thread.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -256,7 +257,7 @@ void print_stats(const char* label, const std::vector<FileResult>& results,
 
 } // namespace
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
     print_startup_banner("parse-bench", argc, argv);
 
     for (int i = 1; i < argc; ++i) {
@@ -353,4 +354,8 @@ int main(int argc, char** argv) {
     }
 
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }

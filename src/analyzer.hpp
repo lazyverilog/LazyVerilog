@@ -9,6 +9,7 @@
 #include "parse_inputs.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
+#include "thread.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -21,7 +22,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1483,7 +1483,7 @@ private:
     std::atomic<bool> stopped_{false};
     /// See set_parse_paused().  Read by the worker under parse_mutex_.
     std::atomic<bool> parse_paused_{false};
-    std::thread parse_worker_;
+    Thread parse_worker_;
 
     void parse_worker_loop();
 };

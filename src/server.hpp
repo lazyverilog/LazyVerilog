@@ -6,6 +6,7 @@
 #include "implicit_project.hpp"
 #include "index_cache.hpp"
 #include "project_root.hpp"
+#include "thread.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <map>
@@ -13,7 +14,6 @@
 #include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -265,7 +265,7 @@ class LazyVerilogServer {
     /// request_implicit_scan() joins and drops it, so repeated requests do not
     /// pile up threads until shutdown.
     struct ScanWorker {
-        std::thread thread;
+        Thread thread;
         uint64_t requested = 0;
         uint64_t served = 0;
         bool rebuild = false; ///< the next scan's, see request_implicit_scan()

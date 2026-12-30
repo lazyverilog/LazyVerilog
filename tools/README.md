@@ -337,6 +337,7 @@ python3 -I tools/<script> --binary build/lazyverilog-lsp
 | Script | CTest name | Checks |
 |---|---|---|
 | `autoinst_smoke.py` | `autoinst-smoke` | `[autoinst]` config, the code action, why a positional list is refused |
+| `deep_tree_smoke.py` | `deep-tree-smoke` | deeply nested code under a small stack limit ends neither the server nor the lint CLI |
 | `diagram_smoke.py` | `diagram-smoke` | `lazyverilog.diagram`: unsaved edits, modules from the index, a broken buffer |
 | `implicit_project_smoke.py` | `implicit-project-smoke` | a workspace folder with no `lazyverilog.toml` |
 | `include_completion_smoke.py` | `include-completion-smoke` | `` `include `` completion after files appear or go |

@@ -98,7 +98,7 @@ void IndexCacheWriter::queue(PendingShardWrite write, Reservation& reservation) 
     // Queueing it costs no memory worth counting: the SyntaxIndex held here is
     // the same object ShardStore already points at.
     if (own_thread_ && !thread_.joinable()) {
-        thread_ = std::thread([this] {
+        thread_ = Thread([this] {
             // Same courtesy the index workers extend: a cache write is the
             // least urgent thing this process does.
             apply_background_thread_nice(10);

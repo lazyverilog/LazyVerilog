@@ -5,6 +5,7 @@
 #include "features/lint.hpp"
 #include "features/lint_codes.hpp"
 #include "string_utils.hpp"
+#include "thread.hpp"
 
 #include <slang/diagnostics/DiagnosticEngine.h>
 #include <slang/text/SourceManager.h>
@@ -413,7 +414,7 @@ void collect(std::vector<FlatDiag>& out, const std::string& fallback_uri,
 
 } // namespace
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
     print_startup_banner("lazyverilog-lint", argc, argv);
 
     // Validating a --nowarn code means asking slang whether it knows the name,
@@ -602,4 +603,8 @@ int main(int argc, char* argv[]) {
     }
 
     return has_error ? 2 : 0;
+}
+
+int main(int argc, char** argv) {
+    return run_on_thread([&] { return run(argc, argv); });
 }
