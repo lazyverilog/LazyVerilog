@@ -5,8 +5,10 @@
 #include "scaling.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <slang/parsing/Preprocessor.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceManager.h>
+#include <slang/util/Bag.h>
 
 #include <cctype>
 #include <filesystem>
@@ -687,19 +689,23 @@ class c; virtual bus #(p::s_t) vif; function void f(); vif.d@d.v@v = 1; endfunct
 )"}});
 }
 
-// A header that `include`s itself goes as deep as the parser follows it.  Every text leaves
-// open what the ones in it do, and to compare two places is a walk up the `include`s.
+// A header that `include`s itself goes as deep as the parser follows it: here not to its limit
+// of 1024, for the stack of a thread.  Every text leaves open what the ones in it do, and to
+// compare two places is a walk up the `include`s.
 TEST_CASE("names: a scope left open at every level of an `include` costs no more than one ended",
           "[names][scaling]") {
     const auto cost_of = [](const std::string& head) {
+        constexpr uint32_t kDepth = 200;
+        slang::Bag options;
+        options.set(slang::parsing::PreprocessorOptions{.maxIncludeDepth = kDepth});
         slang::SourceManager sm;
         // The parser looks a header up by its canonical path, spelled the way of the system.
         const auto header =
             std::filesystem::weakly_canonical(std::filesystem::current_path() / "itself.svh");
         const auto text = head + "`include \"" + header.generic_string() + "\"\n";
         sm.assignText(header.string(), text);
-        const auto tree = slang::syntax::SyntaxTree::fromText(text, sm, "t.sv");
-        REQUIRE(tree->getIncludeDirectives().size() > 500);
+        const auto tree = slang::syntax::SyntaxTree::fromText(text, sm, "t.sv", "", options);
+        REQUIRE(tree->getIncludeDirectives().size() >= kDepth);
         return scaling::cost([&] { CHECK(names::build(*tree).size() == 2); });
     };
     scaling::check(
