@@ -950,6 +950,14 @@ struct Seen {
             for (const auto& part : project.parts(scope))
                 own_files.insert(project.file(part.shard).uri);
         }
+        // It can be the scope that goes on where nobody knows which one does.
+        for (uint32_t i = 0; i < project.shards().size(); ++i) {
+            const auto& graph = project.graph(i);
+            for (const auto& each : graph.goes_on)
+                if (own_files.contains(graph.files[each.file]))
+                    for (const auto& part : project.parts({i, each.scope}))
+                        own_files.insert(project.file(part.shard).uri);
+        }
     }
     bool from(std::string_view file, bool dotted) const {
         return own_files.contains(file) || reach >= names::Project::Reach::Member ||
@@ -1004,13 +1012,20 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
     const auto together = [&](names::DeclRef a, names::DeclRef b) {
         return filter.admits(project.uri(a), filter.projects_of(project.uri(b)));
     };
+    // Once for all that a file, which can be in many texts, has of a unit.
+    std::set<std::tuple<std::string_view, std::string_view, int>> done;
+    const auto is_new = [&](names::DeclRef ref, std::string_view unit, auto kind) {
+        return done.emplace(project.uri(ref), unit, int(kind)).second;
+    };
+    std::set<names::DeclRef> have(meant.begin(), meant.end());
     // A design unit the project declares twice is one name: which of the two a
     // use means is a matter of what is compiled.
     for (size_t i = 0, count = meant.size(); i < count; ++i)
-        if (project.decl(meant[i]).scope == 0 && project.whole({meant[i].shard, 0}).scope == 0)
+        if (project.whole({meant[i].shard, project.decl(meant[i]).scope}).scope == 0 &&
+            is_new(meant[i], "", project.decl(meant[i]).kind))
             for (const auto& twin : project.unit(name))
                 if (project.decl(twin).kind == project.decl(meant[i]).kind &&
-                    together(twin, meant[i]))
+                    together(twin, meant[i]) && have.insert(twin).second)
                     meant.push_back(twin);
     // So is what others see of it: a port, a name of a package.
     for (size_t i = 0, count = meant.size(); i < count; ++i) {
@@ -1023,6 +1038,8 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
               (decl.kind == names::DeclKind::Port || decl.kind == names::DeclKind::Parameter ||
                decl.kind == names::DeclKind::TypeParameter)))
             continue;
+        if (!is_new(meant[i], unit, kind))
+            continue;
         for (const auto& twin : project.unit(unit)) {
             const auto inner = project.decl(twin).inner;
             if (inner == names::kNone || project.scope({twin.shard, inner}).kind != kind ||
@@ -1033,7 +1050,7 @@ void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
                 const auto [first, last] = graph.declared(part.scope, graph.find(name));
                 for (const auto* each = first; each != last; ++each)
                     if (const names::DeclRef ref{part.shard, uint32_t(each - graph.decls.data())};
-                        std::ranges::find(meant, ref) == meant.end())
+                        have.insert(ref).second)
                         meant.push_back(ref);
             }
         }
@@ -1060,8 +1077,20 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
         const auto own = uri_from_path(each->normalized_path);
         if (!have.insert(own).second)
             continue;
+        // As it is read where it is `include`d, open or not: by itself a buffer cannot say
+        // what a text means that goes on in a scope of another file, or ends one.
+        std::shared_ptr<const names::Graph> indexed;
+        if (const auto it = places.find(own); it != places.end()) {
+            const auto digest = IndexCache::digest_source_buffer(each->text);
+            if (const auto& index = *extra[it->second].index;
+                index.text_digest == std::pair{digest.lo, digest.hi})
+                indexed = index.names;
+        }
         for (const auto& file : *document_names(*each))
-            (file.uri == own ? files : included).push_back(file);
+            if (file.uri != own)
+                included.push_back(file);
+            else
+                files.push_back(indexed ? names::File{own, indexed} : file);
     }
     files.reserve(files.size() + extra.size());
     for (size_t i = 0; i < extra.size(); ++i)

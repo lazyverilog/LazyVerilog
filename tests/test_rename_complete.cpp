@@ -1,6 +1,7 @@
 // A rename edits every use of a symbol, or says why it does not.  Each case
 // marks in the source what has to change, applies the edits, and has slang
 // elaborate the result.
+#include "scaling.hpp"
 #include "unread_names.hpp"
 #include "analyzer.hpp"
 #include "features/references.hpp"
@@ -265,13 +266,22 @@ void check_refused(const Project& project, const std::string& why) {
 }
 
 /// The places that the rename of @p symbol from its first mark, which is in the first of
-/// @p files, changes, as "file:line "; or "refused".
+/// @p files, changes, as "file:line "; or "refused".  @p typed: one of the files, which has
+/// its text in a buffer alone.
 std::string renamed_from_first(const std::string& symbol,
-                               const std::vector<std::pair<std::string, std::string>>& files) {
+                               const std::vector<std::pair<std::string, std::string>>& files,
+                               const std::string& typed = {}, const std::string& before = {}) {
     const Project project(symbol, files);
     const auto& file = project.files.front();
     Analyzer analyzer;
+    if (!typed.empty()) // on the disk is another text than in the buffer
+        std::ofstream(project.dir / typed)
+            << (before.empty() ? "// before\n" + project.file(typed).text : before);
     project.load(analyzer, file.name, false);
+    if (!typed.empty()) {
+        analyzer.enqueue_parse(project.uri(typed), project.file(typed).text);
+        REQUIRE(analyzer.wait_until_read());
+    }
     const auto at = Project::position(file.text, file.marks.front());
     std::string refusal, places;
     for (const auto& place : analyzer.rename_locations(project.uri(file.name), at.line,
@@ -3541,6 +3551,422 @@ TEST_CASE("a module in a header sees the names around the `include` in a branch 
         CAPTURE(each.files.front().second, each.files.back().second);
         CHECK(renamed_from_first("clk", each.files) == each.places);
     }
+}
+
+TEST_CASE("a scope that one file opens goes on in the text of the next",
+          "[rename-complete][split-scope]") {
+    using Files = std::vector<std::pair<std::string, std::string>>;
+    const std::string abc = "`include \"a.svh\"\n`include \"b.svh\"\n`include \"c.svh\"\n";
+    const std::pair<std::string, std::string> a{"a.svh", "class o; int name;\n"},
+        b{"b.svh", "function void f(); name = 1; endfunction\n"}, c{"c.svh", "endclass\n"},
+        u{"p.sv", "package u;\n" + abc + "endpackage\n"},
+        x{"x.sv", "module x; u::o i; initial i.name = 2; endmodule\n"},
+        k{"k.sv", "class name; endclass\n"};
+    struct Case {
+        std::string places;
+        Files files;
+    };
+    const Case cases[] = {
+        // The class of the unit is not the member that b.svh writes.
+        {"k.sv:1 ", {{"k.sv", "class <name>; endclass\n"}, u, a, b, c, x}},
+        {"a.svh:1 b.svh:1 x.sv:1 ", {{"a.svh", "class o; int <name>;\n"}, u, b, c, x, k}},
+        // Declared in the text that goes on, and named before, around and after it.
+        {"a.svh:1 b.svh:1 p.sv:4 x.sv:1 ",
+         {{"b.svh", "int <name>;\n"},
+          {"p.sv", "package u;\n`include \"a.svh\"\n`include \"b.svh\"\n"
+                   "function void h(); name = 3; endfunction\n`include \"c.svh\"\nendpackage\n"},
+          {"a.svh", "class o; function void g(); name = 1; endfunction\n"},
+          c, x, k}},
+        // The file that has the `include`s opens it, and another ends it.
+        {"b.svh:1 p.sv:2 x.sv:1 ",
+         {{"p.sv", "package u;\nclass o; int <name>;\n`include \"b.svh\"\n`include \"c.svh\"\n"
+                   "endpackage\n"},
+          b, c, x, k}},
+        // A local variable, which no other scope can name.
+        {"a.svh:1 b.svh:1 ",
+         {{"a.svh", "function void f(); int <name>;\n"},
+          {"p.sv", "module m;\n" + abc + "endmodule\n"},
+          {"b.svh", "name = 1;\n"}, {"c.svh", "endfunction\n"}, k}},
+        // The text of a listed file goes on in it, and what that `include`s.
+        {"a.svh:1 p.sv:2 ",
+         {{"a.svh", "module m(input logic <name>);\n"},
+          {"p.sv", "`include \"a.svh\"\nwire w = name;\nendmodule\n"}, k}},
+        {"k.sv:1 ",
+         {{"k.sv", "class <name>; endclass\n"},
+          {"p.sv", "`include \"a.svh\"\n`include \"b.svh\"\nendmodule\n"},
+          {"a.svh", "module m(input logic name);\n"}, {"b.svh", "wire v = name;\n"}}},
+        // By way of other headers.
+        {"a.svh:1 b.svh:1 ",
+         {{"a.svh", "class o; int <name>;\n"},
+          {"p.sv", "package u;\n`include \"a0.svh\"\n`include \"b0.svh\"\n`include \"c.svh\"\n"
+                   "endpackage\n"},
+          {"a0.svh", "`include \"a.svh\"\n"}, {"b0.svh", "`include \"b.svh\"\n"}, b, c, k}},
+        // One scope in another, each opened in a header, and what comes after both.
+        {"a.svh:1 c.svh:1 p.sv:4 ",
+         {{"a.svh", "class o; int <name>;\n"},
+          {"p.sv", "package u;\n`include \"a.svh\"\n`include \"b.svh\"\nname = 1;\n`include \"c.svh\"\n"
+                   "int j = name;\nendpackage\n"},
+          {"b.svh", "function void f();\n"},
+          {"c.svh", "name = 2; endfunction endclass int name;\n"}, k}},
+        {"c.svh:1 p.sv:6 ",
+         {{"c.svh", "name = 2; endfunction endclass int <name>;\n"},
+          {"p.sv", "package u;\n`include \"a.svh\"\n`include \"b.svh\"\nname = 1;\n`include \"c.svh\"\n"
+                   "int j = name;\nendpackage\n"},
+          {"a.svh", "class o; int name;\n"}, {"b.svh", "function void f();\n"}, k}},
+        {"c.svh:1 x.sv:1 ",
+         {{"c.svh", "endmodule module <name>; endmodule\n"}, {"p.sv", abc},
+          {"a.svh", "module m;\n"}, {"b.svh", "int i;\n"},
+          {"x.sv", "module x; name u(); endmodule\n"}}},
+        // A test bench that is around the body of each test: a module of each, but what they
+        // declare in it has one name, as they read one text.
+        {"p.sv:2 p.sv:3 q.sv:2 q.sv:3 ",
+         {{"p.sv", "`include \"a.svh\"\nlogic <name>;\nassign name = clk;\n`include \"c.svh\"\n"},
+          {"q.sv", "`include \"a.svh\"\nlogic name;\nassign name = clk;\n`include \"c.svh\"\n"},
+          {"a.svh", "module tb; logic clk;\n"}, {"c.svh", "endmodule\n"}, k}},
+        {"c.svh:1 p.sv:2 q.sv:2 ",
+         {{"p.sv", "`include \"a.svh\"\nlogic <name>;\n`include \"c.svh\"\n"},
+          {"q.sv", "`include \"a.svh\"\nlogic name;\n`include \"c.svh\"\n"},
+          {"a.svh", "module tb; logic clk;\n"}, {"c.svh", "initial name = 1; endmodule\n"}, k}},
+        // But no test sees what only another one declares.
+        {"k.sv:1 q.sv:2 ",
+         {{"k.sv", "class <name>; endclass\n"},
+          {"q.sv", "`include \"a.svh\"\nname i;\n`include \"c.svh\"\n"},
+          {"p.sv", "`include \"a.svh\"\nlogic name;\n`include \"c.svh\"\n"},
+          {"a.svh", "module tb; logic clk;\n"}, {"c.svh", "endmodule\n"}}},
+        {"a.svh:1 p.sv:2 q.sv:2 ",
+         {{"a.svh", "module tb; logic <name>;\n"},
+          {"p.sv", "`include \"a.svh\"\nassign name = 1;\n`include \"c.svh\"\n"},
+          {"q.sv", "`include \"a.svh\"\nassign name = 1;\n`include \"c.svh\"\n"},
+          {"c.svh", "endmodule\n"}, k}},
+        // Two of its name in the file that opens it: nobody knows which goes on.
+        {"refused",
+         {{"a.svh", "module tb; int i; endmodule\nmodule tb; logic <name>;\n"},
+          {"p.sv", "`include \"a.svh\"\nassign name = 1;\n`include \"c.svh\"\n"},
+          {"c.svh", "endmodule\n"}}},
+        // Nor what another one imports, inherits or finds outside.
+        {"k.sv:1 q.sv:2 ",
+         {{"k.sv", "package k; logic <name>; endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nlogic name; initial name = 1;\nendmodule\n"},
+          {"q.sv", "`include \"a.svh\"\nimport k::*; initial name = 1;\nendmodule\n"},
+          {"a.svh", "module tb;\n"}}},
+        {"k.sv:1 q.sv:2 q.sv:2 ",
+         {{"k.sv", "package k; logic <name>; endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nlogic name; initial name = 1;\nendmodule\n"},
+          {"q.sv", "`include \"a.svh\"\nimport k::name; initial name = 1;\nendmodule\n"},
+          {"a.svh", "module tb;\n"}}},
+        {"k.sv:1 p.sv:3 ",
+         {{"k.sv", "package k; logic <name>; endpackage\npackage k2; logic name; endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nimport k::*;\ninitial name = 1;\nendmodule\n"},
+          {"q.sv", "`include \"a.svh\"\nimport k2::*;\ninitial name = 1;\nendmodule\n"},
+          {"a.svh", "module tb;\n"}}},
+        {"k.sv:1 p.sv:2 ",
+         {{"k.sv", "package k; logic <name>; endpackage\nlogic name;\n"},
+          {"p.sv", "`include \"a.svh\"\nimport k::*; initial name = 1;\nendmodule\n"},
+          {"q.sv", "`include \"a.svh\"\ninitial name = 1;\nendmodule\n"},
+          {"a.svh", "module tb;\n"}}},
+        {"k.sv:2 q.sv:2 ",
+         {{"k.sv", "package k; logic name; endpackage\nlogic <name>;\n"},
+          {"p.sv", "`include \"a.svh\"\nimport k::*; initial name = 1;\nendmodule\n"},
+          {"q.sv", "`include \"a.svh\"\ninitial name = 1;\nendmodule\n"},
+          {"a.svh", "module tb;\n"}}},
+        {"k.sv:1 q.sv:2 ",
+         {{"k.sv", "package k; class z; int <name>; endclass endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nint name; function void f(); this.name = 1; endfunction endclass\n"},
+          {"q.sv", "`include \"a.svh\"\nfunction void f(); this.name = 1; endfunction endclass\n"},
+          {"a.svh", "class o extends k::z;\n"}}},
+        {"k.sv:1 q.sv:2 ",
+         {{"k.sv", "package k; class z; int <name>; endclass endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nint name; endclass\n"},
+          {"q.sv", "`include \"a.svh\"\nfunction void f(); super.name = 1; endfunction endclass\n"},
+          {"a.svh", "class o extends k::z;\n"}}},
+        // What two of them read means the name of each.
+        {"refused",
+         {{"k.sv", "package k; logic <name>; endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nlogic name;\n`include \"c.svh\"\n"},
+          {"q.sv", "`include \"a.svh\"\nimport k::*;\n`include \"c.svh\"\n"},
+          {"a.svh", "module tb;\n"}, {"c.svh", "initial name = 1; endmodule\n"}}},
+        // From outside of them, it is the name of whichever has it.
+        {"q.sv:2 x.sv:1 ",
+         {{"q.sv", "`include \"a.svh\"\nint <name>; endclass\n"},
+          {"p.sv", "`include \"a.svh\"\nint rest; endclass\n"},
+          {"x.sv", "module x; o i; initial i.name = 1; endmodule\n"}, {"a.svh", "class o;\n"}, k}},
+        {"q.sv:2 x.sv:1 ",
+         {{"q.sv", "`include \"a.svh\"\nint <name>; endpackage\n"},
+          {"p.sv", "`include \"a.svh\"\nint rest; endpackage\n"},
+          {"x.sv", "module x; initial u::name = 1; endmodule\n"}, {"a.svh", "package u;\n"}, k}},
+        {"q.sv:2 x.sv:1 x.sv:1 ",
+         {{"q.sv", "`include \"a.svh\"\ninput <name>); endmodule\n"},
+          {"p.sv", "`include \"a.svh\"\ninput rest); endmodule\n"},
+          {"x.sv", "module x; logic e; m i(.name(e)); initial i.name = 1; endmodule\n"},
+          {"a.svh", "module m(\n"}, k}},
+        // One text that reads the head twice has two scopes, which nothing tells apart:
+        // the index of the head says one, as the first file reads it.
+        {"refused",
+         {{"a.sv", "package u; logic <name>; endpackage\nmodule x; logic e;\n`include \"b.svh\"\n"
+                   "e = l; end\nendmodule\n"},
+          {"m.sv", "module m; import u::*;\n`include \"t1.svh\"\n`include \"t2.svh\"\nendmodule\n"},
+          {"t1.svh", "`include \"b.svh\"\nint name; name = l; end\n"},
+          {"t2.svh", "`include \"b.svh\"\nname = l; end\n"}, {"b.svh", "initial begin int l;\n"}}},
+        {"refused",
+         {{"a.sv", "package u; logic <name>; endpackage\nmodule x; logic e;\n`include \"w.svh\"\n"
+                   "e = l; end\nendmodule\n"},
+          {"m.sv", "module m; import u::*;\n`include \"t1.svh\"\n`include \"t2.svh\"\nendmodule\n"},
+          {"t1.svh", "`include \"w.svh\"\nint name; name = l; end\n"},
+          {"t2.svh", "`include \"w.svh\"\nname = l; end\n"}, {"b.svh", "initial begin int l;\n"},
+          {"w.svh", "`include \"b.svh\"\n"}}},
+        // Not where what goes on in it is read as often.
+        {"p.svh:4 t1.svh:2 t2.svh:2 ",
+         {{"p.svh", "`ifndef P\n`define P\n`include \"b.svh\"\nlogic <name>;\nendpackage\n`endif\n"},
+          {"all.sv", "`include \"t1.svh\"\n`include \"t2.svh\"\n"},
+          {"t1.svh", "`include \"p.svh\"\nmodule t1; import p::*; initial name = 1; endmodule\n"},
+          {"t2.svh", "`include \"p.svh\"\nmodule t2; import p::*; initial name = 1; endmodule\n"},
+          {"b.svh", "package p;\n"}}},
+        // The struct has its name where it ends.
+        {"p.sv:2 p.sv:4 ",
+         {{"p.sv", "`include \"a.svh\"\nint <name>;\n`include \"c.svh\"\n"
+                   "module q; st v; initial v.name = 1; endmodule\n"},
+          {"a.svh", "typedef struct {\n"}, {"c.svh", "// Its end.\n} st;\n"}, k}},
+        // A port of the name that has nothing to do with it.
+        {"w.sv:1 z.sv:1 ",
+         {{"z.sv", "module z(input logic <name>); endmodule\n"},
+          {"w.sv", "module w; logic e; z u(.name(e)); endmodule\n"},
+          {"p.sv", "`include \"a.svh\"\ninitial @(posedge name);\n`include \"c.svh\"\n"},
+          {"a.svh", "module tb; logic name;\n"}, {"c.svh", "endmodule\n"}}},
+        // Nothing of the name is written in what goes on.
+        {"k.sv:1 y.sv:1 ",
+         {{"k.sv", "class <name>; endclass\n"}, u, {"a.svh", "class o; int other;\n"},
+          {"b.svh", "function void f(); other = 1; endfunction\n"}, c,
+          {"y.sv", "module y; name i; endmodule\n"}}},
+        // The one that goes on has no name, and nothing in the file that opens it.
+        {"a.svh:1 a.svh:1 ",
+         {{"a.svh", "initial begin int <name>; name = 1; end\ninitial begin\n"},
+          {"p.sv", "module m; int name;\n`include \"a.svh\"\nname = 2;\nend\nendmodule\n"}, k}},
+        // A method of the base class and the one that the text behind the head has for it.
+        {"b.sv:1 b.sv:3 ",
+         {{"b.sv", "class b; virtual function void <name>(); endfunction endclass\n"
+                   "`include \"h.svh\"\nfunction void name(); endfunction endclass\n"},
+          {"h.svh", "class o extends b;\n"}}},
+        {"b.sv:1 f.svh:1 ",
+         {{"b.sv", "class b; virtual function void <name>(); endfunction endclass\n"
+                   "class o extends b;\n`include \"f.svh\"\nendclass\n"},
+          {"f.svh", "function void name(); endfunction\n"}}},
+        // The head is in a branch, and the scope goes on behind it: what the class extends,
+        // `import`s or declares there is of one configuration.
+        {"refused",
+         {{"b.sv", "package p; class a; int <name>; endclass class b; int name; endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void f(); name = 1; endfunction endclass endpackage\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"refused",
+         {{"b.sv", "package p; class a; int name; endclass class b; int <name>; endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void f(); name = 1; endfunction endclass endpackage\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"refused",
+         {{"b.sv", "package p; class a; int <name>; endclass class b; int name; endclass\n`ifdef OFF\nclass o extends a;\n`else\n`include \"h2.svh\"\n`endif\nfunction void f(); name = 1; endfunction endclass endpackage\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"refused",
+         {{"b.sv", "package p; class a; int <name>; endclass class b; int name; endclass\n`include \"h.svh\"\nfunction void f(); name = 1; endfunction endclass endpackage\n"}, {"h.svh", "`ifdef OFF\nclass o extends a;\n`else\nclass o extends b;\n`endif\n"}}},
+        {"refused",
+         {{"b.sv", "package p; class a; int <name>; endclass class b; int name; endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void f(); super.name = 1; endfunction endclass endpackage\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"refused",
+         {{"b.sv", "int <name>;\n`ifndef OFF\n`include \"h.svh\"\n`else\nmodule o;\n`endif\ninitial name = 1;\nendmodule\n"}, {"h.svh", "module o; int name;\n"}}},
+        {"refused",
+         {{"b.sv", "logic <name>;\n`ifndef OFF\n`include \"h.svh\"\n`else\nmodule o();\n`endif\ninitial name = 1;\nendmodule\n"}, {"h.svh", "module o(input name);\n"}}},
+        // The guard of a header is no such branch, unless it has another one.
+        {"b.sv:2 h.svh:3 ",
+         {{"h.svh", "`ifndef H\n`define H\nmodule o; int <name>;\n`endif\n"},
+          {"b.sv", "`include \"h.svh\"\ninitial name = 1;\nendmodule\n"}}},
+        {"b.sv:2 h.svh:6 ",
+         {{"h.svh", "`ifndef H\n`define H\n`define W 1\n`ifdef OFF\n`endif\nmodule o; int <name>;\n`endif\n"},
+          {"b.sv", "`include \"h.svh\"\ninitial name = 1;\nendmodule\n"}}},
+        {"refused",
+         {{"h.svh", "`ifndef H\n`define H\nmodule o; int <name>;\n`else\nmodule o;\n`endif\n"},
+          {"b.sv", "`include \"h.svh\"\ninitial name = 1;\nendmodule\n"}}},
+        {"refused",
+         {{"h.svh", "`ifndef H\n`define H\nmodule o; int <name>;\n`endif\nint z;\n"},
+          {"b.sv", "`include \"h.svh\"\ninitial name = 1;\nendmodule\n"}}},
+        {"refused",
+         {{"h.svh", "typedef int t;\n`ifndef H\n`define H\nmodule o; int <name>;\n`endif\n"},
+          {"b.sv", "`include \"h.svh\"\ninitial name = 1;\nendmodule\n"}}},
+        {"refused",
+         {{"b.sv", "class a; int <name>; endclass\nclass b; int name; endclass\n`ifdef ALT\n`define HEAD\nclass o extends a;\n`endif\n"
+                   "`ifndef HEAD\n`define HEAD\n`include \"h.svh\"\n`endif\nfunction void f(); name = 1; endfunction endclass\n"},
+          {"h.svh", "class o extends b;\n"}}},
+        {"b.sv:1 b.sv:6 ",
+         {{"b.sv", "class a; int name; endclass class b; int <name>; endclass\n`ifdef ALT\n`include \"h1.svh\"\n`endif\n`include \"h2.svh\"\nfunction void f(); name = 1; endfunction endclass\n"},
+          {"h1.svh", "`ifndef H\n`define H\nclass o extends a;\n`endif\n"},
+          {"h2.svh", "`ifndef H\n`define H\nclass o extends b;\n`endif\n"}}},
+        // The method of another class that one behind such a head overrides there, if any has it.
+        {"refused",
+         {{"b.sv", "class a; virtual function void <name>(); endfunction endclass\nclass b; virtual function void name(); endfunction endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void name(); endfunction endclass\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"refused",
+         {{"b.sv", "class a; virtual function void name(); endfunction endclass\nclass b; virtual function void name(); endfunction endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void <name>(); endfunction endclass\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        {"b.sv:2 b.sv:8 ",
+         {{"b.sv", "class a; endclass\nclass b; virtual function void <name>(); endfunction endclass\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nfunction void name(); endfunction endclass\n"}, {"h1.svh", "class o extends a;\n"}, {"h2.svh", "class o extends b;\n"}}},
+        // A package is one, whatever is around.
+        {"b.sv:7 k.sv:1 ",
+         {{"k.sv", "package k; typedef int <name>; endpackage\n"},
+          {"b.sv", "\n`ifdef OFF\n`include \"h1.svh\"\n`else\n`include \"h2.svh\"\n`endif\nk::name x;\nendmodule\n"},
+          {"h1.svh", "module m1;\n"}, {"h2.svh", "module m2;\n"}}},
+        // A header that one file reads to the end of the module, and another not, whichever first.
+        {"refused",
+         {{"h.svh", "module tb; int <name>;\n`ifdef FULL\nendmodule\n`endif\n"},
+          {"t1.sv", "`define FULL\n`include \"h.svh\"\n"},
+          {"t2.sv", "`include \"h.svh\"\ninitial name = 1; endmodule\n"}}},
+        {"refused",
+         {{"h.svh", "module tb; int <name>;\n`ifdef FULL\nendmodule\n`endif\n"},
+          {"t1.sv", "`include \"h.svh\"\ninitial name = 1; endmodule\n"},
+          {"t2.sv", "`define FULL\n`include \"h.svh\"\n"}}},
+        // What it declares behind that is of all, and so is what a branch has as a whole.
+        {"b.sv:6 b.sv:6 ",
+         {{"b.sv", "`ifndef OFF\n`include \"h.svh\"\n`else\nclass o extends z;\n`endif\nint <name>; function void f(); name = 1; endfunction endclass\n"}, {"h.svh", "class o;\n"}}},
+        {"b.sv:6 x.sv:1 ",
+         {{"b.sv", "`ifndef OFF\n`include \"h.svh\"\n`else\nclass o; int z;\n`endif\nint <name>; endclass\n"}, {"h.svh", "class o;\n"}, {"x.sv", "module x; o h; initial h.name = 1; endmodule\n"}}},
+        {"b.sv:6 x.sv:1 ",
+         {{"b.sv", "`ifndef OFF\n`include \"h.svh\"\n`else\npackage p; int z;\n`endif\nint <name>; endpackage\nint name;\n"}, {"h.svh", "package p;\n"}, {"x.sv", "module x; import p::*; initial name = 1; endmodule\n"}}},
+        {"b.sv:7 ",
+         {{"b.sv", "`ifndef OFF\n`include \"h.svh\"\n`else\npackage p; int z;\n`endif\nint name; endpackage\nint <name>;\n"}, {"h.svh", "package p;\n"}, {"x.sv", "module x; import p::*; initial name = 1; endmodule\n"}}},
+        {"b.sv:3 b.sv:3 b.sv:4 ",
+         {{"b.sv", "`ifndef OFF\n`include \"h.svh\"\nint <name>; function void f(); name = 1; endfunction\ntask t(); name = 2; endtask endclass\n`endif\n"}, {"h.svh", "class o;\n"}}},
+        {"b.sv:1 b.sv:3 ",
+         {{"b.sv", "class b; int <name>; endclass\n`include \"h.svh\"\nfunction void f(); name = 1; endfunction\n`ifdef OFF\nendclass\n`else\n`include \"e.svh\"\n`endif\n"}, {"h.svh", "class o extends b;\n"}, {"e.svh", "endclass\n"}}},
+        // Its own local variable, whatever the scope is.
+        {"b.svh:1 b.svh:1 ",
+         {{"b.svh", "function void f(int <name>); name = 1; endfunction\n"}, u,
+          {"a.svh", "class o;\n"}, c, k}},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.files[0].second, each.files[1].second);
+        CHECK(renamed_from_first("name", each.files) == each.places);
+        // Whatever is open in the editor, and has a text that is not on the disk.
+        for (const auto& [file, text] : each.files) {
+            CAPTURE(file);
+            CHECK(renamed_from_first("name", each.files, file) == each.places);
+        }
+    }
+}
+
+// A header in a unit is one text, however many ways lead to it, also beside a scope that
+// goes on in another file.
+TEST_CASE("a scope that goes on in another file adds no reading of the headers beside it",
+          "[rename-complete][split-scope][scaling]") {
+    const auto cost_of = [](const std::string& opened, const std::string& rest) {
+        const auto header = [](const std::string& name, const std::string& includes) {
+            return std::pair{name + ".svh", "`ifndef G_" + name + "\n`define G_" + name + "\n" + includes +
+                                                "class k" + name + "; int nn; endclass\n`endif\n"};
+        };
+        const auto include = [](const std::string& name) { return "`include \"" + name + ".svh\"\n"; };
+        std::vector<std::pair<std::string, std::string>> files{
+            {"t.sv", include("x0") + include("a") + rest}, {"a.svh", opened}};
+        constexpr int depth = 14; // twice as many ways to the next one at each
+        for (int i = 0; i < depth; ++i) {
+            const auto at = std::to_string(i);
+            const auto next = i + 1 < depth ? include("x" + std::to_string(i + 1)) : "";
+            files.push_back(header("x" + at, include("y" + at) + include("z" + at)));
+            files.push_back(header("y" + at, next));
+            files.push_back(header("z" + at, next));
+        }
+        const Project project("nn", files);
+        Analyzer analyzer;
+        project.load(analyzer, "t.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        std::string refusal;
+        return scaling::cost([&] {
+            CHECK(analyzer.rename_locations(project.uri("t.sv"), at.line, at.character, "other",
+                                            refusal).size() == 1);
+        });
+    };
+    scaling::check(
+        "a scope that goes on", 4.0, 1, [&] { return cost_of("class o; endclass\n", "class p; int <nn>;\nendclass\n"); },
+        [&] { return cost_of("class o;\n", "int <nn>;\nendclass\n"); });
+}
+
+// Twice the test benches that share a head and an end, each with names of its own.
+TEST_CASE("a scope that many files go on in is looked through once for each",
+          "[rename-complete][split-scope][scaling]") {
+    const auto cost_of = [](int count, const std::string& asked) {
+        std::vector<std::pair<std::string, std::string>> files{
+            {"z.sv", "module z; int cnt; endmodule\n"},
+            {"a.svh", "module tb(input logic clk); int all;\n"},
+            {"c.svh", "initial go();\nendmodule\n"}};
+        for (int i = 0; i < count; ++i) {
+            std::string text = "`include \"a.svh\"\nint cnt; function void go(); cnt = 1; endfunction\n";
+            for (int j = 0; j < 10; ++j)
+                text += "initial cnt = all;\n";
+            files.push_back({"t" + std::to_string(i) + ".sv", text + "`include \"c.svh\"\n"});
+        }
+        const Project project("nn", files);
+        Analyzer analyzer;
+        project.load(analyzer, "z.sv", false);
+        const auto& text = project.file(asked == "cnt" ? "z.sv" : "a.svh").text;
+        const auto uri = project.uri(asked == "cnt" ? "z.sv" : "a.svh");
+        analyzer.open(uri, text);
+        const auto at = Project::position(text, text.find(asked));
+        return scaling::cost([&] {
+            std::string refusal;
+            CHECK(analyzer.rename_locations(uri, at.line, at.character, "other", refusal).size() ==
+                  (asked == "cnt" ? 1 : asked == "all" ? 1 + 10 * size_t(count) : 1));
+        });
+    };
+    for (const std::string asked : {"cnt", "all", "clk"}) {
+        CAPTURE(asked);
+        scaling::check(
+            "test benches around `" + asked + "`", 2.0, 4, [&] { return cost_of(50, asked); },
+            [&] { return cost_of(200, asked); });
+    }
+}
+
+TEST_CASE("a header typed in opens for the files that `include` it what it did when they were read",
+          "[rename-complete][split-scope]") {
+    // They are closed, and one of them is read again.
+    const std::string body = "initial name = 1;\nendmodule\n";
+    struct Case {
+        std::string places, before, typed;
+    };
+    const Case cases[] = {
+        // It ends the module: what goes on is another, or none.
+        {"refused", "module tb; int name;\n",
+         "module tb; int <name>; endmodule\nmodule tc; int name;\n"},
+        {"refused", "module tb; int name;\n",
+         "module tb; int name; endmodule\nmodule tc; int <name>;\n"},
+        {"refused", "module tb; int name;\n", "module tb; int <name>; endmodule\n"},
+        {"refused", "module tb; int name;\n", "module tc; int <name>;\n"},
+        {"refused", "module tb; int name;\n", "module ta;\nmodule tb; int <name>;\n"},
+        {"refused", "module tb; int name;\n", "module tb; int <name>;\nmodule tc; int name;\n"},
+        {"refused", "`include \"tb.svh\"\nint name;\n", "`include \"tb.svh\"\nint <name>; endmodule\n"},
+        // It opens one where there was none.
+        {"refused", "int name;\n", "module tb; int <name>;\n"},
+        // The same module goes on.
+        {"b.svh:2 t1.sv:2 t2.sv:2 t3.sv:2 ", "module tb; int name;\n", "module tb;\nint <name>;\n"},
+        {"b.svh:1 t1.sv:2 t2.sv:2 t3.sv:2 ", "module tb;\n", "module tb; int <name>, z;\n"},
+        {"b.svh:2 t1.sv:2 t2.sv:2 t3.sv:2 ", "module tb; int name;\n",
+         "module ta; endmodule\nmodule tb; int <name>;\n"},
+        {"b.svh:2 t1.sv:2 t2.sv:2 t3.sv:2 ", "`include \"tb.svh\"\nint name;\n",
+         "`include \"tb.svh\"\nint <name>; function void g(); endfunction\n"},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.before, each.typed);
+        CHECK(renamed_from_first("name",
+                                 {{"b.svh", each.typed},
+                                  {"tb.svh", "module tb;\n"},
+                                  {"t1.sv", "`include \"b.svh\"\n" + body},
+                                  {"t2.sv", "`include \"b.svh\"\n" + body},
+                                  {"t3.sv", "`include \"b.svh\"\n" + body}},
+                                 "b.svh", each.before) == each.places);
+    }
+}
+
+TEST_CASE("what a file declares in a scope that nobody knows is not renamed",
+          "[rename-complete][split-scope]") {
+    // From outside, it is a member of a module that is not found.
+    const std::string x = "module x; tb u(); initial u.name = 1; endmodule\n";
+    CHECK(renamed_from_first("name",
+                             {{"t1.sv", "`include \"b.svh\"\nint <name>;\nendmodule\n"},
+                              {"b.svh", "module tb; endmodule\nmodule tc;\n"},
+                              {"t0.sv", "`include \"b.svh\"\nendmodule\n"},
+                              {"x.sv", x}},
+                             "b.svh", "module tb;\n") == "refused");
+    // The same header twice: which one is ended is not known.
+    CHECK(renamed_from_first("name",
+                             {{"t1.sv", "package p;\n`include \"b.svh\"\nint a; endclass\nendpackage\n"
+                                        "package q;\n`include \"b.svh\"\nint <name>; endclass\nendpackage\n"},
+                              {"b.svh", "class c;\n"},
+                              {"x.sv", "module x; q::c u; initial u.name = 1; endmodule\n"}}) ==
+          "t1.sv:7 x.sv:1 ");
 }
 
 TEST_CASE("a header that the guard keeps out of one branch, read in another, is of both",

@@ -9466,6 +9466,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     std::shared_ptr<IndexCacheStorage> storage;
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
     std::vector<std::string> files;
+    std::vector<std::shared_ptr<const DocumentState>> open;
     uint64_t full_reindex_generation = std::numeric_limits<uint64_t>::max();
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
@@ -9479,13 +9480,24 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         // burst.
         parse_inputs = parse_inputs_;
         files.assign(indexer_.queued().begin(), indexer_.queued().end());
+        for (const auto& [uri, state] : docs_)
+            if (state)
+                open.push_back(state);
     }
+
+    // What a parse would read of an open file is the buffer, saved or not.
+    std::unordered_map<std::string, IndexCache::Digest> open_digests;
+    for (const auto& state : open)
+        open_digests.emplace(uri_from_path(state->normalized_path),
+                             IndexCache::digest_source_buffer(state->text));
 
     // One digest per file for the whole burst, shared with the store path: a
     // header shared by hundreds of modules is hashed once, whether it is being
     // validated on the way in or recorded on the way out.
     const auto digest_of = [&](const std::string& uri) {
-        return cached_file_digest(uri, generation);
+        const auto it = open_digests.find(uri);
+        return it != open_digests.end() ? std::optional(it->second)
+                                        : cached_file_digest(uri, generation);
     };
 
     IncludeSearch search(parse_inputs);
