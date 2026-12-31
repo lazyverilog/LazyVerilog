@@ -1544,7 +1544,7 @@ TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][s
         const auto tree = slang::syntax::SyntaxTree::fromText(text);
         return [text, tree] {
             return scaling::cost(
-                [&] { CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1); });
+                [&] { CHECK(SyntaxIndex::build(*tree).modules.size() == 1); });
         };
     };
     const auto with = [](std::string text, const std::string& from, const std::string& to) {

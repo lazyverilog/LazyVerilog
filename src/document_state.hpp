@@ -167,17 +167,14 @@ struct DocumentState {
     // This is intentionally separate from the structural cache above:
     //
     //   structural index:
-    //       module/interface/package declarations, instances, ports, values,
-    //       references, and other broad syntax facts derived from the live AST.
+    //       every declaration of the file and of what it `include`s.
     //
     //   dynamic index:
-    //       structural index plus open-buffer-only project facts such as imports
-    //       and macro completion metadata.
+    //       the file's own declarations, as its shard has them, and the macros it sees.
     //
     // Completion, code actions, and other request handlers often need the
     // dynamic shards for "other open files".  Without this per-snapshot cache,
-    // each request copies the structural shard and re-walks imports/macros for
-    // every open buffer.  DocumentState is immutable and didChange replaces the
+    // each request walks the tree of every open buffer again.  DocumentState is immutable and didChange replaces the
     // whole instance, so this cache needs no explicit invalidation: a new edit
     // gets a new DocumentState and therefore a fresh once_flag/cache pair.
     mutable std::once_flag dynamic_index_once_;

@@ -140,8 +140,6 @@ private:
 /// from making slightly different missing-token choices.
 std::string token_value_text(const slang::parsing::Token& token);
 
-/// Helpers both index builders use (closed-file shards in syntax_index.cpp, open
-/// buffers in dynamic_file_index.cpp), so the two record the same facts.
 /// What the header of a port declares; see PortEntry.
 struct PortHeaderFacts {
     std::string direction{"unknown"}; ///< `input`/`output`/... or "unknown"
@@ -149,17 +147,15 @@ struct PortHeaderFacts {
     std::string decl_type;
     std::string signal_decl_type;
 };
-/// How a builder renders a type as it is written.
-using TypeText = std::string (*)(const slang::SourceManager&, const slang::syntax::SyntaxNode&);
 /// @p direction is that of a header that has none.
 PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
-                                  const slang::syntax::PortHeaderSyntax& header, TypeText text,
+                                  const slang::syntax::PortHeaderSyntax& header,
                                   std::string direction = "unknown");
 /// Of a port in an ANSI list, where what @p header leaves out is as in @p before, the
 /// port before it: `output logic [3:0] a, b`.
 PortHeaderFacts ansi_port_header_facts(const slang::SourceManager& sm,
                                        const slang::syntax::PortHeaderSyntax& header,
-                                       const PortHeaderFacts& before, TypeText text);
+                                       const PortHeaderFacts& before);
 /// `parameter` or `localparam`, in a `#(...)` where a declaration without @p keyword is
 /// what the one @p before it is.
 std::string parameter_port_keyword(const slang::parsing::Token& keyword, std::string before);
@@ -207,23 +203,10 @@ std::pair<int, int> spelled_pos_line1_col0(const slang::SourceManager& sm,
                                            slang::SourceLocation loc, slang::BufferID buffer,
                                            bool is_end = false);
 bool syntax_needs_space_between_fragments(std::string_view previous, std::string_view next);
-std::optional<std::string> source_text_for_syntax_range(const slang::SourceManager& sm,
-                                                       slang::SourceRange range);
-std::string render_syntax_token_text(const slang::SourceManager& sm,
-                                     const slang::parsing::Token& token,
-                                     std::optional<slang::SourceRange>& last_macro_range);
+/// @p node as the user spells it: a macro call is written as the call.
 std::string render_syntax_node_text(const slang::SourceManager& sm,
                                     const slang::syntax::SyntaxNode& node);
 
-/// Same, but always renders the tokens themselves instead of substituting the
-/// macro invocation they came from.
-///
-/// render_syntax_node_text() deliberately shows the user's spelling, which is
-/// right for a node the user wrote (`` `uvm_object_utils(T) ``).  It is wrong
-/// for a declaration that *lives inside* a macro body in a shared header: the
-/// field `bp_lce_mode_e icache_mode;` inside `declare_bp_cfg_bus_s` would
-/// otherwise report its type as the whole `` `declare_bp_cfg_bus_s(...) ``
-/// invocation, which is not a type at all.
 /// Type text of a declaration, resolved through macro expansion when the
 /// declaration itself was produced *inside* a macro body.
 ///
@@ -241,6 +224,14 @@ std::string render_syntax_node_text(const slang::SourceManager& sm,
 std::string render_declaration_type_text(const slang::SourceManager& sm,
                                          const slang::syntax::SyntaxNode& node);
 
+/// The value of the declaration of @p name: as the user spells it, or what a macro that
+/// declares it makes of it.
+std::string render_declaration_value_text(const slang::SourceManager& sm,
+                                          const slang::syntax::SyntaxNode& node,
+                                          const slang::parsing::Token& name);
+
+/// The tokens of @p node themselves, never the call they come from: for a declaration that
+/// *lives inside* a macro body, where the call is not a type at all.
 std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
                                              const slang::syntax::SyntaxNode& node);
 
@@ -279,8 +270,7 @@ std::string macro_body_text(const slang::syntax::DefineDirectiveSyntax& def);
 void for_each_macro_usage_in_arguments(const slang::syntax::MacroUsageSyntax& usage,
                                        const std::function<void(slang::parsing::Token)>& f);
 
-/// MacroEntry for @p def.  Used by the shard and the open-buffer index alike;
-/// @p with_body false skips the body text (see collect_macros()).
+/// MacroEntry for @p def; @p with_body false skips the body text.
 MacroEntry macro_entry_from_define(SyntaxIndex& index, SourceFileIdResolver& resolver,
                                    const slang::SourceManager& sm,
                                    const slang::syntax::DefineDirectiveSyntax& def,

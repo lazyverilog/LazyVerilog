@@ -841,7 +841,7 @@ make_file_state_with_options(const std::filesystem::path& path,
         // whatever it `include`s becomes one shard per header,
         // built once per indexing burst by build_claimed_headers().
         state->index = SyntaxIndex::build(
-            *state->tree, sm_source, IndexDepth::Declarations,
+            *state->tree,
             restrict_index_to_own_file ? std::string_view(uri) : std::string_view{});
         state->index.include_dependencies = state->include_dependencies;
         state->index.names = names::build(*state->tree, std::span(&uri, 1)).front().graph;
@@ -911,8 +911,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
             // The same build the disk path does, over the buffer's own tree:
             // make_state() parsed it as a whole file, which is what "the header
             // on its own" means here too.
-            auto index = SyntaxIndex::build(*open_header->tree, std::string_view(open_header->text),
-                                            IndexDepth::Declarations, std::string_view(header_uri));
+            auto index = SyntaxIndex::build(*open_header->tree, header_uri);
             index.include_dependencies = open_header->include_dependencies;
             index.names = names::build(*open_header->tree, std::span(&header_uri, 1)).front().graph;
             list_unlisted_names(index, open_header->text);
@@ -1036,9 +1035,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
         // the whole includer's — 116 copies of UVM, which is where the start-up
         // memory went.
         //
-        // No source text is passed: this build is not restricted to a file.
-        auto derived = SyntaxIndex::build(*includer.tree, {}, IndexDepth::Declarations)
-                           .split_by_source_file(derived_uris);
+        auto derived = SyntaxIndex::build(*includer.tree).split_by_source_file(derived_uris);
         // Both lists were appended to in the loop above, so the nth shard that
         // did not stand alone is the nth entry of derived_uris.
         auto graphs = names::build(*includer.tree, derived_uris);

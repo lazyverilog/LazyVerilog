@@ -1219,7 +1219,7 @@ TEST_CASE("completion: identifier completion requires package import", "[complet
 
 TEST_CASE("completion: an imported package in another open buffer is offered",
           "[completion][imports]") {
-    // The import gate in value_visible_in_context() reads ctx.visible_imports.
+    // The import gate in value_visible_in_context() reads ctx.imports.
     // Those come from the current file, and the values being filtered come from
     // the *other open buffer's* shard -- generic identifier completion is
     // deliberately current-file-plus-open-buffers, so a package that is merely

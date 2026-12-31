@@ -421,7 +421,7 @@ std::string interface_port_type_text(const slang::syntax::InterfacePortHeaderSyn
 }
 
 PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
-                                  const slang::syntax::PortHeaderSyntax& header, TypeText text,
+                                  const slang::syntax::PortHeaderSyntax& header,
                                   std::string direction) {
     using namespace slang::syntax;
     PortHeaderFacts facts{.direction = std::move(direction)};
@@ -436,7 +436,7 @@ PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
     };
     if (const auto* variable = header.as_if<VariablePortHeaderSyntax>()) {
         take_direction(variable->direction);
-        facts.type = text(sm, *variable->dataType);
+        facts.type = render_declaration_type_text(sm, *variable->dataType);
         // `output var [5:0] a` is of `logic`.
         facts.signal_decl_type = variable->dataType->kind == SyntaxKind::ImplicitType
                                      ? behind("logic", facts.type)
@@ -447,7 +447,7 @@ PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
         // is the second, for display.  A signal that is generated for the port is a
         // variable, even where the port is a net.
         take_direction(net->direction);
-        facts.type = text(sm, *net->dataType);
+        facts.type = render_declaration_type_text(sm, *net->dataType);
         facts.decl_type = behind(token_value_text(net->netType), facts.type);
         facts.signal_decl_type = behind("logic", facts.type);
     } else if (const auto* iface = header.as_if<InterfacePortHeaderSyntax>()) {
@@ -462,7 +462,7 @@ PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
 
 PortHeaderFacts ansi_port_header_facts(const slang::SourceManager& sm,
                                        const slang::syntax::PortHeaderSyntax& header,
-                                       const PortHeaderFacts& before, TypeText text) {
+                                       const PortHeaderFacts& before) {
     using namespace slang::syntax;
     const auto* variable = header.as_if<VariablePortHeaderSyntax>();
     const auto* net = header.as_if<NetPortHeaderSyntax>();
@@ -473,7 +473,7 @@ PortHeaderFacts ansi_port_header_facts(const slang::SourceManager& sm,
         return before;
     // `my_bus b` can be an interface port, which has no direction.
     const bool inherits = type && type->kind != SyntaxKind::NamedType;
-    return port_header_facts(sm, header, text, inherits ? before.direction : "unknown");
+    return port_header_facts(sm, header, inherits ? before.direction : "unknown");
 }
 
 std::string parameter_port_keyword(const slang::parsing::Token& keyword, std::string before) {
@@ -566,9 +566,17 @@ bool syntax_needs_space_between_fragments(std::string_view previous, std::string
     const char prev = previous.back();
     const char curr = next.front();
 
-    // Raw token rendering deliberately strips trivia so it can preserve macro
-    // spelling and avoid SyntaxNode::toString() expansion artifacts.  Restore
-    // just the separators needed for readable declaration text:
+    // `4'h3` is three tokens and one number.
+    if (std::string_view("dDbBoOhH").find(prev) != std::string_view::npos) {
+        auto before = previous.substr(0, previous.size() - 1);
+        if (before.ends_with('s') || before.ends_with('S'))
+            before.remove_suffix(1);
+        if (before.ends_with('\''))
+            return false;
+    }
+
+    // What is needed for readable declaration text where the source writes nothing,
+    // or a macro does:
     //
     //   bit signed
     //   virtual interface axi_if
@@ -583,73 +591,64 @@ bool syntax_needs_space_between_fragments(std::string_view previous, std::string
     return false;
 }
 
-std::optional<std::string> source_text_for_syntax_range(const slang::SourceManager& sm,
-                                                       slang::SourceRange range) {
-    if (!range.start().valid() || !range.end().valid())
-        return std::nullopt;
-    if (range.start().buffer() != range.end().buffer())
-        return std::nullopt;
-
-    const auto source = sm.getSourceText(range.start().buffer());
-    const size_t begin = range.start().offset();
-    const size_t end = range.end().offset();
-    if (begin > end || end > source.size())
-        return std::nullopt;
-
-    return std::string(source.substr(begin, end - begin));
-}
-
-static bool same_source_range(slang::SourceRange lhs, slang::SourceRange rhs) {
-    return lhs.start() == rhs.start() && lhs.end() == rhs.end();
-}
-
-std::string render_syntax_token_text(const slang::SourceManager& sm,
-                                     const slang::parsing::Token& token,
-                                     std::optional<slang::SourceRange>& last_macro_range) {
-    if (sm.isMacroLoc(token.location())) {
-        const auto expansion_range = sm.getExpansionRange(token.location());
-
-        // A single macro invocation can expand to several syntax tokens.  Emit
-        // the invocation text once so hovers/index metadata show the user's
-        // spelling, not repeated preprocessor expansion tokens.
-        if (last_macro_range && same_source_range(*last_macro_range, expansion_range))
-            return {};
-
-        // Collapsing a repeated range is only correct once that range has
-        // actually contributed its invocation text.  A nested macro expands into
-        // a macro buffer whose range has no readable source text, and there the
-        // tokens fall through to their raw text below -- so every one of them
-        // must still be rendered.  Suppressing them regardless is what turned
-        // UVM's `typedef uvm_component_registry #(T,`"S`") type_id` into the
-        // truncated `uvm_component_registry lv_full_driver,`.
-        if (auto text = source_text_for_syntax_range(sm, expansion_range)) {
-            last_macro_range = expansion_range;
-            return *text;
-        }
-        last_macro_range.reset();
-    } else {
-        last_macro_range.reset();
-    }
-
-    return std::string(token.rawText());
+/// The macro call the source writes that @p token comes from, through every macro that
+/// one calls; nothing for a token that is written itself.
+static std::optional<slang::SourceRange> written_call(const slang::SourceManager& sm,
+                                                      const slang::parsing::Token& token) {
+    std::optional<slang::SourceRange> call;
+    for (auto at = token.location(); sm.isMacroLoc(at); at = call->start())
+        call = sm.getExpansionRange(at);
+    return call;
 }
 
 std::string render_syntax_node_text(const slang::SourceManager& sm,
                                     const slang::syntax::SyntaxNode& node) {
     std::string text;
-    std::optional<slang::SourceRange> last_macro_range;
-    for (auto it = node.tokens_begin(); it != node.tokens_end(); ++it) {
-        const auto token = *it;
-        if (!token || token.isMissing())
-            continue;
-
-        const auto fragment = render_syntax_token_text(sm, token, last_macro_range);
-        if (fragment.empty())
-            continue;
-
-        if (syntax_needs_space_between_fragments(text, fragment))
+    const auto append = [&](std::string_view fragment, bool set_apart) {
+        if (!text.empty() && !fragment.empty() &&
+            (set_apart || syntax_needs_space_between_fragments(text, fragment)))
             text += ' ';
         text += fragment;
+    };
+    // Once, however many tokens it expands to.
+    std::optional<slang::SourceRange> written;
+    const auto append_call = [&](slang::SourceRange call) {
+        if (written && written->start().buffer() == call.start().buffer() &&
+            written->start() <= call.start() && call.start() < written->end())
+            return;
+        written = call;
+        const auto source = sm.getSourceText(call.start().buffer());
+        const auto from = std::min(call.start().offset(), source.size());
+        const auto to = std::clamp(call.end().offset(), from, source.size());
+        append(source.substr(from, to - from),
+               from > 0 && std::isspace(static_cast<unsigned char>(source[from - 1])));
+    };
+    bool first = true;
+    for (auto it = node.tokens_begin(); it != node.tokens_end(); ++it) {
+        const auto token = *it;
+        if (!token)
+            continue;
+        // A call that expands to nothing, or of a macro nobody defines, is only here. In
+        // front of the first token it is not the node's.
+        if (!first) {
+            for (const auto& trivia : token.trivia()) {
+                const auto* directive = trivia.kind == slang::parsing::TriviaKind::Directive
+                                            ? trivia.syntax()
+                                            : nullptr;
+                if (directive && directive->kind == slang::syntax::SyntaxKind::MacroUsage &&
+                    !sm.isMacroLoc(directive->sourceRange().start()))
+                    append_call(directive->sourceRange());
+            }
+        }
+        first = false;
+        if (token.isMissing())
+            continue;
+        if (const auto call = written_call(sm, token))
+            append_call(*call);
+        else
+            append(token.rawText(),
+                   !token.trivia().empty() &&
+                       token.trivia().back().kind != slang::parsing::TriviaKind::Directive);
     }
     return trim_copy(std::move(text));
 }
@@ -665,7 +664,8 @@ std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
         const std::string fragment(token.rawText());
         if (fragment.empty())
             continue;
-        if (syntax_needs_space_between_fragments(text, fragment))
+        if (!text.empty() &&
+            (!token.trivia().empty() || syntax_needs_space_between_fragments(text, fragment)))
             text += ' ';
         text += fragment;
     }
@@ -685,6 +685,13 @@ std::string render_declaration_type_text(const slang::SourceManager& sm,
     if (first && first.location().valid() && sm.isMacroLoc(first.location()))
         return render_syntax_node_text_expanded(sm, node);
     return text;
+}
+
+std::string render_declaration_value_text(const slang::SourceManager& sm,
+                                          const slang::syntax::SyntaxNode& node,
+                                          const slang::parsing::Token& name) {
+    return sm.isMacroLoc(name.location()) ? render_syntax_node_text_expanded(sm, node)
+                                          : render_syntax_node_text(sm, node);
 }
 
 std::string base_class_lookup_name(std::string_view base_class) {

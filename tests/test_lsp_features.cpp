@@ -2753,7 +2753,7 @@ endclass
     REQUIRE(hover.has_value());
     REQUIRE(hover->contents.second.has_value());
     CHECK(hover->contents.second->value ==
-          "**type_id** — *typedef*\n\n---\n\n```\nregistry#(c, \"c\")\n```");
+          "**type_id** — *typedef*\n\n---\n\n```\nregistry #(c, \"c\")\n```");
 }
 
 // AutoInst regenerated the instance header from module + instance name alone,

@@ -862,7 +862,7 @@ TEST_CASE("port order: the open buffer's index and the shard agree",
     analyzer.open(kUri, text);
     const auto state = analyzer.get_state(kUri);
     const auto& open = get_dynamic_index(*state);
-    const auto shard = SyntaxIndex::build(*state->tree, state->text);
+    const auto shard = SyntaxIndex::build(*state->tree);
     REQUIRE(open.modules.size() == 4);
     REQUIRE(shard.modules.size() == 4);
     for (size_t i = 0; i < 4; ++i)
