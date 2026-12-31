@@ -1,4 +1,5 @@
 #include "code_action.hpp"
+#include "../design_units.hpp"
 #include "../lsp_position.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index.hpp"
@@ -231,10 +232,8 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
                 actions.push_back(
                     positional_autoinst_action(*result, uri, state->text, config.format));
         } else if (state->tree) {
-            auto result = autoinst_impl(*state, line, col,
-                                        opened_shards ? std::span<const OpenIndexShard>(*opened_shards)
-                                                      : std::span<const OpenIndexShard>{},
-                                        project_index.get());
+            DesignUnits units(analyzer, state);
+            auto result = autoinst_impl(*state, line, col, units);
             if (result) {
                 std::string formatted = indent_replacement_lines(
                     format_emit_text(format_autoinst(*result, state->text),
@@ -416,10 +415,8 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
             lint_done = true;
             try {
                 // Same inputs as the publish path, so the sets are equal.
-                std::shared_ptr<const ProjectIndexSnapshot> lint_index;
-                if (config.lint.instance.enable && config.lint.instance.stale_instance_diagnostic)
-                    lint_index = analyzer.project_index_snapshot();
-                lint_diags = run_lint(*state, config.lint, lint_index.get());
+                DesignUnits units(analyzer, state);
+                lint_diags = run_lint(*state, config.lint, &units);
             } catch (const SafeModeError&) {
                 throw;
             } catch (...) {

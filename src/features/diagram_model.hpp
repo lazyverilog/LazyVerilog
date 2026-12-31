@@ -74,6 +74,7 @@ struct Module {
 };
 
 /// The modules, interfaces and programs @p state declares itself, in order.
-std::vector<Module> read_modules(const Analyzer& analyzer, const DocumentState& state);
+std::vector<Module> read_modules(const Analyzer& analyzer,
+                                 const std::shared_ptr<const DocumentState>& state);
 
 } // namespace diagram

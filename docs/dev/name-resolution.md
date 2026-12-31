@@ -118,7 +118,10 @@ below. Hover describes the declaration from the tree of an open file or from a s
 its place; what neither describes has the type its own line writes before it.
 
 Of same-named modules, a file that a filelist names comes before a buffer that is only open
-(`File::unlisted`), for every feature.
+(`File::unlisted`), for every feature. A feature that needs what the module declares, such as
+the ports for AutoInst, asks `DesignUnits::find()`. It takes the declarations from what is
+published and open, and `names::nearest_units()` chooses, which is also how this resolver
+does: one rule, without the names of the whole project being read again at every edit.
 
 ## Macros
 

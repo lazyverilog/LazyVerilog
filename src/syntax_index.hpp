@@ -534,25 +534,6 @@ struct ProjectIndexSnapshot {
     /// The slots of the shards that define a macro, in shard order.
     std::vector<size_t> macro_shard_slots;
 
-    /// The declaration of @p name that best answers for @p from_path, or null.
-    ///
-    /// SystemVerilog has no namespaces: the module name space is flat and
-    /// global, so two projects open in one editor session routinely both
-    /// declare `fifo`.  The index is deliberately a union across projects --
-    /// splitting it is what would make the buffer you were just reading
-    /// disappear when you open a second project -- so the disambiguation
-    /// happens here, at the lookup, and it *ranks* rather than filters: a name
-    /// only this project declares still resolves into the other one.
-    ///
-    /// The ranking is path proximity, which is clangd's `ProximityPaths`
-    /// (FileDistance.h: "an edit-distance, where edits go up or down the
-    /// directory tree").  Like clangd we take no account of semantic roots, so
-    /// a tie between two files equally far away keeps the order they were
-    /// indexed in.  Passing an empty @p from_path opts out and takes that
-    /// first-indexed declaration.
-    const ProjectIndexModuleRef* find_module(const std::string& name,
-                                             std::string_view from_path = {}) const;
-
     /// The file @p ref was declared in, or an empty string if its slot is stale.
     const std::string& module_path(const ProjectIndexModuleRef& ref) const;
 
@@ -663,11 +644,8 @@ std::optional<std::vector<PathProximityScore>> path_proximity_scores(std::span<c
 /// a scan written as "first match wins" resolves correctly once "first" means
 /// "nearest to the file that asked" instead of "first in the container".
 ///
-/// This is the same rule, and the same scoring function, as
-/// `ProjectIndexSnapshot::find_module()`; that one answers from a prebuilt
-/// by-name table, this one orders a candidate sequence.  Keeping them on one
-/// scoring function is what stops go-to-definition and AutoInst disagreeing
-/// about which project a name belongs to.
+/// The scoring function is the resolver's, which decides what a module's name means
+/// (see DesignUnits), so that a scan agrees with go-to-definition.
 ///
 /// It **ranks, it does not filter**: every element is returned, so a file under
 /// no project, or an answer that lives in shared IP outside every root, is

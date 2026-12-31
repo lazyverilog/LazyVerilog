@@ -66,15 +66,14 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 - Config search: walk up from the opened file to the nearest `lazyverilog.toml`
   (`ProjectRootResolver`).  `rootUri` is only an eager-indexing hint; nothing per file
   depends on it, and the Neovim plugin no longer sends one.
-- Project module lookup: `ProjectIndexSnapshot::find_module(name, asking_file_path)`,
-  never `module_by_name.find()` directly.  A feature that instead *scans* the project's
-  files by name orders them with `by_path_proximity()` first and keeps taking the first
-  match; same scoring function, same rule.  Do not write a by-name scan over an
-  unordered candidate list.  The index is a union across open projects
-  and SystemVerilog module names are global, so the asking file is what breaks a tie.
-  Pass the querying document's `normalized_path`; passing a URI silently scores every
-  candidate zero and disables the tie-break.  It ranks and never filters -- a module
-  with one declaration resolves from anywhere, including shared IP under no root.
+- Which module, interface or package a name means in a file: `DesignUnits::find()`
+  (`src/design_units.hpp`), never `module_by_name.find()` and never a loop over the open
+  buffers.  `names::nearest_units()` decides, for the resolver too, so AutoInst, AutoWire, completion, signature help, hints,
+  lint and the diagram read the ports of the module that go-to-definition goes to.
+- A feature that *scans* the project's files by name orders them with `by_path_proximity()`
+  first and keeps taking the first match; same scoring function as the resolver's.  Do not
+  write a by-name scan over an unordered candidate list.  Pass the querying document's
+  `normalized_path`; a URI silently scores every candidate zero.  It ranks and never filters.
 
 ## Dependencies
 

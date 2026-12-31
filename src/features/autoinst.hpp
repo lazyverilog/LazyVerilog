@@ -4,11 +4,10 @@
 #include "../config.hpp"
 #include <map>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 
-struct OpenIndexShard;
+class DesignUnits;
 
 struct AutoinstResult {
     std::string module_name;
@@ -23,14 +22,8 @@ struct AutoinstResult {
     int line_end{0};
 };
 
-std::optional<AutoinstResult> autoinst_impl(
-    const DocumentState& state, int line, int col,
-    const SyntaxIndex* opened_index = nullptr,
-    const ProjectIndexSnapshot* project_index = nullptr);
-
-std::optional<AutoinstResult> autoinst_impl(
-    const DocumentState& state, int line, int col,
-    std::span<const OpenIndexShard> opened_shards,
-    const ProjectIndexSnapshot* project_index = nullptr);
+/// Of the instance at @p line, the ports of the module it is one of.
+std::optional<AutoinstResult> autoinst_impl(const DocumentState& state, int line, int col,
+                                            DesignUnits& units);
 
 std::string format_autoinst(const AutoinstResult& result, const std::string& source);

@@ -30,7 +30,7 @@ using Set = std::set<std::string>;
 
 std::vector<diagram::Module> model(const std::string& text, Analyzer& analyzer) {
     analyzer.open(kUri, text);
-    return diagram::read_modules(analyzer, *analyzer.get_state(kUri));
+    return diagram::read_modules(analyzer, analyzer.get_state(kUri));
 }
 
 std::vector<diagram::Module> model(const std::string& text) {
@@ -814,7 +814,7 @@ TEST_CASE("diagram: drawing scales with the size of the module", "[diagram][scal
         analyzer.open(kUri, text_of(blocks));
         return [&analyzer, state = analyzer.get_state(kUri)] {
             return scaling::cost([&] {
-                diagram::render(diagram::read_modules(analyzer, *state),
+                diagram::render(diagram::read_modules(analyzer, state),
                                 {.width = 120, .full = true});
             });
         };

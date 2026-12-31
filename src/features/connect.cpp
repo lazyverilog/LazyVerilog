@@ -228,7 +228,7 @@ static std::vector<FileView> collect_files(const Analyzer& analyzer, const std::
     // iteration order, which is an unordered_map's bucket order, so with two
     // projects open Connect could resolve `fifo` into either one and change its
     // mind on any rehash.  Same rule and same scoring function as
-    // go-to-definition and ProjectIndexSnapshot::find_module().
+    // go-to-definition.
     //
     // Dedup above is by URI and already done, so an open buffer still shadows
     // its own closed shard; ordering only decides between different files.
@@ -343,8 +343,7 @@ static DesignLookup build_design_lookup(const std::vector<FileView>& files) {
         for (const auto& module : file.index_ref().modules) {
             // First definition wins, over a `files` that collect_files() has
             // ordered nearest-first, which is how this agrees with
-            // ProjectIndexSnapshot::find_module() about which project a name
-            // belongs to.  A file open in the editor still shadows its own
+            // go-to-definition about which project a name belongs to.  A file open in the editor still shadows its own
             // closed shard -- that dedup is by URI and happens during
             // collection -- so unsaved current text stays authoritative.
             lookup.module_file_by_name.emplace(module.name, &file);

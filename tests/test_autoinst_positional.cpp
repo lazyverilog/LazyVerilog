@@ -4,6 +4,7 @@
 // accepted case is also elaborated by slang before and after the edit, and each
 // port must keep what it was connected to (keeps_connections()).
 
+#include "design_units.hpp"
 #include "analyzer.hpp"
 #include "config.hpp"
 #include "dynamic_file_index.hpp"
@@ -934,9 +935,8 @@ TEST_CASE("lint: positional connections are counted against the header",
         project.set_extra_files({tree.write("sub.sv", module)});
         project.wait_for_background_index_idle();
         project.open(kUri, top_with(instance));
-        const auto snapshot = project.project_index_snapshot();
-        REQUIRE(snapshot != nullptr);
-        CHECK(messages(run_lint(*project.get_state(kUri), cfg, snapshot.get())) == expected);
+        DesignUnits units(project, project.get_state(kUri));
+        CHECK(messages(run_lint(*project.get_state(kUri), cfg, &units)) == expected);
     };
     // More positions than ports the body declares.
     const std::string body = "  input [1:0] a;\nendmodule\n";

@@ -19,6 +19,34 @@ bool File::is_of(std::string_view project) const {
     return std::ranges::binary_search(projects, project);
 }
 
+std::vector<size_t> nearest_units(const File& here, std::span<const File* const> declaring,
+                                  std::optional<size_t> own) {
+    const auto nearest = [&](std::optional<std::string_view> project) {
+        std::optional<std::tuple<bool, bool, bool, PathProximityScore>> best;
+        size_t from = 0;
+        for (size_t i = 0; i < declaring.size(); ++i) {
+            const auto& there = *declaring[i];
+            const std::tuple score{own == i, project && there.is_of(*project), !there.unlisted,
+                                   path_proximity_score(here.uri, there.uri)};
+            if (!best || score > *best) {
+                best = score;
+                from = i;
+            }
+        }
+        return from;
+    };
+    if (declaring.size() < 2)
+        return std::vector<size_t>(declaring.size(), 0);
+    if (here.projects.size() < 2)
+        return {nearest(here.projects.empty() ? std::nullopt
+                                              : std::optional(here.projects.front()))};
+    std::vector<size_t> found;
+    for (const auto project : here.projects)
+        if (const auto i = nearest(project); std::ranges::count(found, i) == 0)
+            found.push_back(i);
+    return found;
+}
+
 void hand_down_projects(std::vector<File>& files) {
     std::unordered_map<std::string_view, std::vector<size_t>> by_uri;
     std::vector<size_t> todo;
@@ -384,41 +412,26 @@ Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool t
 Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool type_only) const {
     Found found;
     const auto unit = project_.unit(name);
-    const auto& here = project_.file(project_.whole({at.shard, 0}).shard);
-    // The shard of the nearest one, or kNone.
-    const auto nearest = [&](std::optional<std::string_view> project) {
-        if (unit.size() == 1)
-            return type_only && !is_type(project_.decl(unit.front()).kind) ? kNone
-                                                                           : unit.front().shard;
-        std::optional<std::tuple<bool, bool, bool, PathProximityScore>> best;
-        uint32_t from = kNone;
-        for (const auto& decl : unit) {
-            if (decl.shard == from || (type_only && !is_type(project_.decl(decl).kind)))
-                continue;
-            const auto& there = project_.file(decl.shard);
-            const std::tuple score{decl.shard == at.shard, project && there.is_of(*project),
-                                   !there.unlisted,
-                                   path_proximity_score(here.uri, there.uri)};
-            if (!best || score > *best) {
-                best = score;
-                from = decl.shard;
-            }
-        }
-        return from;
-    };
-    std::vector<uint32_t> shards;
-    if (here.projects.size() < 2 || unit.size() < 2)
-        shards.push_back(
-            nearest(here.projects.empty() ? std::nullopt : std::optional(here.projects.front())));
-    else
-        for (const auto project : here.projects)
-            if (const auto shard = nearest(project); std::ranges::count(shards, shard) == 0)
-                shards.push_back(shard);
+    std::vector<uint32_t> shards; // that declare it
+    std::vector<const File*> files;
+    std::optional<size_t> own;
     for (const auto& decl : unit)
-        if (std::ranges::count(shards, decl.shard) != 0 &&
+        if ((shards.empty() || decl.shard != shards.back()) &&
+            (!type_only || is_type(project_.decl(decl).kind))) {
+            if (decl.shard == at.shard)
+                own = shards.size();
+            shards.push_back(decl.shard);
+            files.push_back(&project_.file(decl.shard));
+        }
+    std::vector<uint32_t> nearest;
+    for (const auto i :
+         nearest_units(project_.file(project_.whole({at.shard, 0}).shard), files, own))
+        nearest.push_back(shards[i]);
+    for (const auto& decl : unit)
+        if (std::ranges::count(nearest, decl.shard) != 0 &&
             (!type_only || is_type(project_.decl(decl).kind)))
             found.decls.push_back(decl);
-    if (shards.size() > 1) {
+    if (nearest.size() > 1) {
         found.kind = Meaning::Unknown;
         found.why = "the projects that have the file have a `" + std::string(name) + "` each";
         return found;

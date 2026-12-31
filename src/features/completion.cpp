@@ -1,4 +1,5 @@
 #include "completion.hpp"
+#include "../design_units.hpp"
 #include "../name_resolver.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../syntax_index.hpp"
@@ -1462,125 +1463,35 @@ static std::string current_ast_decl_text(const slang::syntax::SyntaxNode& node) 
     return trim_copy(node.toString());
 }
 
-static void current_ast_add_port_item(std::vector<lsCompletionItem>& items,
-                                      std::unordered_set<std::string>& seen,
-                                      const PortEntry& p,
-                                      bool parameter_context) {
-    if (!seen.insert(p.name).second)
-        return;
-    lsCompletionItem item;
-    item.label = "." + p.name;
-    item.filterText = optional<std::string>(p.name);
-    item.kind = optional<lsCompletionItemKind>(parameter_context
-                                                  ? lsCompletionItemKind::Constant
-                                                  : lsCompletionItemKind::Field);
-    std::string detail = p.direction + (p.type.empty() ? "" : " " + p.type);
-    if (parameter_context && !p.default_value.empty())
-        detail += (detail.empty() ? "" : " ") + std::string("= ") + p.default_value;
-    if (!detail.empty())
-        item.detail = optional<std::string>(std::move(detail));
-    item.insertText = optional<std::string>(parameter_context ? p.name + "(${1:})"
-                                                              : p.name + "(${1:" + p.name + "})");
-    item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-    items.push_back(std::move(item));
-}
-
-static std::string current_ast_port_type(const slang::syntax::PortHeaderSyntax& header) {
-    using namespace slang::syntax;
-    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>())
-        return current_ast_decl_text(*variable->dataType);
-    if (const auto* net = header.as_if<NetPortHeaderSyntax>())
-        return current_ast_decl_text(*net->dataType);
-    return {};
-}
-
-static std::vector<lsCompletionItem>
-current_file_named_argument_items_from_ast(const DocumentState& state, const CompletionContext& ctx) {
+/// What can be connected in `m u (.` or overridden in `m #(.`, of the module @p ctx is in.
+static std::vector<lsCompletionItem> named_argument_items(DesignUnits& units,
+                                                          const CompletionContext& ctx) {
     std::vector<lsCompletionItem> items;
-    if (!state.tree || ctx.scope_name.empty())
+    const auto* unit = units.find(ctx.scope_name);
+    if (!unit)
         return items;
-
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        const CompletionContext& ctx;
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string> seen;
-
-        Visitor(const CompletionContext& ctx, std::vector<lsCompletionItem>& items)
-            : ctx(ctx), items(items) {}
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (std::string(node.header->name.valueText()) != ctx.scope_name)
-                return;
-
-            auto add = [&](const slang::parsing::Token& name, std::string direction,
-                           std::string type, std::string default_value = {}) {
-                if (!name)
-                    return;
-                const bool is_param = direction == "parameter" || direction == "localparam";
-                if (ctx.kind == CompletionContextKind::NamedPort && is_param)
-                    return;
-                if (ctx.kind == CompletionContextKind::Parameter && !is_param)
-                    return;
-                if (ctx.connected_ports.count(std::string(name.valueText())))
-                    return;
-                current_ast_add_port_item(items, seen,
-                                          PortEntry{.name = std::string(name.valueText()),
-                                                    .direction = std::move(direction),
-                                                    .type = std::move(type),
-                                                    .default_value = std::move(default_value)},
-                                          ctx.kind == CompletionContextKind::Parameter);
-            };
-
-            if (node.header->parameters) {
-                for (const auto* base : node.header->parameters->declarations) {
-                    const auto* param = base ? base->as_if<ParameterDeclarationSyntax>() : nullptr;
-                    if (!param)
-                        continue;
-                    const auto type = current_ast_decl_text(*param->type);
-                    for (const auto* decl : param->declarators) {
-                        if (!decl)
-                            continue;
-                        std::string def;
-                        if (decl->initializer)
-                            def = current_ast_decl_text(*decl->initializer->expr);
-                        add(decl->name, std::string(param->keyword.valueText()), type, def);
-                    }
-                }
-            }
-
-            if (node.header->ports) {
-                if (const auto* ansi = node.header->ports->as_if<AnsiPortListSyntax>()) {
-                    for (const auto* port : ansi->ports) {
-                        if (const auto* implicit = port ? port->as_if<ImplicitAnsiPortSyntax>() : nullptr) {
-                            add(implicit->declarator->name,
-                                port_direction(*implicit->header),
-                                current_ast_port_type(*implicit->header));
-                        } else if (const auto* explicit_port =
-                                       port ? port->as_if<ExplicitAnsiPortSyntax>() : nullptr) {
-                            add(explicit_port->name, std::string(explicit_port->direction.valueText()),
-                                {});
-                        }
-                    }
-                }
-            }
-
-            for (const auto* member : node.members) {
-                const auto* port_decl = member ? member->as_if<PortDeclarationSyntax>() : nullptr;
-                if (!port_decl)
-                    continue;
-                const auto direction = port_direction(*port_decl->header);
-                const auto type = current_ast_port_type(*port_decl->header);
-                for (const auto* decl : port_decl->declarators) {
-                    if (decl)
-                        add(decl->name, direction, type);
-                }
-            }
-        }
-    };
-
-    Visitor visitor(ctx, items);
-    state.tree->root().visit(visitor);
+    const bool parameters = ctx.kind == CompletionContextKind::Parameter;
+    for (const auto& port : unit->module->ports) {
+        // A module's parameters are among its ports.
+        if ((port.direction == "parameter" || port.direction == "localparam") != parameters ||
+            ctx.connected_ports.contains(port.name))
+            continue;
+        std::string detail = port.direction + (port.type.empty() ? "" : " " + port.type);
+        if (!port.default_value.empty())
+            detail += " = " + port.default_value;
+        lsCompletionItem item;
+        item.label = "." + port.name;
+        item.filterText = optional<std::string>(port.name);
+        item.kind = optional<lsCompletionItemKind>(parameters ? lsCompletionItemKind::Constant
+                                                              : lsCompletionItemKind::Field);
+        item.detail = optional<std::string>(std::move(detail));
+        // Without the dot, which is the character that asked and is there already: a
+        // client then replaces the word typed after it.
+        item.insertText = optional<std::string>(
+            port.name + (parameters ? "(${1:})" : "(${1:" + port.name + "})"));
+        item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
+        items.push_back(std::move(item));
+    }
     return items;
 }
 
@@ -2196,113 +2107,6 @@ class IdentifierProvider : public CompletionProvider {
         return items;
     }
 };
-
-// NamedPortProvider: .portname( ) connections inside module instantiations.
-class NamedPortProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::NamedPort;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& /*tok*/) const override {
-        if (ctx.scope_name.empty()) return {};
-        const auto it = index.module_by_name.find(ctx.scope_name);
-        if (it == index.module_by_name.end()) return {};
-
-        const auto& mod = index.modules[it->second];
-        std::vector<lsCompletionItem> items;
-        items.reserve(mod.ports.size());
-
-        auto make_port_item = [&](const PortEntry& p) {
-            lsCompletionItem item;
-            item.label = "." + p.name;
-            item.filterText = optional<std::string>(p.name);
-            item.kind = optional<lsCompletionItemKind>(lsCompletionItemKind::Field);
-            item.detail = optional<std::string>(p.direction + " " + p.type);
-            // The label keeps the SystemVerilog spelling (".port") for the
-            // completion menu, but insertText intentionally omits the leading
-            // dot.  The dot is already present in the editor buffer because it
-            // is the trigger character.  Supplying only "port(...)" lets
-            // clients use their normal word replacement for typed prefixes:
-            //
-            //     .|   + insert "i_clk(...)" -> .i_clk(...)
-            //     .i|  + replace "i"        -> .i_clk(...)
-            //
-            // Keep this as a snippet so accepting the completion selects the
-            // connected signal placeholder.  The Neovim plugin side sets
-            // buffer-local 'completeopt' without "popup"/"preview" so moving
-            // through the menu does not ask Neovim to Tree-sitter-highlight a
-            // synthesized snippet preview.
-            const std::string snippet = p.name + "(${1:" + p.name + "})";
-            item.insertText = optional<std::string>(snippet);
-            item.insertTextFormat =
-                optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-            return item;
-        };
-
-        for (const auto& p : mod.ports) {
-            // Parameter declarations are stored in ModuleEntry::ports for
-            // historical index compatibility.  Named-port completion must only
-            // offer real ports; otherwise typing `.` in an instantiation mixes
-            // `.WIDTH(...)` with `.clk(...)`.
-            if (p.direction == "parameter" || p.direction == "localparam")
-                continue;
-            if (!ctx.connected_ports.count(p.name))
-                items.push_back(make_port_item(p));
-        }
-
-        return items;
-    }
-};
-
-// ParameterProvider: .param( ) overrides inside #( ).
-class ParameterProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::Parameter;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& /*tok*/) const override {
-        if (ctx.scope_name.empty()) return {};
-        const auto it = index.module_by_name.find(ctx.scope_name);
-        if (it == index.module_by_name.end()) return {};
-
-        const auto& mod = index.modules[it->second];
-        std::vector<lsCompletionItem> items;
-        for (const auto& p : mod.ports) {
-            // Parameter completion is the mirror image of named-port
-            // completion: only parameter/localparam declarations from #( ... )
-            // should be suggested here, never ordinary I/O ports.
-            if (p.direction != "parameter" && p.direction != "localparam")
-                continue;
-            if (ctx.connected_ports.count(p.name)) continue;
-            lsCompletionItem item;
-            item.label = "." + p.name;
-            item.filterText = optional<std::string>(p.name);
-            item.kind = optional<lsCompletionItemKind>(lsCompletionItemKind::Constant);
-            {
-                std::string detail = p.type;
-                if (!p.default_value.empty())
-                    detail += (detail.empty() ? "" : " ") + std::string("= ") + p.default_value;
-                if (!detail.empty())
-                    item.detail = optional<std::string>(std::move(detail));
-            }
-            // See NamedPortProvider above: the trigger '.' already exists in
-            // the buffer, so insert only the parameter call snippet.
-            const std::string snippet = p.name + "(${1:})";
-            item.insertText = optional<std::string>(snippet);
-            item.insertTextFormat =
-                optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-            items.push_back(std::move(item));
-        }
-        return items;
-    }
-};
-
 
 static lsCompletionItem macro_item(const MacroEntry& mac) {
     auto item = make_item(mac.name, mac.is_function_like ? lsCompletionItemKind::Function
@@ -2989,8 +2793,6 @@ static bool append_project_macro_items(const DocumentState& state, const Complet
 CompletionEngine::CompletionEngine() {
     // Semantic providers first (they have narrower accepts() and higher
     // relevance); structural providers last.
-    providers_.push_back(std::make_unique<NamedPortProvider>());
-    providers_.push_back(std::make_unique<ParameterProvider>());
     providers_.push_back(std::make_unique<MacroProvider>());
     providers_.push_back(std::make_unique<NewExpressionProvider>());
     providers_.push_back(std::make_unique<BaseClassProvider>());
@@ -3005,13 +2807,6 @@ static bool completion_context_needs_project_index(CompletionContextKind kind) {
     case CompletionContextKind::MemberAccess:
         // A variable in the current file can have a class/interface/typedef
         // type declared in a filelist library file.
-        return true;
-    case CompletionContextKind::NamedPort:
-    case CompletionContextKind::Parameter:
-        // The instantiated module is often in another RTL file from the .f
-        // list, so named-port / parameter completion needs the project module
-        // table.  This is a narrow context, unlike generic identifier
-        // completion while typing ordinary expressions.
         return true;
     case CompletionContextKind::PackageScope:
         // Explicit `pkg::` / `class::` asks for symbols from that scope, which
@@ -3536,7 +3331,8 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         break;
     case CompletionContextKind::NamedPort:
     case CompletionContextKind::Parameter: {
-        auto items = current_file_named_argument_items_from_ast(state, ctx);
+        DesignUnits units(analyzer, snapshot);
+        auto items = named_argument_items(units, ctx);
         all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
                          std::make_move_iterator(items.end()));
         break;

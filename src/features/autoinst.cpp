@@ -1,5 +1,5 @@
 #include "autoinst.hpp"
-#include "../analyzer.hpp"
+#include "../design_units.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
 #include <algorithm>
@@ -60,129 +60,18 @@ static void push_unique_port(std::vector<std::string>& ports, std::unordered_set
         ports.push_back(std::move(name));
 }
 
-static std::vector<std::string> ports_for_module_in_current_ast(const DocumentState& state,
-                                                                std::string_view module_type) {
-    std::vector<std::string> ports;
-    if (!state.tree)
-        return ports;
-
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        std::string_view module_type;
-        std::vector<std::string>& ports;
-        std::unordered_set<std::string> seen;
-        bool in_target{false};
-        bool done{false};
-
-        Visitor(std::string_view module_type, std::vector<std::string>& ports)
-            : module_type(module_type), ports(ports) {}
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (done)
-                return;
-            const bool was = in_target;
-            in_target = node.header && node.header->name.valueText() == module_type;
-            if (in_target)
-                visitDefault(node);
-            in_target = was;
-            if (!ports.empty())
-                done = true;
-        }
-
-        void handle(const ImplicitAnsiPortSyntax& node) {
-            if (in_target && node.declarator)
-                push_unique_port(ports, seen, std::string(node.declarator->name.valueText()));
-            if (!done)
-                visitDefault(node);
-        }
-
-        void handle(const ExplicitAnsiPortSyntax& node) {
-            if (in_target)
-                push_unique_port(ports, seen, std::string(node.name.valueText()));
-            if (!done)
-                visitDefault(node);
-        }
-
-        void handle(const PortDeclarationSyntax& node) {
-            if (in_target) {
-                const std::string direction = node.header ? std::string(node.header->getFirstToken().valueText())
-                                                          : std::string{};
-                if (is_instance_port_direction(direction)) {
-                    for (const auto* declarator : node.declarators) {
-                        if (declarator)
-                            push_unique_port(ports, seen, std::string(declarator->name.valueText()));
-                    }
-                }
-            }
-            if (!done)
-                visitDefault(node);
-        }
-    };
-
-    Visitor visitor(module_type, ports);
-    state.tree->root().visit(visitor);
-    return ports;
-}
-
-static std::vector<std::string> ports_for_module_in_syntax_index(const SyntaxIndex& syntax_index,
-                                                                 const std::string& module_type) {
-    const ModuleEntry* mod_entry = nullptr;
-    auto module_it = syntax_index.module_by_name.find(module_type);
-    if (module_it != syntax_index.module_by_name.end() &&
-        module_it->second < syntax_index.modules.size())
-        mod_entry = &syntax_index.modules[module_it->second];
-    if (!mod_entry)
-        return {};
-
-    std::vector<std::string> port_names;
-    port_names.reserve(mod_entry->ports.size());
-    for (const auto& p : mod_entry->ports) {
-        if (!is_instance_port_direction(p.direction))
-            continue;
-        port_names.push_back(p.name);
-    }
-    return port_names;
-}
-
-static std::vector<std::string> ports_for_module_in_project_snapshot(
-    const ProjectIndexSnapshot& snapshot, const std::string& module_type,
-    std::string_view from_path) {
-    const auto* ref = snapshot.find_module(module_type, from_path);
-    if (!ref || !ref->shard)
-        return {};
-
-    const auto& shard = *ref->shard;
-    if (ref->module_index >= shard.modules.size())
-        return {};
-
-    const auto& mod_entry = shard.modules[ref->module_index];
-    std::vector<std::string> port_names;
-    port_names.reserve(mod_entry.ports.size());
-    for (const auto& p : mod_entry.ports) {
-        if (!is_instance_port_direction(p.direction))
-            continue;
-        port_names.push_back(p.name);
-    }
-    return port_names;
-}
-
-static std::vector<std::string> ports_for_module_in_open_shards(
-    std::span<const OpenIndexShard> opened_shards, const std::string& module_type) {
-    for (const auto& shard : opened_shards) {
-        if (!shard.index)
-            continue;
-        auto ports = ports_for_module_in_syntax_index(*shard.index, module_type);
-        if (!ports.empty())
-            return ports;
-    }
-    return {};
+static std::vector<std::string> port_names_of(const ModuleEntry& module) {
+    std::vector<std::string> names;
+    for (const auto& port : module.ports)
+        if (is_instance_port_direction(port.direction))
+            names.push_back(port.name);
+    return names;
 }
 
 // ── Main implementation ───────────────────────────────────────────────────────
 
-static std::optional<AutoinstResult> autoinst_impl_layers(
-    const DocumentState& state, int line, int /*col*/, const SyntaxIndex* opened_index,
-    std::span<const OpenIndexShard> opened_shards,
-    const ProjectIndexSnapshot* project_index) {
+std::optional<AutoinstResult> autoinst_impl(const DocumentState& state, int line, int /*col*/,
+                                            DesignUnits& units) {
     if (!state.tree)
         return std::nullopt;
 
@@ -223,18 +112,8 @@ static std::optional<AutoinstResult> autoinst_impl_layers(
             }
         }
 
-        // AST-first lookup: if the instantiated module is declared in the
-        // current file, extract its ports directly from the live SyntaxTree.
-        // Only fall back to the project index when same-file AST lookup fails.
-        auto port_names = ports_for_module_in_current_ast(state, module_type);
-        if (port_names.empty() && opened_index)
-            port_names = ports_for_module_in_syntax_index(*opened_index, module_type);
-        if (port_names.empty() && !opened_shards.empty())
-            port_names = ports_for_module_in_open_shards(opened_shards, module_type);
-        if (port_names.empty() && project_index)
-            port_names = ports_for_module_in_project_snapshot(*project_index, module_type,
-                                                             state.normalized_path);
-
+        const auto* unit = units.find(module_type);
+        auto port_names = unit ? port_names_of(*unit->module) : std::vector<std::string>{};
         if (port_names.empty())
             return std::nullopt;
 
@@ -261,18 +140,6 @@ static std::optional<AutoinstResult> autoinst_impl_layers(
         return result;
     }
     return std::nullopt;
-}
-
-std::optional<AutoinstResult> autoinst_impl(const DocumentState& state, int line, int col,
-                                            const SyntaxIndex* opened_index,
-                                            const ProjectIndexSnapshot* project_index) {
-    return autoinst_impl_layers(state, line, col, opened_index, {}, project_index);
-}
-
-std::optional<AutoinstResult> autoinst_impl(const DocumentState& state, int line, int col,
-                                            std::span<const OpenIndexShard> opened_shards,
-                                            const ProjectIndexSnapshot* project_index) {
-    return autoinst_impl_layers(state, line, col, nullptr, opened_shards, project_index);
 }
 
 // ── Format autoinst ───────────────────────────────────────────────────────────

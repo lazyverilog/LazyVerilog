@@ -1,5 +1,6 @@
 #include "banner.hpp"
 #include "cli_project.hpp"
+#include "design_units.hpp"
 #include "document_state.hpp"
 #include "fix_apply.hpp"
 #include "features/lint.hpp"
@@ -543,11 +544,6 @@ static int run(int argc, char* argv[]) {
     if (!lint_only)
         run_synchronous_semantic_compile(analyzer, error_limit);
 
-    std::shared_ptr<const ProjectIndexSnapshot> project_lint_index;
-    if (!compile_only && project.config.lint.instance.enable &&
-        project.config.lint.instance.stale_instance_diagnostic)
-        project_lint_index = analyzer.project_index_snapshot();
-
     std::vector<std::shared_ptr<const DocumentState>> states;
     if (!file_arg.empty()) {
         if (auto state = analyzer.get_state(target_uri))
@@ -564,9 +560,10 @@ static int run(int argc, char* argv[]) {
             collect(flat, state->uri, state->parse_diagnostics);
             collect(flat, state->uri, analyzer.semantic_diagnostics(state->uri));
         }
-        if (!compile_only)
-            collect(flat, state->uri,
-                    run_lint(*state, project.config.lint, project_lint_index.get()));
+        if (!compile_only) {
+            DesignUnits units(analyzer, state);
+            collect(flat, state->uri, run_lint(*state, project.config.lint, &units));
+        }
     }
 
     // Drop the suppressed ones before anything else looks at the list, so a

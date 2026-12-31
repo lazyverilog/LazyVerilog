@@ -1,5 +1,5 @@
 #include "autowire.hpp"
-#include "../analyzer.hpp"
+#include "../design_units.hpp"
 #include "../lsp_position.hpp"
 #include "../string_utils.hpp"
 #include <algorithm>
@@ -207,134 +207,13 @@ struct InstSignal {
     int order;
 };
 
-static std::optional<PortEntry> project_port(const SyntaxIndex& syntax_index,
-                                             const std::string& module_name,
-                                             const std::string& port_name) {
-    auto module_it = syntax_index.module_by_name.find(module_name);
-    if (module_it == syntax_index.module_by_name.end() ||
-        module_it->second >= syntax_index.modules.size())
-        return std::nullopt;
-    const auto& module = syntax_index.modules[module_it->second];
-    auto port_it = module.port_by_name.find(port_name);
-    if (port_it == module.port_by_name.end() || port_it->second >= module.ports.size())
-        return std::nullopt;
-    return module.ports[port_it->second];
-}
-
-static std::optional<PortEntry> project_port(const ProjectIndexSnapshot& snapshot,
-                                             const std::string& module_name,
-                                             const std::string& port_name,
-                                             std::string_view from_path) {
-    const auto* ref = snapshot.find_module(module_name, from_path);
-    if (!ref || !ref->shard)
-        return std::nullopt;
-    const auto& shard = *ref->shard;
-    if (ref->module_index >= shard.modules.size())
-        return std::nullopt;
-    const auto& module = shard.modules[ref->module_index];
-    const auto port_it = module.port_by_name.find(port_name);
-    if (port_it == module.port_by_name.end() || port_it->second >= module.ports.size())
-        return std::nullopt;
-    return module.ports[port_it->second];
-}
-
-static std::optional<PortEntry> project_port(std::span<const OpenIndexShard> opened_shards,
-                                             const std::string& module_name,
-                                             const std::string& port_name) {
-    for (const auto& shard : opened_shards) {
-        if (!shard.index)
-            continue;
-        if (auto port = project_port(*shard.index, module_name, port_name))
-            return port;
-    }
-    return std::nullopt;
-}
-
-static std::unordered_map<std::string, PortEntry>
-current_ast_ports_for_module(const DocumentState& state, const std::string& module_name) {
-    std::unordered_map<std::string, PortEntry> ports;
-    if (!state.tree)
-        return ports;
-
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        std::string module_name;
-        std::unordered_map<std::string, PortEntry>& ports;
-        bool in_target{false};
-        bool done{false};
-
-        Visitor(std::string module_name, std::unordered_map<std::string, PortEntry>& ports)
-            : module_name(std::move(module_name)), ports(ports) {}
-
-        void add(std::string name, std::string direction, std::string type) {
-            if (name.empty() || ports.contains(name))
-                return;
-            ports.emplace(name, PortEntry{.name = std::move(name),
-                                          .direction = std::move(direction),
-                                          .type = trim_copy(std::move(type))});
-        }
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (done)
-                return;
-            const bool was = in_target;
-            in_target = node.header && node.header->name.valueText() == module_name;
-            if (in_target)
-                visitDefault(node);
-            in_target = was;
-            if (!ports.empty())
-                done = true;
-        }
-
-        void handle(const ImplicitAnsiPortSyntax& node) {
-            if (in_target && node.declarator) {
-                std::string direction;
-                std::string type;
-                if (node.header) {
-                    if (const auto* variable = node.header->as_if<VariablePortHeaderSyntax>()) {
-                        direction = std::string(variable->direction.valueText());
-                        type = variable->dataType ? variable->dataType->toString() : "";
-                    } else if (const auto* net = node.header->as_if<NetPortHeaderSyntax>()) {
-                        direction = std::string(net->direction.valueText());
-                        type = net->dataType ? net->dataType->toString() : "";
-                    }
-                }
-                add(std::string(node.declarator->name.valueText()), direction, type);
-            }
-            if (!done)
-                visitDefault(node);
-        }
-
-        void handle(const ExplicitAnsiPortSyntax& node) {
-            if (in_target)
-                add(std::string(node.name.valueText()), std::string(node.direction.valueText()), "");
-            if (!done)
-                visitDefault(node);
-        }
-
-        void handle(const PortDeclarationSyntax& node) {
-            if (in_target) {
-                std::string direction;
-                std::string type;
-                if (const auto* variable = node.header->as_if<VariablePortHeaderSyntax>()) {
-                    direction = std::string(variable->direction.valueText());
-                    type = variable->dataType ? variable->dataType->toString() : "";
-                } else if (const auto* net = node.header->as_if<NetPortHeaderSyntax>()) {
-                    direction = std::string(net->direction.valueText());
-                    type = net->dataType ? net->dataType->toString() : "";
-                }
-                for (const auto* declarator : node.declarators) {
-                    if (declarator)
-                        add(std::string(declarator->name.valueText()), direction, type);
-                }
-            }
-            if (!done)
-                visitDefault(node);
-        }
-    };
-
-    Visitor visitor(module_name, ports);
-    state.tree->root().visit(visitor);
-    return ports;
+static const PortEntry* port_of(DesignUnits& units, const std::string& module_name,
+                                const std::string& port_name) {
+    const auto* unit = units.find(module_name);
+    if (!unit)
+        return nullptr;
+    const auto it = unit->module->port_by_name.find(port_name);
+    return it == unit->module->port_by_name.end() ? nullptr : &unit->module->ports[it->second];
 }
 
 static std::vector<NamedPortConn>
@@ -387,9 +266,7 @@ current_ast_instance_connections(const DocumentState& state, LineRange parent_ra
 }
 
 static std::vector<InstSignal> collect_inst_signals(const DocumentState& state,
-                                                    const SyntaxIndex* opened_index,
-                                                    std::span<const OpenIndexShard> opened_shards,
-                                                    const ProjectIndexSnapshot* project_index,
+                                                    DesignUnits& units,
                                                     const std::string& parent_module,
                                                     LineRange parent_range) {
     std::vector<InstSignal> results;
@@ -413,18 +290,7 @@ static std::vector<InstSignal> collect_inst_signals(const DocumentState& state,
             std::string type_kw = "logic";
             std::string dimension;
 
-            auto current_ports = current_ast_ports_for_module(state, module_name);
-            std::optional<PortEntry> port;
-            if (auto it = current_ports.find(port_name); it != current_ports.end())
-                port = it->second;
-            else if (opened_index)
-                port = project_port(*opened_index, module_name, port_name);
-            if (!port && !opened_shards.empty())
-                port = project_port(opened_shards, module_name, port_name);
-            if (!port && project_index)
-                port = project_port(*project_index, module_name, port_name,
-                                    state.normalized_path);
-
+            const auto* port = port_of(units, module_name, port_name);
             if (port) {
                 direction = port->direction;
                 auto lb = port->type.find('[');
@@ -596,9 +462,7 @@ static std::string format_declarations(std::vector<SignalDecl> signals, const Au
 // ── Main entry points ─────────────────────────────────────────────────────────
 
 static std::vector<SignalDecl> compute_new_signals(const DocumentState& state,
-                                                   const SyntaxIndex* opened_index,
-                                                   std::span<const OpenIndexShard> opened_shards,
-                                                   const ProjectIndexSnapshot* project_index,
+                                                   DesignUnits& units,
                                                    int target_line) {
     if (!state.tree)
         return {};
@@ -620,7 +484,7 @@ static std::vector<SignalDecl> compute_new_signals(const DocumentState& state,
     state.tree->root().visit(comb_coll);
 
     // Collect instantiation signals in the same parent module.
-    auto inst_sigs = collect_inst_signals(state, opened_index, opened_shards, project_index,
+    auto inst_sigs = collect_inst_signals(state, units,
                                           module_finder.name, module_finder.range);
 
     // Build result: filter out already declared
@@ -711,44 +575,13 @@ static std::vector<std::string> preview_signal_declarations(std::vector<SignalDe
     return out;
 }
 
-std::string autowire_apply(const DocumentState& state, const SyntaxIndex* opened_index,
-                           const ProjectIndexSnapshot* project_index,
+std::string autowire_apply(const DocumentState& state, DesignUnits& units,
                            const AutowireOptions& options, int target_line) {
-    auto new_sigs = compute_new_signals(state, opened_index, {}, project_index, target_line);
-    return apply_signal_declarations(state, std::move(new_sigs), options, target_line);
+    return apply_signal_declarations(state, compute_new_signals(state, units, target_line), options,
+                                     target_line);
 }
 
-std::string autowire_apply(const DocumentState& state,
-                           std::span<const OpenIndexShard> opened_shards,
-                           const ProjectIndexSnapshot* project_index,
-                           const AutowireOptions& options, int target_line) {
-    auto new_sigs = compute_new_signals(state, nullptr, opened_shards, project_index, target_line);
-    return apply_signal_declarations(state, std::move(new_sigs), options, target_line);
-}
-
-std::vector<std::string> autowire_preview(const DocumentState& state,
-                                          const SyntaxIndex* opened_index,
-                                          const ProjectIndexSnapshot* project_index,
+std::vector<std::string> autowire_preview(const DocumentState& state, DesignUnits& units,
                                           const AutowireOptions& options, int target_line) {
-    auto new_sigs = compute_new_signals(state, opened_index, {}, project_index, target_line);
-    return preview_signal_declarations(std::move(new_sigs), options);
-}
-
-std::vector<std::string> autowire_preview(const DocumentState& state,
-                                          std::span<const OpenIndexShard> opened_shards,
-                                          const ProjectIndexSnapshot* project_index,
-                                          const AutowireOptions& options, int target_line) {
-    auto new_sigs = compute_new_signals(state, nullptr, opened_shards, project_index, target_line);
-    return preview_signal_declarations(std::move(new_sigs), options);
-}
-
-std::string autowire_apply(const DocumentState& state, const SyntaxIndex& opened_index,
-                           const AutowireOptions& options, int target_line) {
-    return autowire_apply(state, &opened_index, nullptr, options, target_line);
-}
-
-std::vector<std::string> autowire_preview(const DocumentState& state,
-                                          const SyntaxIndex& opened_index,
-                                          const AutowireOptions& options, int target_line) {
-    return autowire_preview(state, &opened_index, nullptr, options, target_line);
+    return preview_signal_declarations(compute_new_signals(state, units, target_line), options);
 }

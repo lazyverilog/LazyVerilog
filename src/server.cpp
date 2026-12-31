@@ -1,5 +1,6 @@
 #include "server.hpp"
 #include "analyzer.hpp"
+#include "design_units.hpp"
 #include "string_utils.hpp"
 #include "background_compiler.hpp"
 #include "client_watch.hpp"
@@ -1515,18 +1516,10 @@ void LazyVerilogServer::publish_diagnostics(const std::string& uri) {
 
             // Most lint rules need only the current file's live SyntaxTree.
             // The stale AutoInst check also needs module declarations from
-            // closed/project files.  Current/open-file facts are derived from
-            // the AST inside run_lint(); closed/project facts come from the
-            // latest immutable background-published index snapshot.  Do not
-            // synchronously parse, copy, or merge the full design filelist on
-            // every edit.
-            std::shared_ptr<const ProjectIndexSnapshot> project_lint_index;
-            if (file_config->lint.instance.enable &&
-                file_config->lint.instance.stale_instance_diagnostic)
-                project_lint_index = analyzer_.project_index_snapshot();
-
+            // other files, which it asks `units` for by name.
+            DesignUnits units(analyzer_, state);
             auto lint_diags = std::make_shared<const std::vector<ParseDiagInfo>>(
-                run_lint(*state, file_config->lint, project_lint_index.get()));
+                run_lint(*state, file_config->lint, &units));
             for (auto diag : *lint_diags)
                 add_diag(std::move(diag));
             std::lock_guard<std::mutex> lock(published_lint_mutex_);
@@ -2726,7 +2719,6 @@ void LazyVerilogServer::register_handlers() {
                 // Built once if *any* project asks for it.  The snapshot is
                 // project-wide and shared; the per-file decision below is which
                 // rules run, not which index they consult.
-                std::shared_ptr<const ProjectIndexSnapshot> project_lint_index;
 
                 auto add_diag = [&](const std::string& fallback_uri, ParseDiagInfo diag) {
                     const std::string target_uri = diag.uri.empty() ? fallback_uri : diag.uri;
@@ -2748,13 +2740,8 @@ void LazyVerilogServer::register_handlers() {
                     // multi-project session spans projects that can disagree
                     // about which rules are enabled and at what severity.
                     const auto file_config = config_for(uri);
-                    if (file_config->lint.instance.enable &&
-                        file_config->lint.instance.stale_instance_diagnostic &&
-                        !project_lint_index)
-                        project_lint_index = analyzer_.project_index_snapshot();
-
-                    auto lint_diags = run_lint(*state, file_config->lint,
-                                               project_lint_index.get());
+                    DesignUnits units(analyzer_, state);
+                    auto lint_diags = run_lint(*state, file_config->lint, &units);
                     for (auto diag : lint_diags)
                         add_diag(uri, std::move(diag));
 
@@ -2995,15 +2982,10 @@ void LazyVerilogServer::register_handlers() {
                 int target_line = get_int(1);
                 auto state = analyzer_.get_state(uri);
                 if (state && state->tree) {
-                    auto opened = analyzer_.opened_file_index_shards(uri);
-                    auto project = analyzer_.project_index_snapshot();
-                    std::span<const OpenIndexShard> opened_shards =
-                        opened ? std::span<const OpenIndexShard>(*opened)
-                               : std::span<const OpenIndexShard>{};
+                    DesignUnits units(analyzer_, state);
                     if (cmd == "lazyverilog.autowirepreview") {
                         auto preview =
-                            autowire_preview(*state, opened_shards, project.get(),
-                                             config_for(uri)->autowire, target_line);
+                            autowire_preview(*state, units, config_for(uri)->autowire, target_line);
                         // Return preview lines as JSON array of strings
                         std::string json = "[";
                         for (size_t i = 0; i < preview.size(); ++i) {
@@ -3015,8 +2997,7 @@ void LazyVerilogServer::register_handlers() {
                         rsp.result.SetJsonString(json, lsp::Any::kUnKnown);
                     } else {
                         const std::string new_source =
-                            autowire_apply(*state, opened_shards, project.get(),
-                                           config_for(uri)->autowire, target_line);
+                            autowire_apply(*state, units, config_for(uri)->autowire, target_line);
                         if (new_source != state->text) {
                             // Find insertion point: first line that differs old→new.
                             const auto old_sv = split_lines_view(state->text);
