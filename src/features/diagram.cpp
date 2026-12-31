@@ -22,16 +22,6 @@ std::string region_json(const Region& region) {
     return json + "}";
 }
 
-template <typename Items, typename Fn> std::string json_array(const Items& items, Fn&& fn) {
-    std::string json = "[";
-    for (const auto& item : items) {
-        if (json.size() > 1)
-            json += ",";
-        json += fn(item);
-    }
-    return json + "]";
-}
-
 } // namespace
 
 std::string provide_diagram(const Analyzer& analyzer, const std::string& uri,

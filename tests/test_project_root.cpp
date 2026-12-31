@@ -847,6 +847,37 @@ TEST_CASE("connect resolves the asking project's module", "[project-root][module
     CHECK(from_a.find("leaf_b") == std::string::npos);
 }
 
+TEST_CASE("connect lists each module name once, as the asking project has it",
+          "[project-root][module-proximity][connect]") {
+    // It listed both `fifo`s under one key of the JSON object, and the client
+    // kept the last: the other project's.
+    TwoProjectTree fixture("dup-connect-info");
+    Analyzer analyzer;
+    fixture.index(analyzer);
+    const bool lazy = GENERATE(false, true);
+    const std::string project = GENERATE("chip_a", "chip_b");
+    CAPTURE(lazy, project);
+    const std::string own = project == "chip_a" ? "leaf_a" : "leaf_b";
+    const std::string other = project == "chip_a" ? "leaf_b" : "leaf_a";
+
+    const auto info = connect_info_json(analyzer, fixture.open_top(analyzer, project), lazy);
+    CAPTURE(info);
+    const auto first = info.find("\"fifo\":{");
+    REQUIRE(first != std::string::npos);
+    CHECK(info.find("\"fifo\":{", first + 1) == std::string::npos);
+    const auto ports = info.substr(first, info.find("\"instances\"", first) - first);
+    CHECK((ports.find("\"logic [1:0]\"") != std::string::npos) == (project == "chip_b"));
+    if (!lazy) {
+        // And what is below it is what that one instantiates.
+        const auto below = [&](const std::string& leaf) {
+            return info.find("\"module_name\":\"" + leaf +
+                             "\",\"hierarchical_path\":\"top.u_fifo.") != std::string::npos;
+        };
+        CHECK(below(own));
+        CHECK_FALSE(below(other));
+    }
+}
+
 TEST_CASE("every feature reads the ports of the module go-to-definition goes to",
           "[project-root][module-proximity][design-units]") {
     TempTree tree("dup-units");

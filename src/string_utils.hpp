@@ -100,6 +100,17 @@ inline std::string json_quoted(std::string_view text) {
     return out;
 }
 
+/// The JSON array of what @p fn writes for each of @p items.
+template <typename Items, typename Fn> std::string json_array(const Items& items, Fn&& fn) {
+    std::string json = "[";
+    for (const auto& item : items) {
+        if (json.size() > 1)
+            json += ",";
+        json += fn(item);
+    }
+    return json + "]";
+}
+
 /// Length of the well-formed UTF-8 sequence starting at `pos`, or 0 if the
 /// bytes there are not one (bad lead, truncated, overlong, surrogate, > U+10FFFF).
 inline size_t utf8_sequence_length(std::string_view text, size_t pos) {
