@@ -20,17 +20,7 @@ struct CallContext {
     std::string name;
     std::variant<int, std::string> active{0};
     bool is_module_param{false};
-    // Offset of the callee name in the prefix, and whether a `::` qualifier
-    // precedes it.  A qualified callee names one specific subroutine, so it must
-    // not be matched by bare name against the whole file.
-    size_t name_offset{0};
-    bool is_scoped{false};
-    // `handle.method(` — a call through an object, not a named port connection.
-    // The callee names a member of the receiver's type, so it is resolved the way
-    // a qualified call is: by asking the analyzer which declaration is meant.
-    bool is_member_call{false};
-    // `new(` — every class has one, so the name alone never says which.
-    bool is_constructor() const { return name == "new"; }
+    size_t name_offset{0}; ///< of the callee in the prefix
 };
 
 struct ParamInfo {
@@ -45,20 +35,6 @@ struct SubroutineInfo {
     std::string return_type;
     std::vector<ParamInfo> args;
 };
-
-static bool same_signature(const SubroutineInfo& lhs, const SubroutineInfo& rhs) {
-    if (lhs.kind != rhs.kind || lhs.return_type != rhs.return_type ||
-        lhs.args.size() != rhs.args.size())
-        return false;
-    for (size_t i = 0; i < lhs.args.size(); ++i) {
-        const auto& a = lhs.args[i];
-        const auto& b = rhs.args[i];
-        if (a.name != b.name || a.direction != b.direction || a.type != b.type ||
-            a.default_value != b.default_value)
-            return false;
-    }
-    return true;
-}
 
 static std::string token_text(const parsing::Token& token) {
     return token ? std::string(token.valueText()) : std::string{};
@@ -191,8 +167,6 @@ static std::optional<CallContext> find_call_context(std::string_view prefix) {
             ctx.active = active;
         ctx.is_module_param = module_param;
         ctx.name_offset = name_start;
-        ctx.is_scoped = before >= 2 && prefix.compare(before - 2, 2, "::") == 0;
-        ctx.is_member_call = dotted;
         return ctx;
     }
     return std::nullopt;
@@ -245,53 +219,6 @@ static SubroutineInfo subroutine_info_from_declaration(const FunctionDeclaration
         }
     }
     return info;
-}
-
-static std::optional<SubroutineInfo> subroutine_from_tree(const SyntaxTree& tree,
-                                                          const std::string& name) {
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        const std::string& name;
-        std::optional<SubroutineInfo> result;
-        // Every class declares its own `new`, so a bare-name match would answer
-        // a constructor call with whichever class happens to come first in the
-        // file.  Which one a call means depends on the type being constructed,
-        // which this text-driven provider cannot resolve.  Candidates that all
-        // render the same signature are still safe to show -- UVM's factory
-        // macros give every class an identical `create`, for instance -- so
-        // only genuinely differing candidates make the name ambiguous.
-        bool ambiguous{false};
-
-        explicit Visitor(const std::string& name) : name(name) {}
-
-        void handle(const FunctionDeclarationSyntax& node) {
-            if (ambiguous || name_text(*node.prototype->name) != name)
-                return;
-
-            consider(subroutine_info_from_declaration(node));
-        }
-
-        // `extern task one(int x);` -- its out-of-body definition is spelled
-        // `k::one`, so the prototype is the declaration the bare name matches.
-        void handle(const ClassMethodPrototypeSyntax& node) {
-            if (ambiguous || !node.prototype || !node.prototype->name ||
-                name_text(*node.prototype->name) != name)
-                return;
-            consider(subroutine_info_from_prototype(*node.prototype));
-        }
-
-        void consider(SubroutineInfo info) {
-            if (result && !same_signature(*result, info)) {
-                ambiguous = true;
-                result.reset();
-                return;
-            }
-            result = std::move(info);
-        }
-    };
-
-    Visitor visitor(name);
-    tree.root().visit(visitor);
-    return visitor.result;
 }
 
 /// The subroutine @p name declared at @p line / @p col (both 0-based), if any.
@@ -537,57 +464,11 @@ static std::optional<SubroutineInfo> subroutine_from_index_signature(const std::
     return info;
 }
 
-/// The one subroutine named @p name across a shard, or nothing when the shard
-/// holds several that would render differently.  Same discipline as the
-/// current-file visitor: an ambiguous name is not worth a guess.
-static void collect_subroutine_from_shard(const SyntaxIndex& index, const std::string& name,
-                                          std::optional<SubroutineInfo>& result,
-                                          bool& ambiguous) {
-    for (const auto& value : index.values) {
-        if (ambiguous)
-            return;
-        if (value.name != name || value.signature.empty())
-            continue;
-        if (value.kind != "function" && value.kind != "task")
-            continue;
-        auto parsed = subroutine_from_index_signature(value.signature, name);
-        if (!parsed)
-            continue;
-        if (!result)
-            result = std::move(parsed);
-        else if (!same_signature(*result, *parsed))
-            ambiguous = true;
-    }
-}
-
-static std::optional<SubroutineInfo> find_subroutine_outside_document(
-    const CrossFileLayers& layers, const std::string& name) {
-    std::optional<SubroutineInfo> result;
-    bool ambiguous = false;
-    if (layers.opened) {
-        for (const auto& shard : *layers.opened) {
-            if (shard.index)
-                collect_subroutine_from_shard(*shard.index, name, result, ambiguous);
-        }
-    }
-    if (const auto& project = layers.project) {
-        for (const auto& shard : project->shards) {
-            if (shard.index)
-                collect_subroutine_from_shard(*shard.index, name, result, ambiguous);
-        }
-    }
-    if (ambiguous)
-        return std::nullopt;
-    return result;
-}
-
 /// The class method @p name declared at @p line (0-based) / @p col of @p uri,
 /// described from whichever shard indexed that file.
 ///
 /// A closed project file keeps no AST, so `MethodEntry::params` is the only
-/// place its formals survive.  This is the class-method counterpart of
-/// find_subroutine_outside_document(), which reads ValueEntry::signature for
-/// module- and package-level subroutines.
+/// place its formals survive.
 static std::optional<SubroutineInfo> method_at_index_declaration(const SyntaxIndex& index,
                                                                  const std::string& shard_uri,
                                                                  const std::string& name,
@@ -787,106 +668,62 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
     if (!ctx)
         return std::nullopt;
 
-    // Once, here, rather than inside each helper below; see CrossFileLayers.
-    const auto layers = CrossFileLayers::gather(analyzer, params.textDocument.uri.raw_uri_);
-
     if (ctx->is_module_param) {
-        auto params_info =
-            find_module_params(analyzer, state, ctx->name);
+        const auto params_info = find_module_params(analyzer, state, ctx->name);
         if (!params_info)
             return std::nullopt;
         std::vector<std::string> labels;
-        for (const auto& param : *params_info)
-            labels.push_back(format_arg(param));
-        int active = std::min(resolve_active(ctx->active, *params_info),
-                              std::max((int)params_info->size() - 1, 0));
-        return make_help(
-            "module " + ctx->name + " #(" +
-                [&] {
-                    std::string joined;
-                    for (size_t i = 0; i < labels.size(); ++i) {
-                        if (i)
-                            joined += ", ";
-                        joined += labels[i];
-                    }
-                    return joined;
-                }() +
-                ")",
-            labels, active);
-    }
-
-    std::optional<SubroutineInfo> subroutine;
-    if (ctx->is_scoped || ctx->is_member_call || ctx->is_constructor()) {
-        // `my_item::type_id::create(...)` names one declaration, and the class
-        // the call is written on usually has a same-named method of its own --
-        // UVM's factory macros give every class a `create`, and every class has
-        // a `new`.  Ask which one is meant instead of matching the bare name;
-        // when that is not known, nothing is the honest answer.
-        //
-        // The callee may be lines above the cursor: argument lists wrap.
-        const size_t line_start = prefix.rfind('\n', ctx->name_offset) + 1;
-        const int callee_line = params.position.line -
-                                (int)std::count(prefix.begin() + (std::ptrdiff_t)line_start,
-                                                prefix.end(), '\n');
-        const auto callee = analyzer.callees(
-            state, {{callee_line, lsp_column_from_byte_offset(state->text, line_start,
-                                                              ctx->name_offset)}});
-        if (const auto* def = callee[0].formals ? &callee[0].location : nullptr) {
-            if (def->uri == params.textDocument.uri.raw_uri_) {
-                subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line, def->col);
-            } else {
-                // The class often lives in another file.  An open buffer has a
-                // tree to read the parameter list from; a closed project file
-                // is described by its shard, whose MethodEntry carries the
-                // formals as written.
-                if (auto other = analyzer.get_state(def->uri); other && other->tree)
-                    subroutine = subroutine_at_declaration(*other->tree, ctx->name, def->line, def->col);
-                // Or a class of this file has it from a header's macro.
-                if (!subroutine)
-                    subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line,
-                                                           def->col, def->uri);
-                if (!subroutine)
-                    subroutine =
-                        find_method_outside_document(layers, ctx->name, def->uri, def->line,
-                                                     def->col);
-                // `pkg::f(...)` where the package lives in a closed file: not a
-                // class method, so MethodEntry has nothing, but the shard's
-                // ValueEntry carries the formals.
-                if (!subroutine)
-                    subroutine = find_subroutine_at_declaration_outside_document(
-                        layers, def->uri, def->line, def->col);
-            }
-        }
-        if (!subroutine)
-            return std::nullopt;
-    } else {
-        subroutine = subroutine_from_tree(*state->tree, ctx->name);
-        // A call to a function imported from a package is normally a call into
-        // another file, so the current document's AST is only the first place
-        // to look.  Hover and go-to-definition already resolve these; signature
-        // help asking the same shards keeps the three consistent.
-        if (!subroutine)
-            subroutine = find_subroutine_outside_document(layers, ctx->name);
-    }
-
-    if (!subroutine) {
-        auto params_info =
-            find_module_params(analyzer, state, ctx->name);
-        if (!params_info)
-            return std::nullopt;
-        std::vector<std::string> labels;
-        for (const auto& param : *params_info)
-            labels.push_back(format_arg(param));
-        int active = std::min(resolve_active(ctx->active, *params_info),
-                              std::max((int)params_info->size() - 1, 0));
         std::string joined;
-        for (size_t i = 0; i < labels.size(); ++i) {
-            if (i)
-                joined += ", ";
-            joined += labels[i];
+        for (const auto& param : *params_info) {
+            labels.push_back(format_arg(param));
+            joined += (joined.empty() ? "" : ", ") + labels.back();
         }
-        return make_help("module " + ctx->name + " #(" + joined + ")", labels, active);
+        return make_help("module " + ctx->name + " #(" + joined + ")", labels,
+                         std::min(resolve_active(ctx->active, *params_info),
+                                  std::max((int)params_info->size() - 1, 0)));
     }
+
+    const auto layers = CrossFileLayers::gather(analyzer, params.textDocument.uri.raw_uri_);
+    std::optional<SubroutineInfo> subroutine;
+    // Which declaration is meant is the resolver's answer: two packages can both have a
+    // `crc`, every class has a `new`.  When it is not known, nothing is shown.
+    //
+    // The callee may be lines above the cursor: argument lists wrap.
+    const size_t line_start = prefix.rfind('\n', ctx->name_offset) + 1;
+    const int callee_line = params.position.line -
+                            (int)std::count(prefix.begin() + (std::ptrdiff_t)line_start,
+                                            prefix.end(), '\n');
+    const auto callee = analyzer.callees(
+        state, {{callee_line, lsp_column_from_byte_offset(state->text, line_start,
+                                                          ctx->name_offset)}});
+    if (const auto* def = callee[0].formals ? &callee[0].location : nullptr) {
+        if (def->uri == params.textDocument.uri.raw_uri_) {
+            subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line, def->col);
+        } else {
+            // The class often lives in another file.  An open buffer has a
+            // tree to read the parameter list from; a closed project file
+            // is described by its shard, whose MethodEntry carries the
+            // formals as written.
+            if (auto other = analyzer.get_state(def->uri); other && other->tree)
+                subroutine = subroutine_at_declaration(*other->tree, ctx->name, def->line, def->col);
+            // Or a class of this file has it from a header's macro.
+            if (!subroutine)
+                subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line,
+                                                       def->col, def->uri);
+            if (!subroutine)
+                subroutine =
+                    find_method_outside_document(layers, ctx->name, def->uri, def->line,
+                                                 def->col);
+            // `pkg::f(...)` where the package lives in a closed file: not a
+            // class method, so MethodEntry has nothing, but the shard's
+            // ValueEntry carries the formals.
+            if (!subroutine)
+                subroutine = find_subroutine_at_declaration_outside_document(
+                    layers, def->uri, def->line, def->col);
+        }
+    }
+    if (!subroutine)
+        return std::nullopt;
 
     std::vector<std::string> labels;
     for (const auto& arg : subroutine->args)

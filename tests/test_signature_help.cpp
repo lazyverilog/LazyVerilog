@@ -778,7 +778,7 @@ module top;
         known.nofield.put(/*@none*/1);
         known.nofield = new(/*@none*/1);
         f(new(/*@none*/1));
-        put(/*@none*/1); // a bare name two different subroutines have
+        put(/*@0|task put(int module_arg)*/1); // the module's own, not a class's
         module_task(/*@0|task module_task(int module_arg)*/1);
     end
 endmodule
@@ -1401,4 +1401,44 @@ TEST_CASE("definition, rename: a member of an element of an array of handles",
     SECTION("the class's file closed") {
         check_navigation({{"lib.sv", lib}, {"use.sv", use}}, {"lib.sv"});
     }
+}
+
+TEST_CASE("signature help: a plain call is of the function its imports and scopes give",
+          "[signature]") {
+    const std::string p1 = R"(package p1;
+    function automatic int crc(int p1_a); return p1_a; endfunction
+endpackage
+)";
+    const std::string p2 = R"(package p2;
+    function automatic int crc(byte p2_a, byte p2_b); return p2_a; endfunction
+    task send(input int p2_t); endtask
+endpackage
+)";
+    const std::string top = R"(
+module wild;
+    import p2::*;
+    int x;
+    initial begin
+        x = crc(1, /*@1|function int crc(byte p2_a, byte p2_b)*/2);
+        send(/*@0|task send(input int p2_t)*/1);
+    end
+endmodule
+module named;
+    import p1::crc;
+    int x;
+    initial x = crc(/*@0|function int crc(int p1_a)*/1);
+endmodule
+module own;
+    import p2::*;
+    function automatic int crc(int own_a); return own_a; endfunction
+    int x;
+    initial x = crc(/*@0|function int crc(int own_a)*/1);
+endmodule
+module without;
+    int x;
+    initial x = crc(/*@none*/1);
+endmodule
+)";
+    SECTION("in one file") { check(p1 + p2 + top); }
+    SECTION("in closed files") { check_with({{"p1.sv", p1}, {"p2.sv", p2}}, top); }
 }
