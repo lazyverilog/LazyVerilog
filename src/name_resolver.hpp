@@ -32,6 +32,8 @@ struct File {
     /// The definitions of the macros it calls, when the parser gave up on the file
     /// with them: `graph` is of the text without, and lacks what they write.
     std::shared_ptr<const std::string> gave_up_with{};
+    /// Known only because it is open: what a filelist names comes before it.
+    bool unlisted{false};
     /// How near a declaration in @p other is, of several files that have one: a
     /// filelist both are in decides, then the path, as for go-to-definition.
     std::pair<bool, PathProximityScore> nearness(const File& other) const;
@@ -148,6 +150,8 @@ class Resolver {
         Rename, ///< a type parameter is each type the project gives it
         /// What shows one answer: a type parameter is its default, and see packaged().
         Display,
+        /// A place to go to, the likeliest of several: as for a rename, and see packaged().
+        Definition,
     };
     explicit Resolver(const Project& project, For purpose = For::Rename)
         : project_(project), purpose_(purpose) {}
@@ -155,6 +159,9 @@ class Resolver {
     /// Of a use of a type parameter's member, the members of every type the
     /// project gives it: `decls` can hold several that are unrelated.
     Meaning resolve(uint32_t shard, const Use& use);
+
+    /// The design unit that @p instance is one of.
+    Meaning unit_of(DeclRef instance);
 
     /// What can be written after the `.` or `::` of @p use, whose own name does not
     /// matter: the declarations of the nearest class first, then of what it extends.
@@ -285,7 +292,7 @@ class Resolver {
     Found in_package(std::string_view package, std::string_view name, bool type_only,
                      const Context& at, std::set<ScopeRef>& seen);
     Found in_unit(const Context& at, std::string_view name, bool type_only) const;
-    /// Display: the one class or type any package has of @p name, for text that
+    /// Not for a rename: the one class or type any package has of @p name, for text that
     /// does not see it: a file no package `include`s yet, or an `import` to come.
     Found packaged(std::string_view name);
     Found scoped(const Context& at, Id base, std::string_view name, bool type_only);

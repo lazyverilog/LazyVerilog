@@ -58,7 +58,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // and the call that wrote a declaration.
 // 43: the digest of the text a shard was read from.
 // 44, 45: were on main with facts that are taken out again; 46 is 43 but for the number.
-constexpr uint32_t kFormatVersion = 46;
+constexpr uint32_t kFormatVersion = 47;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is

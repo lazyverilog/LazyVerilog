@@ -347,6 +347,10 @@ std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& sta
 /// argument of a macro that was not expanded.
 std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
                                                   const std::string& uri, int line, int col);
+/// Whether @p name, written at its place, is a macro's.
+bool is_macro_name(const DocumentState& state, const IdentifierAtPosition& name);
+/// The macro whose `define @p line is a part of, or nothing.
+std::string_view define_around(const DocumentState& state, int line);
 
 struct ExtraFileInfo {
     std::string path;
@@ -607,6 +611,19 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
+    struct Declaration {
+        Location at;
+        std::string name;
+        names::DeclKind kind{};
+        /// The class or package it is in, when a macro's text declares it: each one
+        /// that calls the macro has its own, at the same place.
+        std::string owner;
+    };
+    /// What @p name, written at its place in @p state's tree, is declared as; at the
+    /// declaration of an instance the design unit.  See docs/dev/name-resolution.md.
+    std::optional<Declaration> declaration_of(const std::shared_ptr<const DocumentState>& state,
+                                              const IdentifierAtPosition& name) const;
+
     /// What can be written after a `.` or a `::`.
     struct Members {
         struct Member {
@@ -676,10 +693,6 @@ class Analyzer {
                                           bool this_file_only = false,
                                           std::string* rename_refusal = nullptr,
                                           std::shared_ptr<RenameTarget>* renamed = nullptr) const;
-
-    /// The declaration that find_references() starts from: what the resolver makes of
-    /// the name, also in a macro's arguments and in a branch that is switched off.
-    std::optional<Location> declaration_of(const std::string& uri, int line, int col) const;
 
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
@@ -923,13 +936,6 @@ class Analyzer {
     /// answer to "which project is this file in".
     std::shared_ptr<const ProjectParseInputs> parse_inputs() const;
 
-    /// Definition for a hierarchical path such as `tb.u_dut.u_sub.sig`, resolved
-    /// by walking instance names through published index snapshots.  Returns
-    /// nothing when any segment is unresolved.
-    std::optional<Location> hierarchical_definition(const DocumentState& state,
-                                                    const std::string& uri, int line,
-                                                    int col) const;
-
     /// Register a callback fired whenever the merged project index snapshot is
     /// republished.  The callback may run on the background indexer thread, so
     /// it must be non-blocking and must not call back into Analyzer.
@@ -1027,23 +1033,6 @@ class Analyzer {
     std::shared_ptr<const std::vector<const ExtraFileInfo*>>
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
-
-    /// @p ranked is the candidate files **in the order they should be tried**.
-    /// Every search below takes the first that can answer, so that order is
-    /// what decides which project a name resolves into; the caller owns it
-    /// (ranked_extra_files()) because it owns the request.  Passing an empty
-    /// span restricts the search to the current document, which is what
-    /// find_references() wants.
-    std::optional<Location>
-    definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
-                        std::span<const ExtraFileInfo* const> ranked,
-                        const std::string* skip_extra_uri = nullptr) const;
-
-    /// The declaration of the name there: definition_of_state(), then a hierarchical
-    /// path, then declaration_of().  What go-to-definition and hover both show.
-    std::optional<Location>
-    declaration_in_state(const DocumentState& state, const std::string& uri, int line, int col,
-                         std::span<const ExtraFileInfo* const> ranked) const;
 
     /// Queue every open buffer and project shard that `include`s @p uri for a
     /// background reparse.  Returns whether anything was queued; the caller
@@ -1313,6 +1302,12 @@ class Analyzer {
     project_names(std::vector<std::shared_ptr<const DocumentState>>& states,
                   const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
                   const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
+    /// @p names with what the parse of @p state did not look at read for @p name.
+    std::shared_ptr<ProjectNames>
+    read_unread(const std::shared_ptr<ProjectNames>& names,
+                const std::shared_ptr<const DocumentState>& state, const std::string& name,
+                const std::vector<std::shared_ptr<const DocumentState>>& states,
+                const std::vector<ExtraIndexInfo>& extra) const;
     /// Makes the last of them current again, off the request path.
     void refresh_project_names() const;
     /// Held for all of it: the one that starts last, with the newest files, is

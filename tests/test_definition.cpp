@@ -2019,13 +2019,15 @@ TEST_CASE("definition: a hierarchical path is read from the request's own snapsh
 
     // On `din` in the snapshot; a different name in the latest document.
     const auto din_col = 22;
-    const auto loc = analyzer.hierarchical_definition(*before, uri, 2, din_col);
-    REQUIRE(loc.has_value());
-    CHECK(loc->uri == uri_from_path(dut));
-    CHECK(loc->line == 1);
+    const auto name = name_in_state(*before, uri, 2, din_col);
+    REQUIRE(name.has_value());
+    const auto declaration = analyzer.declaration_of(before, *name);
+    REQUIRE(declaration.has_value());
+    CHECK(declaration->at.uri == uri_from_path(dut));
+    CHECK(declaration->at.line == 1);
 
     // Past the end of the snapshot's line, on `plain` in the latest document.
-    CHECK_FALSE(analyzer.hierarchical_definition(*before, uri, 1, 122).has_value());
+    CHECK_FALSE(name_in_state(*before, uri, 1, 122).has_value());
 
     std::filesystem::remove_all(dir);
 }
@@ -2136,7 +2138,7 @@ TEST_CASE("definition: hierarchical paths through instances and generate blocks"
         CHECK(loc->line == 3); // the declaration inside gen_lane, not the tb copy
     }
 
-    // Hover resolves through definition_of_state(), which does not run the
+    // Hover once had a lookup of its own, which did not run the
     // hierarchical walk, so a path go-to-definition answered had no hover at
     // all.  Checked here with the declaring file open, which is when hover has
     // a tree to describe the declaration from.
@@ -2826,4 +2828,67 @@ TEST_CASE("definition: the cursor lookup does not walk code away from the cursor
     scaling::check(
         "identifier at the cursor", 4.0, 1, [&] { return small.lookup_cost(); },
         [&] { return large.lookup_cost(); });
+}
+
+TEST_CASE("definition: a member of an object of a `parameter type` is that of the type it is given",
+          "[definition]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_type_parameter.sv";
+    analyzer.open(uri, "module alu #(parameter type req_t = logic) (input req_t req_i);\n" // 0
+                       "  logic on;\n"                                                     // 1
+                       "  assign on = req_i.valid;\n"                                      // 2
+                       "endmodule\n"                                                       // 3
+                       "module top;\n"                                                     // 4
+                       "  typedef struct packed { logic valid; } my_req_t;\n"              // 5
+                       "  my_req_t req;\n"                                                 // 6
+                       "  alu #(.req_t(my_req_t)) u_alu (.req_i(req));\n"                  // 7
+                       "endmodule\n");
+    const auto valid = analyzer.definition_of(uri, 2, 21);
+    REQUIRE(valid);
+    CHECK(valid->line == 5);
+    CHECK(valid->col == 32);
+}
+
+TEST_CASE("definition: a name in the text of a `define means what it does at a call",
+          "[definition][macro]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_define_body.sv";
+    analyzer.open(uri, "`define NEXT(x) \\\n"          // 0
+                       "  (x + step)\n"                // 1
+                       "module m;\n"                   // 2
+                       "  logic [3:0] step, q;\n"      // 3
+                       "  assign q = `NEXT(4'd1);\n"   // 4
+                       "endmodule\n");
+    const auto step = analyzer.definition_of(uri, 1, 8);
+    REQUIRE(step);
+    CHECK(step->line == 3);
+    CHECK(step->col == 14);
+    // On the backtick of the call as well as on the name behind it.
+    for (const int col : {13, 14}) {
+        const auto macro = analyzer.definition_of(uri, 4, col);
+        REQUIRE(macro);
+        CHECK(macro->line == 0);
+    }
+}
+
+TEST_CASE("hover: what a tree declares without a name of its own has its type",
+          "[definition][hover]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_hover_kinds.sv";
+    analyzer.open(uri, "module m #(parameter type data_t = logic [7:0]) ();\n" // 0
+                       "  struct packed { logic [1:0] way; } req;\n"           // 1
+                       "  logic [1:0] w;\n"                                    // 2
+                       "  always_comb begin\n"                                 // 3
+                       "    for (int unsigned i = 0; i < 4; i++)\n"            // 4
+                       "      w = req.way;\n"                                  // 5
+                       "  end\n"
+                       "endmodule\n");
+    const auto shown = [&](int line, int col) {
+        const auto info = analyzer.symbol_at(uri, line, col);
+        REQUIRE(info);
+        return std::pair{info->kind, info->detail};
+    };
+    CHECK(shown(5, 14) == std::pair<std::string, std::string>{"field", "logic [1:0]"});
+    CHECK(shown(4, 29) == std::pair<std::string, std::string>{"variable", "int unsigned"});
+    CHECK(shown(0, 26) == std::pair<std::string, std::string>{"parameter", "type = logic [7:0]"});
 }

@@ -818,7 +818,7 @@ TEST_CASE("a named port connection resolves in the asking project's module",
 }
 
 TEST_CASE("hover describes the asking file's module", "[project-root][module-proximity]") {
-    // Hover shares definition_of_state() with go-to-definition, so it had the
+    // Hover shares its lookup with go-to-definition, so it had the
     // same defect; the doc comments differ so the rendered hover names which
     // project answered.
     TwoProjectTree fixture("dup-hover");

@@ -63,6 +63,12 @@ std::shared_ptr<const std::vector<names::File>> document_names(const DocumentSta
     return state.names_cache_;
 }
 
+bool is_macro_name(const DocumentState& state, const IdentifierAtPosition& name) {
+    return std::ranges::any_of(get_dynamic_index(state).macro_references, [&](const auto& ref) {
+        return ref.name == name.name && ref.line == name.line + 1 && ref.col == name.col;
+    });
+}
+
 std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
                                                   const std::string& uri, int line, int col) {
     if (auto found = identifier_in_state(state, uri, line, col); found || !state.tree)
@@ -948,6 +954,8 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
             continue;
         for (const auto& file : *document_names(*each))
             (file.uri == own ? files : included).push_back(file);
+        if (!files.empty() && files.back().uri == own)
+            files.back().unlisted = !places.contains(own);
     }
     files.reserve(files.size() + extra.size());
     for (size_t i = 0; i < extra.size(); ++i)
@@ -1281,7 +1289,53 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
     }
 }
 
+/// Reads each of @p unread again.  The files of @p project with what that gives, or
+/// none when it is nothing.
+std::vector<names::File>
+read_all_again(std::vector<Unread>& unread, const std::string& name, const names::Project& project,
+               const std::vector<std::shared_ptr<const DocumentState>>& states,
+               const std::vector<ExtraIndexInfo>& extra, const Parse& parse) {
+    std::mutex defining;
+    std::optional<MacroDefinitions> definitions;
+    in_parallel(unread.size(), [&](size_t i) {
+        read_again(unread[i], name, parse, [&](names::File file) {
+            const std::lock_guard<std::mutex> one_at_a_time(defining);
+            if (!definitions)
+                definitions.emplace(project.files(), states, extra);
+            definitions->find({&file});
+            return definitions->of(file);
+        });
+    });
+    if (std::ranges::all_of(unread, [](const Unread& each) { return each.again.empty(); }))
+        return {};
+    auto files = project.files();
+    for (auto& each : unread)
+        std::ranges::move(each.again, std::back_inserter(files));
+    return files;
+}
+
 } // namespace
+
+std::shared_ptr<Analyzer::ProjectNames>
+Analyzer::read_unread(const std::shared_ptr<ProjectNames>& names,
+                      const std::shared_ptr<const DocumentState>& state, const std::string& name,
+                      const std::vector<std::shared_ptr<const DocumentState>>& states,
+                      const std::vector<ExtraIndexInfo>& extra) const {
+    const auto shards = names->project.shards_of(uri_from_path(state->normalized_path));
+    if (shards.empty())
+        return names;
+    const auto& file = names->project.file(shards.front());
+    std::vector<Unread> unread{{.uri = file.uri,
+                                .again = {},
+                                .left = {},
+                                .open = state,
+                                .graph = file.graph,
+                                .projects = file.projects}};
+    auto files = read_all_again(
+        unread, name, names->project, states, extra,
+        [&](const std::string& of, const std::string& text) { return make_state(of, text); });
+    return files.empty() ? names : std::make_shared<ProjectNames>(std::move(files), *names);
+}
 
 bool Analyzer::expand_macros(std::vector<names::File>& files,
                              const std::vector<std::shared_ptr<const DocumentState>>& states,
@@ -1528,8 +1582,6 @@ std::vector<std::shared_ptr<const DocumentState>> Analyzer::parsed_buffers_locke
 }
 
 struct Analyzer::RenameTarget {
-    /// Where the name asked about is declared: the first of what it means.
-    Location declared;
     /// What `found` points into.
     std::shared_ptr<ProjectNames> names;
     names::Resolver::References found;
@@ -1601,10 +1653,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     if (!target)
         return {};
     const auto& name = target->name;
-    for (const auto& ref : get_dynamic_index(*state).macro_references)
-        if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col)
-            return find_macro_references(uri, name, include_declaration, this_file_only,
-                                         rename_refusal);
+    if (is_macro_name(*state, *target))
+        return find_macro_references(uri, name, include_declaration, this_file_only,
+                                     rename_refusal);
 
     // A buffer being parsed again has no tree yet.  Without the name in it, it
     // still can tell what the others mean: what it `include`s, imports, inherits.
@@ -1651,6 +1702,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                std::ranges::binary_search((*extra)[it->second].index->unlisted_names, wanted);
     };
 
+    const auto parse = [&](const std::string& of, const std::string& text) {
+        return make_state(of, text);
+    };
     // What the parse of a file did not look at is read again, another way.
     std::vector<Unread> unread, too_many;
     AllNotFollowed lead_to_it;
@@ -1741,26 +1795,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             unread.resize(kMaxFilesReadAgain);
         }
     }
-    std::mutex defining;
-    std::optional<MacroDefinitions> definitions;
-    in_parallel(unread.size(), [&](size_t i) {
-        read_again(
-            unread[i], name,
-            [&](const std::string& of, const std::string& text) { return make_state(of, text); },
-            [&](names::File file) {
-                const std::lock_guard<std::mutex> one_at_a_time(defining);
-                if (!definitions)
-                    definitions.emplace(names_of_all->project.files(), states, *extra);
-                definitions->find({&file});
-                return definitions->of(file);
-            });
-    });
-    if (std::ranges::any_of(unread, [](const Unread& each) { return !each.again.empty(); })) {
-        auto files = names_of_all->project.files();
-        for (auto& each : unread)
-            std::ranges::move(each.again, std::back_inserter(files));
+    if (auto files = read_all_again(unread, name, names_of_all->project, states, *extra, parse);
+        !files.empty())
         names_of_all = std::make_shared<ProjectNames>(std::move(files), *names_of_all);
-    }
     const std::lock_guard<std::mutex> one_at_a_time(names_of_all->mutex);
     const auto& project = names_of_all->project;
     auto& resolver = names_of_all->resolver;
@@ -1779,55 +1816,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                               "); not renaming it, because that use may have to change too";
     };
 
-    const std::string undeclared = "no file declares what stands before it";
-
-    // What the name under the cursor means.
-    std::vector<names::DeclRef> meant;
-    bool written = false;
-    const auto at_cursor = [&](const auto& each) {
-        return each.line == target->line + 1 && each.col == target->col;
-    };
-    for (const bool again : {false, true}) {
-        if (written)
-            break;
-        for (const auto shard : project.shards_of(own_uri)) {
-            const auto& file = project.file(shard);
-            if (file.again != again)
-                continue;
-            const auto& graph = *file.graph;
-            const auto id = graph.find(name);
-            const auto [first, last] = graph.declared(id);
-            for (const auto* decl = first; decl != last; ++decl)
-                if (at_cursor(*decl) && graph.files[decl->file] == own_uri) {
-                    meant.push_back({shard, uint32_t(decl - graph.decls.data())});
-                    written = true;
-                }
-        }
-        if (written)
-            break;
-        // Of `.clk,` the signal here, which is what the cursor's own file declares.
-        for (const auto form :
-             {names::Form::Plain, names::Form::ImplicitPortValue, names::Form::ImplicitPortName}) {
-            for (const auto shard : project.shards_of(own_uri)) {
-                const auto& file = project.file(shard);
-                if (file.again != again)
-                    continue;
-                const auto [first, last] = file.graph->used(file.graph->find(name));
-                for (const auto* use = first; use != last; ++use) {
-                    if (!at_cursor(*use) || use->form != form)
-                        continue;
-                    written = true;
-                    const auto answer = resolver.resolve(shard, *use);
-                    if (answer.kind == names::Meaning::Unknown || answer.undeclared)
-                        cannot_tell(name, own_uri, use->line,
-                                    answer.undeclared ? undeclared : answer.why);
-                    meant.insert(meant.end(), answer.decls.begin(), answer.decls.end());
-                }
-            }
-            if (!meant.empty())
-                break;
-        }
-    }
+    // Of `.clk,` the signal here, which is what the cursor's own file declares.
+    auto [meant, written, doubt] = meaning_at(
+        project, resolver, own_uri, *target,
+        {names::Form::Plain, names::Form::ImplicitPortValue, names::Form::ImplicitPortName});
+    if (!doubt.empty())
+        cannot_tell(name, own_uri, target->line + 1, doubt);
     if (meant.empty())
         return {};
 
@@ -1837,15 +1831,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto path_of = [&](names::DeclRef decl) {
         return path_from_file_uri(std::string(project.uri(decl)));
     };
-    const auto& declared = project.decl(meant.front());
-    const Location declared_at{opened_as(project.uri(meant.front())), declared.line - 1,
-                               declared.col, declared.line - 1,
-                               declared.col + lsp_column_width(name)};
     add_twins(meant, name, project, filter);
     const auto found = resolver.references(meant, this_file_only ? own_uri : std::string_view{});
     if (renamed)
         *renamed = std::make_shared<RenameTarget>(RenameTarget{
-            declared_at, names_of_all, found, {}, {}, lead_to_it.outside});
+            names_of_all, found, {}, {}, lead_to_it.outside});
 
     auto projects = filter.projects_of(own_uri);
     for (const auto& decl : meant) {
@@ -1944,7 +1934,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 return writes_unread(file, owner);
             };
             if (filter.admits(file.uri, projects) && std::ranges::any_of(owners, names_owner))
-                cannot_tell(called, file.uri, each.use->line, undeclared);
+                cannot_tell(called, file.uri, each.use->line, std::string(kUndeclaredReceiver));
         }
         for (const auto& each : of.doubts) {
             const auto& file = project.file(each.shard);
@@ -2055,12 +2045,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     sort_places(result);
     return result;
-}
-
-std::optional<Location> Analyzer::declaration_of(const std::string& uri, int line, int col) const {
-    std::shared_ptr<RenameTarget> target;
-    find_references(uri, line, col, true, /*this_file_only=*/true, nullptr, &target);
-    return target ? std::optional(target->declared) : std::nullopt;
 }
 
 bool Analyzer::read_again_what_changed() {
