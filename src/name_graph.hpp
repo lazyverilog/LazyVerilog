@@ -39,6 +39,7 @@ enum class ExprKind : uint8_t {
     Scope,        ///< the struct or union written here; `base` is its scope
     AnyInterface, ///< of a port `interface p`: which is said where it is connected
     Builtin,      ///< `int`, `logic [3:0]`, a literal
+    Enum,         ///< the enum written here, the type of its members; `name` is its number
     This,         ///< `base` is Local for `local::this`
     Super,
     Unit,  ///< `$unit`

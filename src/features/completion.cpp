@@ -66,318 +66,7 @@ static std::optional<size_t> include_path_start(const std::string& text, size_t 
     return std::nullopt;
 }
 
-static std::optional<std::string> type_of_value(const SyntaxIndex& index,
-                                                 const std::string& scope,
-                                                 const std::string& name);
 static bool range_contains_offset(const slang::SourceRange& range, size_t offset);
-
-// Read the symbol that appears immediately before a SystemVerilog scope
-// operator (`::`).
-//
-// The simple case is package scope:
-//   uvm_pkg::|
-//          ^^ pos points just before the first ':', so the answer is uvm_pkg.
-//
-// A class scope expression can be parameterized:
-//   uvm_config_db#(uvm_object)::|
-//                            ^^ skip the balanced #( ... ) suffix first,
-//                               then read the base class name.
-//
-// We intentionally return only the base identifier.  The current syntax index
-// stores class declarations by un-specialized name (`uvm_config_db`) rather
-// than by every possible parameter specialization, which is exactly what LSP
-// completion needs for static members.
-static std::string syntax_scope_base_name(const slang::syntax::NameSyntax& name) {
-    using namespace slang::syntax;
-
-    // Package names and ordinary class names:
-    //   uvm_pkg::
-    //   my_class::
-    if (const auto* id = name.as_if<IdentifierNameSyntax>())
-        return std::string(id->identifier.valueText());
-
-    // Parameterized class names:
-    //   uvm_config_db#(uvm_object)::
-    //
-    // Slang parses the whole left side as ClassNameSyntax, so extracting the
-    // `identifier` token gives the unspecialized class declaration name that
-    // our SyntaxIndex stores (`uvm_config_db`).
-    if (const auto* cls = name.as_if<ClassNameSyntax>())
-        return std::string(cls->identifier.valueText());
-
-    // System / keyword / selected names are not the primary target here, but
-    // they are real NameSyntax forms. Returning their syntax-owned token text
-    // keeps this helper syntactic instead of re-parsing the source string.
-    if (const auto* sys = name.as_if<SystemNameSyntax>())
-        return std::string(sys->systemIdentifier.valueText());
-    if (const auto* kw = name.as_if<KeywordNameSyntax>())
-        return std::string(kw->keyword.valueText());
-    if (const auto* sel = name.as_if<IdentifierSelectNameSyntax>())
-        return std::string(sel->identifier.valueText());
-
-    // For nested scope forms, e.g. pkg::cls::, the current completion provider
-    // can only consume one scope key. The useful base for static member lookup
-    // is the right-most name of the already-parsed left side (`cls`).
-    if (const auto* scoped = name.as_if<ScopedNameSyntax>())
-        return syntax_scope_base_name(*scoped->right);
-
-    return {};
-}
-
-// Split a dotted receiver into the name that has a declaration and the field
-// hops that follow it:
-//
-//   reg2hw          -> base "reg2hw", hops {}
-//   reg2hw.ctrl     -> base "reg2hw", hops {"ctrl"}
-//   pkg::cfg.ctrl   -> base "cfg",    hops {"ctrl"}
-//
-// Only `.` extends a chain.  `::` is scope qualification, not member access, so
-// it restarts the base instead of contributing a hop -- otherwise `pkg::cfg.`
-// would try to read `cfg` as a field of `pkg`.
-static bool syntax_dot_chain(const slang::syntax::NameSyntax& name, std::string& base,
-                             std::vector<std::string>& hops) {
-    using namespace slang::syntax;
-
-    if (const auto* scoped = name.as_if<ScopedNameSyntax>()) {
-        if (scoped->separator.kind == slang::parsing::TokenKind::Dot && scoped->left &&
-            scoped->right) {
-            if (!syntax_dot_chain(*scoped->left, base, hops))
-                return false;
-            auto hop = syntax_scope_base_name(*scoped->right);
-            if (hop.empty())
-                return false;
-            hops.push_back(std::move(hop));
-            return true;
-        }
-    }
-
-    base = syntax_scope_base_name(name);
-    hops.clear();
-    return !base.empty();
-}
-
-static std::optional<std::string>
-syntax_scope_base_before_double_colon(const slang::syntax::SyntaxTree& tree,
-                                      size_t cursor_offset) {
-    using namespace slang;
-    using namespace slang::syntax;
-
-    struct SeparatorVisitor : public SyntaxVisitor<SeparatorVisitor> {
-        size_t cursor_offset;
-        size_t best_start{0};
-        size_t best_end{0};
-
-        explicit SeparatorVisitor(size_t cursor_offset) : cursor_offset(cursor_offset) {}
-
-        void visitToken(slang::parsing::Token token) {
-            if (token && !token.isMissing() &&
-                token.kind == parsing::TokenKind::DoubleColon &&
-                token.location().valid()) {
-                const size_t start = token.location().offset();
-                const size_t end = start + token.rawText().size();
-                if (end == cursor_offset && end >= best_end) {
-                    best_start = start;
-                    best_end = end;
-                }
-            }
-        }
-    };
-
-    SeparatorVisitor separator(cursor_offset);
-    tree.root().visit(separator);
-    if (separator.best_end == 0)
-        return std::nullopt;
-
-    struct NameVisitor : public SyntaxVisitor<NameVisitor> {
-        size_t separator_start;
-        size_t best_name_end{0};
-        std::optional<std::string> result;
-
-        explicit NameVisitor(size_t separator_start) : separator_start(separator_start) {}
-
-        void consider(const NameSyntax& node) {
-            const auto range = node.sourceRange();
-            if (!range.start().valid() || !range.end().valid())
-                return;
-
-            const size_t end = range.end().offset();
-            if (end <= separator_start && end >= best_name_end) {
-                auto base = syntax_scope_base_name(node);
-                if (!base.empty()) {
-                    best_name_end = end;
-                    result = std::move(base);
-                }
-            }
-        }
-
-        void handle(const IdentifierNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const ClassNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const ScopedNameSyntax& node) {
-            // ScopedNameSyntax handles ordinary pkg::name expressions.  The
-            // generic nearest-name pass is still useful because incomplete
-            // parameterized static scopes can be parsed as a ClassNameSyntax
-            // followed by a DoubleColon token rather than as a ScopedNameSyntax.
-            consider(node);
-
-            const auto sep = node.separator;
-            if (sep && !sep.isMissing() &&
-                sep.kind == parsing::TokenKind::DoubleColon &&
-                sep.location().valid()) {
-                const size_t start = sep.location().offset();
-                if (start == separator_start) {
-                    auto base = syntax_scope_base_name(*node.left);
-                    if (!base.empty()) {
-                        best_name_end = separator_start;
-                        result = std::move(base);
-                    }
-                }
-            }
-
-            visitDefault(node);
-        }
-
-        void handle(const SystemNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const KeywordNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const IdentifierSelectNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-    };
-
-    NameVisitor names(separator.best_start);
-    tree.root().visit(names);
-    return names.result;
-}
-
-static std::optional<std::string> text_scope_base_before_double_colon(const std::string& text,
-                                                                      size_t pos) {
-    // Slang can fail to build a useful ScopedNameSyntax for edit snapshots like
-    // `uvm_pkg::|` where the right-hand name is still missing.  Completion is
-    // allowed to use a narrow textual fallback here because `::` is itself the
-    // explicit user request for package/static scope completion; unlike generic
-    // identifier completion, this does not guess a project-wide context from
-    // ordinary typing.
-    if (pos < 2 || text[pos - 1] != ':' || text[pos - 2] != ':')
-        return std::nullopt;
-
-    size_t lhs_end = pos - 2;
-    while (lhs_end > 0 && std::isspace(static_cast<unsigned char>(text[lhs_end - 1])))
-        --lhs_end;
-    if (lhs_end == 0)
-        return std::nullopt;
-
-    size_t scan = lhs_end;
-
-    // Parameterized class static scope:
-    //
-    //     uvm_config_db#(uvm_object)::|
-    //
-    // The project index stores the unspecialized class declaration, so skip a
-    // balanced #( ... ) suffix and return only `uvm_config_db`.
-    if (scan > 0 && text[scan - 1] == ')') {
-        int depth = 0;
-        while (scan > 0) {
-            const char ch = text[scan - 1];
-            --scan;
-            if (ch == ')') {
-                ++depth;
-            } else if (ch == '(') {
-                --depth;
-                if (depth == 0) {
-                    size_t before_paren = scan;
-                    while (before_paren > 0 &&
-                           std::isspace(static_cast<unsigned char>(text[before_paren - 1])))
-                        --before_paren;
-                    if (before_paren > 0 && text[before_paren - 1] == '#') {
-                        scan = before_paren - 1;
-                    } else {
-                        scan = lhs_end;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    while (scan > 0 && std::isspace(static_cast<unsigned char>(text[scan - 1])))
-        --scan;
-
-    const size_t ident_end = scan;
-    while (scan > 0 && is_identifier_char(text[scan - 1]))
-        --scan;
-    if (scan == ident_end)
-        return std::nullopt;
-    return text.substr(scan, ident_end - scan);
-}
-
-// Segment left of the scope base: `my_item` in `my_item::type_id::|`.
-//
-// The base alone is ambiguous whenever a name is declared once per class, which
-// is exactly the shape `type_id` has.  Read textually for the same reason the
-// base fallback above does: `::` is the user's explicit request for scope
-// completion, so this guesses no context from ordinary typing.
-static std::string text_scope_qualifier_before_double_colon(const std::string& text, size_t pos) {
-    if (pos < 2 || text[pos - 1] != ':' || text[pos - 2] != ':')
-        return {};
-
-    size_t scan = pos - 2;
-    while (scan > 0 && std::isspace(static_cast<unsigned char>(text[scan - 1])))
-        --scan;
-    const size_t base_end = scan;
-    while (scan > 0 && is_identifier_char(text[scan - 1]))
-        --scan;
-    if (scan == base_end)
-        return {};
-
-    while (scan > 0 && std::isspace(static_cast<unsigned char>(text[scan - 1])))
-        --scan;
-    if (scan < 2 || text[scan - 1] != ':' || text[scan - 2] != ':')
-        return {};
-    scan -= 2;
-    while (scan > 0 && std::isspace(static_cast<unsigned char>(text[scan - 1])))
-        --scan;
-
-    const size_t qualifier_end = scan;
-    while (scan > 0 && is_identifier_char(text[scan - 1]))
-        --scan;
-    if (scan == qualifier_end)
-        return {};
-    return text.substr(scan, qualifier_end - scan);
-}
-
-struct DotCompletionSyntaxContext {
-    size_t dot_offset{0};
-    std::string base_name;
-    // Field hops written between base_name and the cursor's dot, in order.
-    //
-    //   reg2hw.            -> base_name "reg2hw", member_chain {}
-    //   reg2hw.ctrl.       -> base_name "reg2hw", member_chain {"ctrl"}
-    //
-    // Only the base names a declaration; every hop is a field of the type
-    // resolved so far, so the two cannot be looked up the same way.
-    std::vector<std::string> member_chain;
-    // Set when the receiver is an implicit handle rather than a named value,
-    // i.e. SyntaxKind::ThisHandle or SyntaxKind::SuperHandle.  Those carry no
-    // identifier to look up -- their type comes from the enclosing class -- so
-    // base_name stays empty and the caller resolves the type directly.
-    slang::syntax::SyntaxKind base_handle{slang::syntax::SyntaxKind::Unknown};
-};
 
 // Offset of `token` in the document the user is editing.
 //
@@ -418,131 +107,6 @@ static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTre
     return buffer;
 }
 
-static std::optional<DotCompletionSyntaxContext>
-syntax_dot_context_before_cursor(const slang::syntax::SyntaxTree& tree, size_t cursor_offset) {
-    using namespace slang;
-    using namespace slang::syntax;
-
-    const auto& sm = tree.sourceManager();
-    const auto document_buffer = completion_document_buffer(tree);
-
-    struct DotVisitor : public SyntaxVisitor<DotVisitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID document_buffer;
-        size_t cursor_offset;
-        size_t best_start{0};
-        size_t best_end{0};
-
-        DotVisitor(const slang::SourceManager& sm, slang::BufferID document_buffer,
-                   size_t cursor_offset)
-            : sm(sm), document_buffer(document_buffer), cursor_offset(cursor_offset) {}
-
-        void visitToken(slang::parsing::Token token) {
-            if (token && !token.isMissing() && token.kind == parsing::TokenKind::Dot) {
-                const auto start = completion_original_offset(sm, document_buffer, token.location());
-                if (!start)
-                    return;
-                const size_t end = *start + token.rawText().size();
-                if (end == cursor_offset && end >= best_end) {
-                    best_start = *start;
-                    best_end = end;
-                }
-            }
-        }
-    };
-
-    DotVisitor dots(sm, document_buffer, cursor_offset);
-    tree.root().visit(dots);
-    if (dots.best_end == 0)
-        return std::nullopt;
-
-    struct NameVisitor : public SyntaxVisitor<NameVisitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID document_buffer;
-        size_t dot_start;
-        size_t best_end{0};
-        std::string result;
-        std::vector<std::string> chain;
-        SyntaxKind handle_kind{SyntaxKind::Unknown};
-
-        NameVisitor(const slang::SourceManager& sm, slang::BufferID document_buffer,
-                    size_t dot_start)
-            : sm(sm), document_buffer(document_buffer), dot_start(dot_start) {}
-
-        void consider(const slang::syntax::NameSyntax& node) {
-            // Take the end from the last token rather than from the node range:
-            // an expansion range end cannot be mapped back to the document, but
-            // a token start can, and its raw text gives the width.
-            const auto last = node.getLastToken();
-            if (!last)
-                return;
-            const auto start = completion_original_offset(sm, document_buffer, last.location());
-            if (!start)
-                return;
-            const size_t end = *start + last.rawText().size();
-            if (end != dot_start || end < best_end)
-                return;
-            std::string base;
-            std::vector<std::string> hops;
-            if (!syntax_dot_chain(node, base, hops))
-                return;
-            // `reg2hw.ctrl` and its own `ctrl` child both end at the cursor's
-            // dot.  Keep the outermost match, which is the one that still
-            // carries the hops -- the child alone would look like a receiver
-            // named `ctrl` that no declaration can explain.
-            if (end == best_end && hops.size() < chain.size())
-                return;
-            best_end = end;
-            result = std::move(base);
-            chain = std::move(hops);
-        }
-
-        void handle(const IdentifierNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const IdentifierSelectNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        void handle(const ScopedNameSyntax& node) {
-            consider(node);
-            visitDefault(node);
-        }
-
-        // `this` and `super` parse as KeywordNameSyntax, so they reach the
-        // visitor as names but have no identifier for syntax_scope_base_name()
-        // to return.  Record which handle it is instead; the type comes from
-        // the enclosing class, not from a declaration lookup.
-        void handle(const KeywordNameSyntax& node) {
-            if (node.kind != SyntaxKind::ThisHandle && node.kind != SyntaxKind::SuperHandle) {
-                visitDefault(node);
-                return;
-            }
-            const auto start = completion_original_offset(sm, document_buffer, node.keyword.location());
-            if (start) {
-                const size_t end = *start + node.keyword.rawText().size();
-                if (end == dot_start && end >= best_end) {
-                    best_end = end;
-                    result.clear();
-                    chain.clear();
-                    handle_kind = node.kind;
-                }
-            }
-            visitDefault(node);
-        }
-    };
-
-    NameVisitor names(sm, document_buffer, dots.best_start);
-    tree.root().visit(names);
-    return DotCompletionSyntaxContext{.dot_offset = dots.best_start,
-                                      .base_name = names.result,
-                                      .member_chain = std::move(names.chain),
-                                      .base_handle = names.handle_kind};
-}
-
 static size_t token_start_offset(const slang::parsing::Token& token) {
     if (!token || token.isMissing() || !token.location().valid())
         return SIZE_MAX;
@@ -569,26 +133,6 @@ static bool token_delimited_region_contains(const slang::parsing::Token& open,
     return offset <= close_start;
 }
 
-static std::optional<std::string>
-simple_lhs_name_from_expression(const slang::syntax::ExpressionSyntax& expr) {
-    using namespace slang::syntax;
-
-    if (const auto* id = expr.as_if<IdentifierNameSyntax>())
-        return std::string(id->identifier.valueText());
-
-    // Common assignment LHS forms still have the assigned object as the left
-    // side of the expression:
-    //
-    //   arr[i] = |
-    //
-    // We return `arr`, letting the existing SyntaxIndex value-type lookup infer
-    // the element-compatible base type best-effort.
-    if (const auto* sel = expr.as_if<ElementSelectExpressionSyntax>())
-        return simple_lhs_name_from_expression(*sel->left);
-
-    return std::nullopt;
-}
-
 static bool is_assignment_expression_kind(slang::syntax::SyntaxKind kind) {
     using slang::syntax::SyntaxKind;
     switch (kind) {
@@ -610,61 +154,6 @@ static bool is_assignment_expression_kind(slang::syntax::SyntaxKind kind) {
     default:
         return false;
     }
-}
-
-static std::string infer_assignment_lhs_type_from_syntax(
-    const slang::syntax::SyntaxTree& tree, size_t cursor_offset, const SyntaxIndex& index,
-    const std::string& current_scope) {
-    using namespace slang::syntax;
-
-    struct AssignmentVisitor : public SyntaxVisitor<AssignmentVisitor> {
-        size_t cursor_offset;
-        const SyntaxIndex& index;
-        const std::string& current_scope;
-        size_t best_operator_start{0};
-        std::string result;
-
-        AssignmentVisitor(size_t cursor_offset, const SyntaxIndex& index,
-                          const std::string& current_scope) :
-            cursor_offset(cursor_offset), index(index), current_scope(current_scope) {}
-
-        void handle(const BinaryExpressionSyntax& node) {
-            if (!is_assignment_expression_kind(node.kind)) {
-                visitDefault(node);
-                return;
-            }
-
-            const size_t op_start = token_start_offset(node.operatorToken);
-            const size_t op_end = token_end_offset(node.operatorToken);
-            if (op_start == SIZE_MAX || op_end == SIZE_MAX || op_end > cursor_offset) {
-                visitDefault(node);
-                return;
-            }
-
-            // Use token/node facts rather than scanning source text.  The
-            // cursor can be after a missing RHS (`state = |`), so we do not
-            // require the assignment expression's sourceRange to contain the
-            // cursor.  Instead, choose the nearest assignment operator before
-            // the cursor in the current SyntaxTree.
-            if (op_start < best_operator_start) {
-                visitDefault(node);
-                return;
-            }
-
-            if (auto lhs_name = simple_lhs_name_from_expression(*node.left)) {
-                if (auto lhs_type = type_of_value(index, current_scope, *lhs_name)) {
-                    best_operator_start = op_start;
-                    result = trim_copy(*lhs_type);
-                }
-            }
-
-            visitDefault(node);
-        }
-    };
-
-    AssignmentVisitor visitor(cursor_offset, index, current_scope);
-    tree.root().visit(visitor);
-    return visitor.result;
 }
 
 struct NamedArgumentSyntaxContext {
@@ -1047,125 +536,6 @@ static KeywordContextKind infer_keyword_context(const DocumentState& state, size
     Visitor visitor(offset);
     state.tree->root().visit(visitor);
     return visitor.result;
-}
-
-static std::optional<std::string> type_of_value(const SyntaxIndex& index,
-                                                 const std::string& scope,
-                                                 const std::string& name) {
-    // Single pass: prefer scoped match, keep first unscoped hit as fallback.
-    std::optional<std::string> fallback_value;
-    for (const auto& v : index.values) {
-        if (v.name != name || v.type.empty()) continue;
-        if (!scope.empty() && v.parent_scope == scope) return v.type;
-        if (!fallback_value) fallback_value = v.type;
-    }
-    if (fallback_value) return fallback_value;
-
-    // A field declared on the enclosing class (or one of its base classes)
-    // isn't in index.values -- process_class() files it under
-    // ClassEntry.fields instead. Walk the inheritance chain so a field used
-    // from an inherited method (a common UVM pattern, e.g. `vif` accessed
-    // from a subclass's build_phase) resolves too.
-    if (!scope.empty()) {
-        std::unordered_set<std::string> visited_classes;
-        std::string cls_name = scope;
-        while (!cls_name.empty() && visited_classes.insert(cls_name).second) {
-            const auto it = index.class_by_name.find(cls_name);
-            if (it == index.class_by_name.end())
-                break;
-            const auto& cls = index.classes[it->second];
-            for (const auto& f : cls.fields) {
-                if (f.name == name && !f.type.empty())
-                    return f.type;
-            }
-            cls_name = base_class_lookup_name(cls.base_class);
-        }
-    }
-
-    std::optional<std::string> fallback_inst;
-    for (const auto& inst : index.instances) {
-        if (inst.instance_name != name) continue;
-        if (!scope.empty() && inst.parent_module == scope) return inst.module_name;
-        if (!fallback_inst) fallback_inst = inst.module_name;
-    }
-    return fallback_inst;
-}
-
-static std::string completion_base_type_name(std::string type) {
-    type = trim_copy(std::move(type));
-    if (type.empty())
-        return {};
-    const size_t paren = type.find("#(");
-    if (paren != std::string::npos)
-        type.erase(paren);
-    // A package qualifier has to go before the leading-identifier scan below,
-    // which would otherwise reduce `cfg_pkg::base_cfg` to the package name and
-    // make every class lookup on that type miss.  The scan itself must stay
-    // leading-component so ordinary declarations such as `logic [7:0]` still
-    // reduce to `logic`.
-    if (const size_t scope = type.rfind("::"); scope != std::string::npos)
-        type.erase(0, scope + 2);
-    type = trim_copy(std::move(type));
-    // A virtual interface handle's DataTypeSyntax node text includes the
-    // `virtual` (and optional `interface`) keyword ahead of the interface
-    // name, e.g. `virtual lv_full_if` or `virtual interface lv_full_if`.
-    // Strip those keywords so the identifier scan below lands on the actual
-    // interface name instead of returning "virtual" as the type.
-    for (const std::string_view kw : {"virtual", "interface"}) {
-        if (type.size() > kw.size() && type.compare(0, kw.size(), kw) == 0 &&
-            std::isspace(static_cast<unsigned char>(type[kw.size()]))) {
-            type.erase(0, kw.size());
-            type = trim_copy(std::move(type));
-        }
-    }
-    size_t end = 0;
-    while (end < type.size() && is_identifier_char(type[end]))
-        ++end;
-    return type.substr(0, end);
-}
-
-static std::unordered_set<std::string> enum_members_for_type(const SyntaxIndex& index,
-                                                             const std::string& type) {
-    std::unordered_set<std::string> members;
-    if (type.empty())
-        return members;
-    for (const auto& t : index.typedefs) {
-        if (t.name == type && t.is_enum) {
-            for (const auto& em : t.enum_members)
-                members.insert(em.name);
-            break;
-        }
-    }
-    return members;
-}
-
-static std::unordered_set<std::string> value_names_for_type(const SyntaxIndex& index,
-                                                            const CompletionContext& ctx) {
-    std::unordered_set<std::string> names;
-    if (ctx.expected_type.empty())
-        return names;
-
-    const std::string expected = completion_base_type_name(ctx.expected_type);
-    if (expected.empty())
-        return names;
-
-    for (const auto& v : index.values) {
-        if (v.name.empty() || v.type.empty())
-            continue;
-        if (!ctx.current_scope_name.empty() && !v.parent_scope.empty() &&
-            v.parent_scope != ctx.current_scope_name &&
-            !index.package_names.count(v.parent_scope))
-            continue;
-
-        if (completion_base_type_name(v.type) == expected)
-            names.insert(v.name);
-    }
-    return names;
-}
-
-static void append_set(std::unordered_set<std::string>& dst,
-                       std::unordered_set<std::string> src) {
-    dst.insert(std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
 }
 
 static void dedupe_completion_items(std::vector<lsCompletionItem>& items) {
@@ -1590,259 +960,6 @@ current_file_class_name_items_from_ast(const DocumentState& state) {
     return items;
 }
 
-static std::optional<std::string> field_type_in_shard_hierarchy(const SyntaxIndex& index,
-                                                                std::string class_name,
-                                                                const std::string& field_name,
-                                                                std::string* declarer = nullptr);
-
-struct CurrentFileClassBase {
-    bool declared_here{false}; // the class itself is declared in this file
-    std::string base;          // its extends clause, empty when it has none
-    std::string written;       // the same as written, `vend::agent #(T)`
-};
-
-/// What this file's AST says about @p class_name and its immediate base.
-///
-/// Both facts are reported because callers need to tell "this file does not
-/// declare the class" apart from "it declares it with no base"; collapsing them
-/// into one empty string loses the distinction that decides whether the shard
-/// layer should take over.
-/// Of two classes of that name, the one around @p offset, else the last.
-static CurrentFileClassBase current_file_class_base(const DocumentState& state,
-                                                    std::string_view class_name,
-                                                    size_t offset = std::string::npos) {
-    CurrentFileClassBase info;
-    if (!state.tree || class_name.empty())
-        return info;
-    using namespace slang::syntax;
-
-    struct ClassBaseVisitor : SyntaxVisitor<ClassBaseVisitor> {
-        std::string_view class_name;
-        size_t offset;
-        CurrentFileClassBase& info;
-        bool around{false};
-        ClassBaseVisitor(std::string_view class_name, size_t offset, CurrentFileClassBase& info)
-            : class_name(class_name), offset(offset), info(info) {}
-        void handle(const ClassDeclarationSyntax& node) {
-            if (std::string_view(node.name.valueText()) != class_name) {
-                visitDefault(node);
-                return;
-            }
-            if (around)
-                return;
-            around = range_contains_offset(node.sourceRange(), offset);
-            if (around)
-                info = {};
-            info.declared_here = true;
-            if (node.extendsClause) {
-                info.written = current_ast_decl_text(*node.extendsClause->baseName);
-                info.base = completion_base_type_name(info.written);
-            }
-        }
-    } visitor(class_name, offset, info);
-
-    state.tree->root().visit(visitor);
-    return info;
-}
-
-/// A base class this file does not declare, and where its name is written.
-struct ClassWrittenHere {
-    std::string written;             // `vend::agent #(T)`
-    std::vector<std::string> scopes; // the classes and package around it, innermost first
-    int line{0};                     // 1-based
-    int col{0};                      // 0-based
-};
-
-/// The classes this file declares, and which of them a class extends.
-///
-/// A base is followed to the declaration its `extends` names, not by the bare
-/// name: in `class agent extends vend::agent` that name is the class's own.
-class CurrentFileClasses {
-  public:
-    using Class = slang::syntax::ClassDeclarationSyntax;
-
-    explicit CurrentFileClasses(const slang::syntax::SyntaxTree& tree)
-        : sm_(tree.sourceManager()) {
-        using namespace slang::syntax;
-        struct Collector : SyntaxVisitor<Collector> {
-            std::unordered_map<std::string_view, std::vector<const Class*>>& by_name;
-            explicit Collector(decltype(by_name) by_name) : by_name(by_name) {}
-            void handle(const ClassDeclarationSyntax& node) {
-                by_name[node.name.valueText()].push_back(&node);
-                visitDefault(node); // nested classes
-            }
-            void handle(const FunctionDeclarationSyntax&) {} // a body declares no class
-        } collector(by_name_);
-        tree.root().visit(collector);
-    }
-
-    std::vector<const Class*> named(std::string_view name) const {
-        const auto it = by_name_.find(name);
-        return it == by_name_.end() ? std::vector<const Class*>{} : it->second;
-    }
-
-    /// The class @p name around @p offset; the last of that name for a method
-    /// written outside its class.
-    const Class* enclosing(std::string_view name, size_t offset) const {
-        const auto candidates = named(name);
-        for (const auto* cls : candidates)
-            if (range_contains_offset(cls->sourceRange(), offset))
-                return cls;
-        return candidates.empty() ? nullptr : candidates.back();
-    }
-
-    /// @p found and the bases this file declares for them, each once, bases
-    /// first.  Ends on a cycle of bases.  @p elsewhere receives the bases it
-    /// does not declare.
-    std::vector<const Class*> with_bases(std::vector<const Class*> found,
-                                         std::vector<ClassWrittenHere>& elsewhere) const {
-        std::unordered_set<const Class*> visited(found.begin(), found.end());
-        for (size_t i = 0; i < found.size(); ++i)
-            for (const auto* base : bases_of(*found[i], elsewhere))
-                if (visited.insert(base).second)
-                    found.push_back(base);
-        std::reverse(found.begin(), found.end());
-        return found;
-    }
-
-    /// More than one only for an unqualified name whose scope this file cannot
-    /// tell: every class of that name counts.
-    std::vector<const Class*> bases_of(const Class& cls,
-                                       std::vector<ClassWrittenHere>& elsewhere) const {
-        using namespace slang::syntax;
-        if (!cls.extendsClause)
-            return {};
-        const NameSyntax& written = *cls.extendsClause->baseName;
-        const auto candidates = named(syntax_scope_base_name(written));
-        const auto in_scope = [&](auto&& matches) -> const Class* {
-            for (const auto* candidate : candidates)
-                if (matches(scope_of(*candidate)))
-                    return candidate;
-            return nullptr;
-        };
-        const auto in_unit = [&](std::string_view name) {
-            return in_scope([&](const SyntaxNode* s) { return s && scope_name(*s) == name; });
-        };
-        const auto not_here = [&] {
-            const auto loc = cls.name.location();
-            const bool at = loc.valid() && !sm_.isMacroLoc(loc);
-            elsewhere.push_back({current_ast_decl_text(written), scopes_around(cls),
-                                 at ? static_cast<int>(sm_.getLineNumber(loc)) : 0,
-                                 at ? static_cast<int>(sm_.getColumnNumber(loc)) - 1 : 0});
-        };
-
-        const auto* scoped = written.as_if<ScopedNameSyntax>();
-        const bool in_file_scope = scoped && scoped->left->kind == SyntaxKind::UnitScope;
-        if (scoped && !in_file_scope) {
-            if (const auto* base = in_unit(syntax_scope_base_name(*scoped->left)))
-                return {base};
-            not_here();
-            return {};
-        }
-        // Outwards, an import of a scope before the scope around it (LRM 26.3).
-        // Once a scope may hold the name out of this walk's sight, a class
-        // further out is only one candidate.
-        bool unsure = false;
-        const SyntaxNode* scope = &cls;
-        do {
-            scope = scope_of(*scope);
-            if (in_file_scope && scope)
-                continue;
-            if (const auto* base = in_scope([&](const SyntaxNode* s) { return s == scope; }))
-                return unsure ? candidates : std::vector{base};
-            if (!scope)
-                break;
-            if (const auto* outer = scope->as_if<Class>())
-                unsure = unsure || outer->extendsClause; // the outer class may inherit it
-            for (const auto& [package, explicit_import] :
-                 imports_of(*scope, cls.name, syntax_scope_base_name(written))) {
-                if (const auto* base = in_unit(package))
-                    return {base};
-                if (explicit_import) {
-                    not_here();
-                    return {};
-                }
-                unsure = true;
-            }
-        } while (scope);
-        not_here();
-        return in_file_scope ? std::vector<const Class*>{} : candidates;
-    }
-
-    /// The classes and the package, module or block around @p node, innermost
-    /// first.
-    static std::vector<std::string> scopes_around(const slang::syntax::SyntaxNode& node) {
-        std::vector<std::string> names;
-        for (const auto* scope = scope_of(node); scope; scope = scope_of(*scope))
-            if (const auto name = scope_name(*scope); !name.empty())
-                names.emplace_back(name);
-        return names;
-    }
-
-  private:
-    /// The package, module, generate block or class @p node is declared in,
-    /// null at file level.
-    static const slang::syntax::SyntaxNode* scope_of(const slang::syntax::SyntaxNode& node) {
-        const slang::syntax::SyntaxNode* scope = node.parent;
-        while (scope && !scope->as_if<slang::syntax::ModuleDeclarationSyntax>() &&
-               !scope->as_if<slang::syntax::GenerateBlockSyntax>() && !scope->as_if<Class>())
-            scope = scope->parent;
-        return scope;
-    }
-
-    /// Empty for a generate block: no name reaches a class in one.
-    static std::string_view scope_name(const slang::syntax::SyntaxNode& scope) {
-        if (const auto* mod = scope.as_if<slang::syntax::ModuleDeclarationSyntax>())
-            return mod->header->name.valueText();
-        const auto* cls = scope.as_if<Class>();
-        return cls ? cls->name.valueText() : std::string_view{};
-    }
-
-    /// The packages the imports of @p scope written before @p before bring
-    /// @p name from, an explicit import (true) before a wildcard.
-    std::vector<std::pair<std::string_view, bool>>
-    imports_of(const slang::syntax::SyntaxNode& scope, const slang::parsing::Token& before,
-               std::string_view name) const {
-        using namespace slang::syntax;
-        std::vector<std::pair<std::string_view, bool>> found;
-        const auto add = [&](const PackageImportDeclarationSyntax& import) {
-            if (!sm_.isBeforeInCompilationUnit(import.keyword.location(), before.location())
-                     .value_or(true))
-                return;
-            for (const auto* item : import.items) {
-                const bool wildcard = item->item.kind == slang::parsing::TokenKind::Star;
-                if (wildcard || item->item.valueText() == name)
-                    found.emplace_back(item->package.valueText(), !wildcard);
-            }
-        };
-        const auto add_members = [&](const SyntaxList<MemberSyntax>& members) {
-            for (const auto* member : members)
-                if (const auto* import =
-                        member ? member->as_if<PackageImportDeclarationSyntax>() : nullptr)
-                    add(*import);
-        };
-        if (const auto* mod = scope.as_if<ModuleDeclarationSyntax>()) {
-            for (const auto* import : mod->header->imports)
-                add(*import);
-            add_members(mod->members);
-        } else if (const auto* block = scope.as_if<GenerateBlockSyntax>()) {
-            add_members(block->members);
-        }
-        std::stable_partition(found.begin(), found.end(),
-                              [](const auto& import) { return import.second; });
-        return found;
-    }
-
-    const slang::SourceManager& sm_;
-    std::unordered_map<std::string_view, std::vector<const Class*>> by_name_;
-};
-
-/// What the live tree says about a member access on a class.
-struct CurrentFileReceiver {
-    bool is_class{false};                    // this file declares the receiver's class
-    std::vector<ClassWrittenHere> elsewhere; // bases it does not declare
-};
-
 static void append_current_file_imported_package_items(const DocumentState& state,
                                                        const CompletionContext& ctx,
                                                        std::vector<lsCompletionItem>& items) {
@@ -1851,39 +968,16 @@ static void append_current_file_imported_package_items(const DocumentState& stat
     std::unordered_set<std::string> imported_pkgs;
     std::unordered_set<std::string> wildcard_pkgs;
     std::unordered_set<std::string> explicit_symbols;
+    for (const auto& import : ctx.visible_imports) {
+        if (!import_in_effect_at(import, ctx.line + 1, ctx.col))
+            continue;
+        imported_pkgs.insert(import.package_name);
+        if (import.wildcard)
+            wildcard_pkgs.insert(import.package_name);
+        else
+            explicit_symbols.insert(import.symbol_name);
+    }
     using namespace slang::syntax;
-    struct ImportVisitor : SyntaxVisitor<ImportVisitor> {
-        std::unordered_set<std::string>& pkgs;
-        std::unordered_set<std::string>& wildcard_pkgs;
-        std::unordered_set<std::string>& symbols;
-        int cursor_line;
-        const slang::SourceManager& sm;
-        ImportVisitor(std::unordered_set<std::string>& pkgs,
-                      std::unordered_set<std::string>& wildcard_pkgs,
-                      std::unordered_set<std::string>& symbols,
-                      int cursor_line,
-                      const slang::SourceManager& sm)
-            : pkgs(pkgs), wildcard_pkgs(wildcard_pkgs), symbols(symbols),
-              cursor_line(cursor_line), sm(sm) {}
-        void handle(const PackageImportDeclarationSyntax& node) {
-            const int import_line =
-                node.keyword.location().valid() ? (int)sm.getFileLineNumber(node.keyword.location()) - 1 : 0;
-            if (import_line > cursor_line)
-                return;
-            for (const auto* item : node.items) {
-                if (!item)
-                    continue;
-                const std::string pkg(item->package.valueText());
-                pkgs.insert(pkg);
-                if (item->item.kind == slang::parsing::TokenKind::Star)
-                    wildcard_pkgs.insert(pkg);
-                else
-                    symbols.insert(std::string(item->item.valueText()));
-            }
-            visitDefault(node);
-        }
-    } iv(imported_pkgs, wildcard_pkgs, explicit_symbols, ctx.line, state.tree->sourceManager());
-    state.tree->root().visit(iv);
     if (imported_pkgs.empty())
         return;
     std::unordered_set<std::string> seen;
@@ -2835,6 +1929,82 @@ static bool completion_context_needs_project_index(CompletionContextKind kind) {
     return false;
 }
 
+/// What an assignment assigns to: a name, 0-based, and how many `[i]` stand behind it.
+struct Assigned {
+    std::pair<int, int> name;
+    int selects{0};
+};
+
+/// Of the assignment whose value, or a branch of `c ? a : b` that is its value, starts
+/// behind the token that ends at @p behind.
+static std::optional<Assigned> assigned_before(const DocumentState& state, size_t behind) {
+    using namespace slang::syntax;
+    if (!state.tree || behind == 0 || std::string_view("=?:").find(state.text[behind - 1]) ==
+                                          std::string_view::npos)
+        return std::nullopt;
+    struct Visitor : SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        slang::BufferID buffer;
+        size_t behind;
+        const ExpressionSyntax* target{nullptr};
+        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t behind)
+            : sm(sm), buffer(buffer), behind(behind) {}
+
+        bool ends_there(const slang::parsing::Token& token) const {
+            return token && !token.isMissing() &&
+                   completion_original_offset(sm, buffer, token.location()) ==
+                       behind - token.rawText().size();
+        }
+        bool branch_starts_there(const ExpressionSyntax& value) const {
+            const auto* choice = value.as_if<ConditionalExpressionSyntax>();
+            return choice && (ends_there(choice->question) || ends_there(choice->colon) ||
+                              branch_starts_there(*choice->left) ||
+                              branch_starts_there(*choice->right));
+        }
+        void handle(const BinaryExpressionSyntax& node) {
+            if (is_assignment_expression_kind(node.kind) &&
+                (ends_there(node.operatorToken) || branch_starts_there(*node.right)))
+                target = node.left;
+            visitDefault(node);
+        }
+    } visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), behind);
+    state.tree->root().visit(visitor);
+
+    Assigned assigned;
+    const auto selected = [&](const ElementSelectSyntax& select) {
+        ++assigned.selects;
+        return select.selector && select.selector->kind == SyntaxKind::BitSelect;
+    };
+    slang::parsing::Token name;
+    for (const SyntaxNode* at = visitor.target; at && !name;) {
+        if (const auto* select = at->as_if<ElementSelectExpressionSyntax>()) {
+            if (!selected(*select->select))
+                return std::nullopt;
+            at = select->left;
+        } else if (const auto* scoped = at->as_if<ScopedNameSyntax>()) {
+            at = scoped->right;
+        } else if (const auto* indexed = at->as_if<IdentifierSelectNameSyntax>()) {
+            for (const auto* select : indexed->selectors)
+                if (!selected(*select))
+                    return std::nullopt;
+            name = indexed->identifier;
+        } else if (const auto* member = at->as_if<MemberAccessExpressionSyntax>()) {
+            name = member->name;
+        } else if (const auto* plain = at->as_if<IdentifierNameSyntax>()) {
+            name = plain->identifier;
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!name || name.isMissing())
+        return std::nullopt;
+    const auto offset = completion_original_offset(visitor.sm, visitor.buffer, name.location());
+    if (!offset)
+        return std::nullopt;
+    assigned.name = place_in(state.text, *offset);
+    return assigned;
+}
+
 /// What stands behind the `.` or `::` the word at @p pos follows, when a value or a
 /// scope does.
 static std::optional<Analyzer::Members> members_before(const std::shared_ptr<const DocumentState>& state,
@@ -2953,9 +2123,6 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
     // Step 1: read the prefix (identifier chars already typed after trigger)
     size_t pos = offset;
     ctx.prefix = backward_read_word(text, pos);
-    if (state.tree)
-        ctx.expected_type = infer_assignment_lhs_type_from_syntax(*state.tree, pos, index,
-                                                                  ctx.current_scope_name);
     // pos now at start of prefix
 
     if (pos == 0) {
@@ -2963,110 +2130,28 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
         return ctx;
     }
 
-    // Step 2: examine the syntax immediately before the prefix.
-
-    // --- foo.bar | or foo.| -----------------------------------------------
-    if (state.tree) {
-        auto dot_ctx = syntax_dot_context_before_cursor(*state.tree, pos);
-        if (dot_ctx) {
-            const size_t dot_offset = dot_ctx->dot_offset;
-            // `this.cfg.` / `super.cfg.`: the handle, then its hops.
-            if (dot_ctx->base_name == "this" || dot_ctx->base_name == "super") {
-                dot_ctx->base_handle = dot_ctx->base_name == "this"
-                                           ? slang::syntax::SyntaxKind::ThisHandle
-                                           : slang::syntax::SyntaxKind::SuperHandle;
-                dot_ctx->base_name.clear();
-            }
-            if (!dot_ctx->base_name.empty()) {
-                // identifier.prefix → MemberAccess
-                ctx.kind = CompletionContextKind::MemberAccess;
-                ctx.scope_name = std::move(dot_ctx->base_name);
-                ctx.member_chain = std::move(dot_ctx->member_chain);
-                return ctx;
-            }
-
-            // this.prefix / super.prefix → MemberAccess on a type we already
-            // know.  `this` is the enclosing class; `super` is deliberately its
-            // base, so that a member the current class overrides still resolves
-            // to the base declaration the user asked for by writing `super`.
-            if (dot_ctx->base_handle == slang::syntax::SyntaxKind::ThisHandle ||
-                dot_ctx->base_handle == slang::syntax::SyntaxKind::SuperHandle) {
-                std::string type = ctx.current_scope_name;
-                std::string written = type;
-                ctx.receiver_is_super =
-                    dot_ctx->base_handle == slang::syntax::SyntaxKind::SuperHandle;
-                if (ctx.receiver_is_super && !type.empty()) {
-                    auto base = current_file_class_base(state, type, offset);
-                    type = std::move(base.base);
-                    written = std::move(base.written);
-                }
-                // Empty for `super.` in a class with no base: nothing to offer.
-                ctx.kind = CompletionContextKind::MemberAccess;
-                ctx.scope_name = std::move(type);
-                ctx.receiver_type = std::move(written);
-                ctx.member_chain = std::move(dot_ctx->member_chain);
-                return ctx;
-            }
-
-            // bare '.' (no preceding identifier) → NamedPort or Parameter.
-            // This is recovered from slang hierarchy-instantiation nodes and
-            // named connection/parameter nodes, not from a backward source
-            // scanner.  If the partial edit is too incomplete for slang to put
-            // the dot under an instantiation, we leave it as ordinary
-            // identifier completion instead of guessing from raw text.
-            if (auto named_arg_ctx = syntax_named_argument_context_at_dot(*state.tree,
-                                                                          dot_offset)) {
-                ctx.kind = named_arg_ctx->kind;
-                ctx.scope_name = std::move(named_arg_ctx->scope_name);
-                ctx.connected_ports = std::move(named_arg_ctx->connected_names);
-                return ctx;
-            }
-        }
-    }
-
-    // Step 3: examine the character(s) just before the prefix for contexts
-    // that do not yet have a robust SyntaxTree recovery path.
+    // Step 2: examine what stands immediately before the prefix.
     const char c1 = text[pos - 1];
 
-    // If the edit is malformed enough that slang does not surface the typed
-    // dot as a Dot token, we can still use the editor trigger location together
-    // with SyntaxTree hierarchy-instantiation nodes to classify named
-    // port/parameter completion.  This intentionally does not scan backward for
-    // module names or previous `.foo(` text; the surrounding instance and used
-    // connections still come from SyntaxTree nodes/tokens.
-    if (c1 == '.' && state.tree) {
-        if (auto named_arg_ctx = syntax_named_argument_context_at_dot(*state.tree, pos - 1)) {
-            ctx.kind = named_arg_ctx->kind;
-            ctx.scope_name = std::move(named_arg_ctx->scope_name);
-            ctx.connected_ports = std::move(named_arg_ctx->connected_names);
-            return ctx;
+    // --- .port | / .param | or value.member | -----------------------------
+    //
+    // members_before() has answered what follows a value.  Nothing but a member or a
+    // named connection stands behind a dot, so without an answer there is none.
+    if (c1 == '.') {
+        ctx.kind = CompletionContextKind::MemberAccess;
+        if (auto named = state.tree ? syntax_named_argument_context_at_dot(*state.tree, pos - 1)
+                                    : std::nullopt) {
+            ctx.kind = named->kind;
+            ctx.scope_name = std::move(named->scope_name);
+            ctx.connected_ports = std::move(named->connected_names);
         }
+        return ctx;
     }
 
-    // --- pkg::sym | / class#(...)::sym | ---------------------------------
-    //
-    // Scope completion is intentionally SyntaxTree-driven.  The raw text has
-    // already been used only to peel off the typed completion prefix; from this
-    // point on the `::` operator and its left-hand scope are found from slang
-    // tokens / NameSyntax nodes.  If slang cannot parse a scope operator at
-    // this edit snapshot, we do not fall back to a backward source scanner.
-    if (state.tree) {
-        ctx.scope_name =
-            syntax_scope_base_before_double_colon(*state.tree, pos).value_or(std::string{});
-        if (ctx.scope_name.empty())
-            ctx.scope_name = text_scope_base_before_double_colon(text, pos).value_or(std::string{});
-        if (!ctx.scope_name.empty()) {
-            ctx.kind = CompletionContextKind::PackageScope;
-            ctx.scope_qualifier = text_scope_qualifier_before_double_colon(text, pos);
-            return ctx;
-        }
-    } else {
-        ctx.scope_name = text_scope_base_before_double_colon(text, pos).value_or(std::string{});
-        if (!ctx.scope_name.empty()) {
-            ctx.kind = CompletionContextKind::PackageScope;
-            ctx.scope_qualifier = text_scope_qualifier_before_double_colon(text, pos);
-            return ctx;
-        }
+    // --- pkg::sym | / class#(...)::sym | : likewise -----------------------
+    if (pos >= 2 && text.compare(pos - 2, 2, "::") == 0) {
+        ctx.kind = CompletionContextKind::PackageScope;
+        return ctx;
     }
 
     // --- `macro_name | ----------------------------------------------------
@@ -3276,6 +2361,9 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
             add_local_names(*shard.index);
 
     std::vector<lsCompletionItem> all_items;
+    std::optional<Assigned> assigned; // where the value of an assignment is typed
+    std::shared_ptr<const DocumentState> assigned_in;
+    std::unordered_set<std::string> expected_names, same_type_names;
     // Inside a class method: each offered name's distance from that class.
     std::unordered_map<std::string, int> member_depth;
 
@@ -3317,6 +2405,13 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         all_items.insert(all_items.end(), std::make_move_iterator(macros.begin()),
                          std::make_move_iterator(macros.end()));
         append_current_file_imported_package_items(state, ctx, all_items);
+        // The previous parse has the assignment too when only its value was typed since.
+        size_t behind = position_to_offset(state.text, line, col);
+        backward_read_word(state.text, behind);
+        backward_skip_ws(state.text, behind);
+        if (parsed.text.compare(0, behind, state.text, 0, behind) == 0)
+            assigned = assigned_before(parsed, behind);
+        assigned_in = &parsed == &state ? snapshot : state.previous_parsed;
         break;
     }
     case CompletionContextKind::MemberAccess:
@@ -3390,19 +2485,16 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         all_items = fallback.provide(ctx, completion_index, dummy);
     }
 
-    auto expected_names = enum_members_for_type(completion_index, ctx.expected_type);
-    auto same_type_names = value_names_for_type(completion_index, ctx);
-    for (const auto& shard : *opened_shards) {
-        if (!shard.index)
-            continue;
-        append_set(expected_names, enum_members_for_type(*shard.index, ctx.expected_type));
-        append_set(same_type_names, value_names_for_type(*shard.index, ctx));
-    }
-    for (const auto* shard : project_shards) {
-        if (!shard)
-            continue;
-        append_set(expected_names, enum_members_for_type(*shard, ctx.expected_type));
-        append_set(same_type_names, value_names_for_type(*shard, ctx));
+    if (assigned) {
+        std::vector<std::string_view> names;
+        for (const auto& item : all_items)
+            names.push_back(item.label);
+        const auto fitting =
+            analyzer.fitting(assigned_in, assigned->name, assigned->selects, names);
+        expected_names.insert(fitting.literals.begin(), fitting.literals.end());
+        same_type_names.insert(fitting.values.begin(), fitting.values.end());
+        for (const auto& literal : fitting.literals)
+            all_items.push_back(make_item(literal, lsCompletionItemKind::EnumMember));
     }
     dedupe_completion_items(all_items);
     rank_and_sort(all_items, ctx, local_names, expected_names, same_type_names, member_depth);

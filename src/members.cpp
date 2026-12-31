@@ -143,11 +143,8 @@ Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const Documen
     return result;
 }
 
-std::optional<Analyzer::Members>
-Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
-                        std::pair<int, int> behind) const {
-    if (!state || !state->tree)
-        return std::nullopt;
+Analyzer::NamesAround
+Analyzer::names_around(const std::shared_ptr<const DocumentState>& state) const {
     std::vector<std::shared_ptr<const DocumentState>> states{state};
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
@@ -158,7 +155,16 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
         inputs = parse_inputs_;
     }
     const auto extra = extra_index_snapshot_ptr();
-    const auto names = project_names(states, extra, inputs, Expand::Known);
+    auto names = project_names(states, extra, inputs, Expand::Known);
+    return {std::move(states), std::move(names)};
+}
+
+std::optional<Analyzer::Members>
+Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
+                        std::pair<int, int> behind) const {
+    if (!state || !state->tree)
+        return std::nullopt;
+    const auto [states, names] = names_around(state);
     const auto& project = names->project;
     ++behind.first; // the uses are 1-based in line
 
@@ -186,5 +192,29 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
         result->super |= of != names::kNone && graph.exprs[of].kind == names::ExprKind::Super;
         add_members(*names, states, found.levels, *result);
     }
+    return result;
+}
+
+Analyzer::Fitting Analyzer::fitting(const std::shared_ptr<const DocumentState>& state,
+                                    std::pair<int, int> name, int selects,
+                                    std::span<const std::string_view> candidates) const {
+    Fitting result;
+    if (!state || !state->tree)
+        return result;
+    const auto names = names_around(state).names;
+    ++name.first; // the uses are 1-based in line
+
+    const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
+    for (const auto shard : names->project.shards_of(uri_from_path(state->normalized_path)))
+        for (const auto& use : names->project.graph(shard).uses) {
+            if (std::pair{use.line, use.col} != name || use.macro != names::kNone)
+                continue;
+            const auto found = names->display.fitting(shard, use, selects, candidates);
+            if (found.literals.empty() && found.values.empty())
+                continue;
+            result.literals.assign(found.literals.begin(), found.literals.end());
+            result.values.assign(found.values.begin(), found.values.end());
+            return result;
+        }
     return result;
 }

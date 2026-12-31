@@ -399,6 +399,59 @@ TEST_CASE("completion: nonblocking assignment prioritizes same-type signals", "[
     CHECK(index_of_label(result, "r_state") < index_of_label(result, "unrelated"));
 }
 
+TEST_CASE("completion: what fits an assignment comes first", "[completion]") {
+    // `zz_*` sorts behind every keyword and system function: only the type puts it first.
+    const auto first = [](const std::string& assignment, const std::string& more = {}) {
+        CompletionEngine engine;
+        Analyzer analyzer;
+        const std::string uri = "file:///tmp/completion_fitting.sv";
+        const std::string before =
+            "package far; typedef enum {zz_far} st_t; endpackage\n"
+            "package near; typedef enum {zz_a, zz_b} st_t; endpackage\n"
+            "module other; import far::*; st_t state; endmodule\n"
+            "module top; import near::*;\n"
+            "  st_t state, zz_next; st_t list [4]; far::st_t away; logic flag;\n"
+            "  enum {zz_red, zz_blue} colour; struct {st_t st; logic l;} rec;\n"
+            "  typedef struct packed {logic l;} rec_t; rec_t whole, zz_whole;\n" +
+            more + "  function void f();\n    ";
+        analyzer.open(uri, before + assignment + ";\n  endfunction\nendmodule\n");
+        const int line = int(std::count(before.begin(), before.end(), '\n'));
+        const auto result =
+            complete_at(engine, analyzer, uri, line, 4 + int(assignment.size()));
+        std::vector<std::string> labels;
+        auto items = result.items;
+        std::ranges::sort(items, {}, [](const auto& item) { return *item.sortText; });
+        for (const auto& item : items) {
+            if (item.label == "state") // fits as well, where it is not what is assigned to
+                continue;
+            if (!item.label.starts_with("zz_"))
+                break;
+            labels.push_back(item.label);
+        }
+        CHECK_FALSE(has_label(result, "zz_far")); // imported elsewhere only
+        return labels;
+    };
+    using Labels = std::vector<std::string>;
+    const Labels states{"zz_a", "zz_b", "zz_next"};
+    CHECK(first("state = ") == states);
+    CHECK(first("state <= ") == states);
+    CHECK(first("state = zz_") == Labels{"zz_a", "zz_b", "zz_next", "zz_whole"});
+    CHECK(first("list[2] = ") == states);
+    CHECK(first("rec.st = ") == states);
+    CHECK(first("state = flag ? ") == states);
+    CHECK(first("state = flag ? zz_a : ") == states);
+    CHECK(first("colour = ") == Labels{"zz_blue", "zz_red"});
+    CHECK(first("whole = ") == Labels{"zz_whole"});
+    // Another type, a type without a name, no assignment, one that has ended.
+    CHECK(first("away = ").empty());
+    CHECK(first("flag = ").empty());
+    CHECK(first("list = ").empty());
+    CHECK(first("state = zz_a; ").empty());
+    CHECK(first("state = zz_a + ").empty());
+    // The nearer declaration of that name is of another type.
+    CHECK(first("state = ", "  function void g(); logic state; endfunction\n") == states);
+}
+
 TEST_CASE("completion: enum assignment respects typed prefix", "[completion]") {
     CompletionEngine engine;
     Analyzer analyzer;
