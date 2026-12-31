@@ -24,7 +24,7 @@ TOP = ("module top;\n"
 SUB = "module sub (b, a);\n  input a;\n  input b;\nendmodule\n"
 COND = "module cond (input a\n`ifdef DFT\n  , input scan\n`endif\n);\nendmodule\n"
 # By name, in the order the body declares them.
-NAMED = "  sub u_sub(\n    .a(a),\n    .b(x)\n  );\n"
+NAMED = "sub u_sub(\n    .a(a),\n    .b(x)\n  );"
 POSITIONAL = "sub u_sub(\n    x,\n    a\n  );"
 
 

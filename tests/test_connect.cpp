@@ -1,12 +1,60 @@
 #include "analyzer.hpp"
 #include "features/connect.hpp"
+#include "lsp_position.hpp"
+#include "string_utils.hpp"
 #include "scaling.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <rapidjson/document.h>
+#include <set>
 #include <string>
 #include <vector>
+
+/// The text of @p uri, of a buffer or on disk, after the WorkspaceEdit @p json;
+/// the error where there is none.  Every edit of a file is of its old text.
+static std::string edited(const Analyzer& analyzer, const std::string& json,
+                          const std::string& uri) {
+    rapidjson::Document result;
+    REQUIRE_FALSE(result.Parse(json.c_str()).HasParseError());
+    REQUIRE(result.IsObject());
+    if (result.HasMember("error"))
+        return result["error"].GetString();
+    std::string text;
+    if (const auto state = analyzer.get_state(uri)) {
+        text = state->text;
+    } else {
+        std::ifstream in(path_from_file_uri(uri), std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const auto& changes = result["changes"];
+    if (!changes.HasMember(uri.c_str()))
+        return text;
+    struct Edit {
+        size_t begin, end;
+        std::string text;
+    };
+    std::vector<Edit> edits;
+    for (const auto& edit : changes[uri.c_str()].GetArray()) {
+        const auto offset = [&](const char* side) {
+            const auto& at = edit["range"][side];
+            return lsp_position_to_byte_offset(text, at["line"].GetInt(), at["character"].GetInt());
+        };
+        edits.push_back({offset("start"), offset("end"), edit["newText"].GetString()});
+    }
+    std::stable_sort(edits.begin(), edits.end(),
+                     [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+    std::string out;
+    size_t at = 0;
+    for (const auto& edit : edits) {
+        REQUIRE(edit.begin >= at); // no two overlap
+        out += text.substr(at, edit.begin - at) + edit.text;
+        at = edit.end;
+    }
+    return out + text.substr(at);
+}
 
 TEST_CASE("connect: reports modules, ports, and hierarchical instances", "[connect]") {
     Analyzer analyzer;
@@ -100,8 +148,9 @@ endmodule
 
     const auto edit = connect_apply_edit_json(analyzer, uri, "top.u_prod", "data",
                                               "top.u_cons", "data", "data_w");
-    CHECK(edit.find(".data(data_w)") != std::string::npos);
-    CHECK(edit.find("logic [7:0] data_w;") != std::string::npos);
+    const auto text = edited(analyzer, edit, uri);
+    CHECK(text.find(".data(data_w)") != std::string::npos);
+    CHECK(text.find("logic [7:0] data_w;") != std::string::npos);
 }
 
 TEST_CASE("connect: wire declaration fallback is scoped to common ancestor module", "[connect]") {
@@ -123,7 +172,7 @@ endmodule
     const auto edit = connect_apply_edit_json(analyzer, uri, "top.u_prod", "data",
                                               "top.u_cons", "data", "data_w");
     CHECK(edit.find("logic data_w;") != std::string::npos);
-    CHECK(edit.find("\"start\":{\"line\":8,\"character\":0},\"end\":{\"line\":8,\"character\":0}},\"newText\":\"logic data_w;\\n\"") != std::string::npos);
+    CHECK(edit.find("\"start\":{\"line\":8,\"character\":0},\"end\":{\"line\":8,\"character\":0}},\"newText\":\"    logic data_w;\\n\"") != std::string::npos);
 }
 
 TEST_CASE("connect: root wire is not inserted into ANSI port list", "[connect]") {
@@ -145,7 +194,7 @@ endmodule
     const auto edit = connect_apply_edit_json(analyzer, uri, "top.u_prod", "data",
                                               "top.u_cons", "data", "data_w");
     CHECK(edit.find("logic data_w;") != std::string::npos);
-    CHECK(edit.find("\"start\":{\"line\":8,\"character\":0},\"end\":{\"line\":8,\"character\":0}},\"newText\":\"logic data_w;\\n\"") != std::string::npos);
+    CHECK(edit.find("\"start\":{\"line\":8,\"character\":0},\"end\":{\"line\":8,\"character\":0}},\"newText\":\"    logic data_w;\\n\"") != std::string::npos);
 }
 
 TEST_CASE("interface: returns shared signal rows and connect edits", "[connect][interface]") {
@@ -173,8 +222,9 @@ endmodule
 
     const auto edit = interface_connect_edit_json(analyzer, uri, "u_prod", "u_cons",
                                                   "ready", "ready", "ready2_w", "logic");
-    CHECK(edit.find(".ready(ready2_w)") != std::string::npos);
-    CHECK(edit.find("logic ready2_w;") != std::string::npos);
+    const auto text = edited(analyzer, edit, uri);
+    CHECK(text.find(".ready(ready2_w)") != std::string::npos);
+    CHECK(text.find("logic ready2_w;") != std::string::npos);
 }
 
 TEST_CASE("interface: declares complete net port types and preserves symbolic dimensions", "[connect][interface]") {
@@ -255,8 +305,9 @@ endmodule
 
     const auto edit = connect_apply_edit_json(analyzer, uri, "top.u_prod", "data",
                                               "top.u_cons", "data", "data$w");
-    CHECK(edit.find("logic [7:0] data$w;") == std::string::npos);
-    CHECK(edit.find(".data(data$w)") != std::string::npos);
+    const auto text = edited(analyzer, edit, uri);
+    CHECK(text.find("logic [7:0] data$w;") == std::string::npos);
+    CHECK(text.find(".data(data$w)") != std::string::npos);
 }
 
 TEST_CASE("interface: AST signal type lookup handles multiline declarations", "[connect][interface]") {
@@ -310,13 +361,14 @@ endmodule
                                               "top.u_b2.u_b", "i_b",
                                               "a_to_b_w",
                                               {"o_a2"}, {"i_b2"});
-    CHECK(edit.find(".o_a(o_a2)") != std::string::npos);
-    CHECK(edit.find(".i_b(i_b2)") != std::string::npos);
-    CHECK(edit.find("output logic [3:0] o_a2") != std::string::npos);
-    CHECK(edit.find("input logic [3:0] i_b2") != std::string::npos);
-    CHECK(edit.find("logic [3:0] a_to_b_w;") != std::string::npos);
-    CHECK(edit.find(".o_a2(a_to_b_w)") != std::string::npos);
-    CHECK(edit.find(".i_b2(a_to_b_w)") != std::string::npos);
+    const auto text = edited(analyzer, edit, uri);
+    CHECK(text.find(".o_a(o_a2)") != std::string::npos);
+    CHECK(text.find(".i_b(i_b2)") != std::string::npos);
+    CHECK(text.find("output logic [3:0] o_a2") != std::string::npos);
+    CHECK(text.find("input logic [3:0] i_b2") != std::string::npos);
+    CHECK(text.find("logic [3:0] a_to_b_w;") != std::string::npos);
+    CHECK(text.find(".o_a2(a_to_b_w)") != std::string::npos);
+    CHECK(text.find(".i_b2(a_to_b_w)") != std::string::npos);
 }
 
 TEST_CASE("connect: same child module under two parents routes through existing boundary ports", "[connect]") {
@@ -348,11 +400,12 @@ endmodule
                                               "memory_top.u_mem2.u_inv", "i",
                                               "data_w",
                                               {"o_data"}, {"i_data"});
-    CHECK(edit.find(".o(o_data)") != std::string::npos);
-    CHECK(edit.find(".i(i_data)") != std::string::npos);
-    CHECK(edit.find(".o_data(data_w)") != std::string::npos);
-    CHECK(edit.find(".i_data(data_w)") != std::string::npos);
-    CHECK(edit.find("logic [3:0] data_w;") != std::string::npos);
+    const auto text = edited(analyzer, edit, uri);
+    CHECK(text.find(".o(o_data)") != std::string::npos);
+    CHECK(text.find(".i(i_data)") != std::string::npos);
+    CHECK(text.find(".o_data(data_w)") != std::string::npos);
+    CHECK(text.find(".i_data(data_w)") != std::string::npos);
+    CHECK(text.find("logic [3:0] data_w;") != std::string::npos);
 }
 
 
@@ -400,11 +453,13 @@ endmodule
                                               "data_w",
                                               {"o_data"}, {"i_data"});
     CHECK(edit.find("lv_connect_closed_memory.sv") != std::string::npos);
-    CHECK(edit.find(".o(o_data)") != std::string::npos);
-    CHECK(edit.find(".i(i_data)") != std::string::npos);
-    CHECK(edit.find(".o_data(data_w)") != std::string::npos);
-    CHECK(edit.find(".i_data(data_w)") != std::string::npos);
-    CHECK(edit.find("logic [3:0] data_w;") != std::string::npos);
+    const auto memory = edited(analyzer, edit, uri_from_path(mem_path));
+    CHECK(memory.find(".o(o_data)") != std::string::npos);
+    CHECK(memory.find(".i(i_data)") != std::string::npos);
+    const auto top = edited(analyzer, edit, uri);
+    CHECK(top.find(".o_data(data_w)") != std::string::npos);
+    CHECK(top.find(".i_data(data_w)") != std::string::npos);
+    CHECK(top.find("logic [3:0] data_w;") != std::string::npos);
 }
 
 TEST_CASE("connect: empty instance receives merged missing port edit", "[connect]") {
@@ -433,9 +488,9 @@ endmodule
                                               "memory_top.u_mem2.u_inv", "i",
                                               "data_w",
                                               {"o_data"}, {"i_data"});
-    CHECK(edit.find("inv u_inv (\\n        .o(o_data),\\n        .i(i_data)\\n    );") != std::string::npos);
-    CHECK(edit.find(".o(o_data));") == std::string::npos);
-    CHECK(edit.find(".i(i_data));") == std::string::npos);
+    CHECK(edited(analyzer, edit, uri)
+              .find("    inv u_inv (\n        .o(o_data),\n        .i(i_data)\n    );\n") !=
+          std::string::npos);
 }
 
 TEST_CASE("connect: typed missing leaf ports are added before instance wiring", "[connect]") {
@@ -505,17 +560,10 @@ endmodule
 
 TEST_CASE("connect: header edits survive a non-ASCII comment in the port list",
           "[connect]") {
-    // Every column Connect reads out of the index -- ModuleEntry::col,
-    // header_semi_col, port_list_close_col -- is an LSP column, and LSP counts
-    // UTF-16 code units rather than bytes.  Slicing the module header with them
-    // as if they were byte offsets agrees only while the header stays ASCII;
-    // one multi-byte character inside the port list is enough to cut in the
-    // wrong place and write the mangled header back.
-    //
-    // The comment sits on the header line itself, ahead of the `)` and the `;`
-    // whose columns get converted -- that is what makes the two units disagree
-    // for this edit.  Its bytes are written as escapes so this file stays ASCII
-    // for compilers that do not default to UTF-8 source encoding.
+    // The edits are LSP positions, which count UTF-16 code units, made from
+    // byte offsets.  The two agree only while the line stays ASCII.  The bytes
+    // are escapes so this file stays ASCII for compilers that do not default to
+    // UTF-8 source encoding.
     const std::string wide = "\xed\x81\xb4\xeb\x9f\xad"; // two 3-byte characters
     const std::string source = "\n"
                                "module leaf(input logic i, output logic o);\n"
@@ -536,26 +584,16 @@ TEST_CASE("connect: header edits survive a non-ASCII comment in the port list",
     const std::string uri = "file:///tmp/connect_non_ascii_header.sv";
     analyzer.open(uri, source);
 
-    // Routing through boundary ports that do not exist yet forces `mid`'s whole
-    // header to be regenerated, which is the slice that used to go wrong.
     const auto edit = connect_apply_edit_json(analyzer, uri,
                                               "top.u_src.u_leaf", "o",
                                               "top.u_dst.u_leaf", "i",
                                               "w",
                                               {"new_out"}, {"new_in"});
 
-    // The comment is carried through the regenerated header intact: not cut
-    // short, not duplicated, and still attached to the port it documents.
-    CHECK(edit.find("new_out") != std::string::npos);
-    CHECK(edit.find("new_in") != std::string::npos);
-    // The original port list survives verbatim, comment bytes included.
-    CHECK(edit.find("input logic clk, /* " + wide + " */ output logic done") !=
+    CHECK(edited(analyzer, edit, uri)
+              .find("module mid (input logic clk, /* " + wide +
+                    " */ output logic done, output logic new_out, input logic new_in);\n") !=
           std::string::npos);
-    // Exactly one copy of the comment: a short slice used to leave the tail
-    // behind in the untouched text as well as in the replacement.
-    const auto first = edit.find(wide);
-    REQUIRE(first != std::string::npos);
-    CHECK(edit.find(wide, first + wide.size()) == std::string::npos);
 }
 
 // ── Declaration-walk cost model ──────────────────────────────────────────────
@@ -640,7 +678,7 @@ endmodule
 
     const auto canonical = connect_apply_edit_json(analyzer, uri, "top.u_prod", "data",
                                                    "top.u_cons", "data", "data_w");
-    REQUIRE(canonical.find(".data(data_w)") != std::string::npos);
+    REQUIRE(edited(analyzer, canonical, uri).find(".data(data_w)") != std::string::npos);
 
     for (const auto* spelling : {"top..u_prod", "top.u_prod."}) {
         const auto edit = connect_apply_edit_json(analyzer, uri, spelling, "data",
@@ -653,4 +691,120 @@ endmodule
     const auto missing = connect_apply_edit_json(analyzer, uri, "top.u_nope", "data",
                                                  "top.u_cons", "data", "data_w");
     CHECK(missing.find("not found") != std::string::npos);
+}
+
+// ── Edits made from the syntax tree ───────────────────────────────────────────
+
+/// A module `top` with @p body after connecting `u_a.o` to `u_b.i` by `w`, or
+/// the error.  Connect and Interface make the same edit.
+static std::string connected(const std::string& body, const std::string& wire = "w") {
+    const std::string leaves = "module a(input logic clk, output pkg::st_t o [2]);\nendmodule\n"
+                               "module b(input logic clk, input pkg::st_t i [2]);\nendmodule\n";
+    const std::string uri = "file:///tmp/connect_syntax_edit.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, "module top;\n" + body + "endmodule\n" + leaves);
+    const auto text = edited(
+        analyzer, connect_apply_edit_json(analyzer, uri, "top.u_a", "o", "top.u_b", "i", wire), uri);
+    CHECK(edited(analyzer,
+                 interface_connect_edit_json(analyzer, uri, "u_a", "u_b", "o", "i", wire, "logic"),
+                 uri) == text);
+    const auto end = text.find("endmodule\n" + leaves);
+    return end == std::string::npos ? text : text.substr(12, end - 12);
+}
+
+TEST_CASE("connect: only the connection changes", "[connect][interface]") {
+    const std::string wire = "  pkg::st_t w [2];\n";
+    // Parentheses and `;` in expressions and comments, two instances on a line.
+    CHECK(connected("  a u_a (.clk(clk), .o(f((x) & y)) /* ); */); b u_b (.clk(clk), .i (/* ) */)\n"
+                    "  ) ; // );\n") ==
+          wire + "  a u_a (.clk(clk), .o(w) /* ); */); b u_b (.clk(clk), .i (w/* ) */)\n"
+                 "  ) ; // );\n");
+    // `.o` connects a signal; `.*` leaves room for more.
+    CHECK(connected("  a u_a (.o, .clk);\n  b u_b (.*);\n") ==
+          wire + "  a u_a (.o(w), .clk);\n  b u_b (.*, .i(w));\n");
+    // A list on lines of its own, with a comment behind the last item.
+    CHECK(connected("  a u_a (\n    .clk (clk) // the clock\n  );\n  b u_b ();\n") ==
+          wire + "  a u_a (\n    .clk (clk), // the clock\n    .o(w)\n  );\n"
+                 "  b u_b (\n      .i(w)\n  );\n");
+}
+
+TEST_CASE("connect: positional connections", "[connect][interface]") {
+    const std::string wire = "  pkg::st_t w [2];\n";
+    CHECK(connected("  a u_a (clk, old);\n  b u_b (clk);\n") ==
+          wire + "  a u_a (clk, w);\n  b u_b (clk, w);\n");
+    CHECK(connected("  a u_a (clk, );\n  b u_b (.clk(clk), .i());\n") ==
+          wire + "  a u_a (clk,w );\n  b u_b (.clk(clk), .i(w));\n");
+}
+
+TEST_CASE("connect: refuses what it cannot edit exactly", "[connect][interface]") {
+    const auto has = [](const std::string& text, const std::string& part) {
+        INFO(text);
+        return text.find(part) != std::string::npos;
+    };
+    CHECK(has(connected("  a u_a (.clk(clk)\n`ifdef X\n    , .o(x)\n`endif\n  );\n  b u_b ();\n"),
+              "cannot connect u_a: "));
+    for (const std::string wire : {"3w", "logic", "w x", ""})
+        CHECK(has(connected("  a u_a ();\n  b u_b ();\n", wire), "is not an identifier"));
+}
+
+TEST_CASE("connect: ports are added in the style of the header", "[connect]") {
+    const auto header = [](const std::string& module) {
+        const std::string uri = "file:///tmp/connect_header.sv";
+        Analyzer analyzer;
+        analyzer.open(uri, module + "module b(input logic [1:0] i);\nendmodule\n"
+                                    "module top;\n  a u_a ();\n  b u_b ();\nendmodule\n");
+        const auto text = edited(
+            analyzer, connect_apply_edit_json(analyzer, uri, "top.u_a", "n", "top.u_b", "i", "w"),
+            uri);
+        const auto end = text.find("module b(");
+        return end == std::string::npos ? text : text.substr(0, end);
+    };
+    CHECK(header("module a;\nendmodule\n") ==
+          "module a(\n    output logic [1:0] n\n);\nendmodule\n");
+    CHECK(header("module a #(parameter P = f(1)) ();\nendmodule\n") ==
+          "module a #(parameter P = f(1)) (\n    output logic [1:0] n\n);\nendmodule\n");
+    CHECK(header("module a (\n  input logic c // );\n);\nendmodule\n") ==
+          "module a (\n  input logic c, // );\n  output logic [1:0] n\n);\nendmodule\n");
+    CHECK(header("module a (c);\n  input c;\nendmodule\n") ==
+          "module a (c, n);\n  output logic [1:0] n;\n  input c;\nendmodule\n");
+    // A parameter is no port.
+    CHECK(header("module a #(parameter n = 1) ();\nendmodule\n").find("is a parameter of 'a'") !=
+          std::string::npos);
+}
+
+TEST_CASE("interface: disconnects, and removes the wire nothing else uses",
+          "[connect][interface]") {
+    const auto disconnected = [](const std::string& body) {
+        const std::string uri = "file:///tmp/interface_disconnect.sv";
+        const std::string leaf = "module s(input logic i, output logic o);\nendmodule\n";
+        Analyzer analyzer;
+        analyzer.open(uri, "module top;\n" + body + "endmodule\n" + leaf);
+        const auto text = edited(
+            analyzer,
+            interface_disconnect_edit_json(analyzer, uri, "u_a", "u_b", "o", "i", "w"), uri);
+        return text.substr(12, text.find("endmodule\n" + leaf) - 12);
+    };
+    const std::string pair = "  s u_a (.o(w));\n  s u_b (.i(w), .o());\n";
+    const std::string open = "  s u_a (.o());\n  s u_b (.i(), .o());\n";
+    CHECK(disconnected("  logic x;\n  logic w;\n" + pair) == "  logic x;\n" + open);
+    // Still used, or perhaps used, or declared together with another.
+    for (const std::string other : {"  assign y = w;\n", "  s u_c (.i(w));\n", "  s u_c (.*);\n",
+                                    "`ifdef X\n  assign y = w;\n`endif\n"})
+        CHECK(disconnected("  logic w;\n" + pair + other) == "  logic w;\n" + open + other);
+    CHECK(disconnected("  logic w, x;\n" + pair) == "  logic w, x;\n" + open);
+    CHECK(disconnected("  logic w = x;\n" + pair) == "  logic w = x;\n" + open);
+}
+
+TEST_CASE("interface: `.clk` shows its signal, and a parameter is no port",
+          "[connect][interface]") {
+    const std::string uri = "file:///tmp/interface_by_name.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, "module top(input logic clk);\n  s #(.P(1)) u_a (.clk);\n"
+                       "  s u_b (.clk(clk));\nendmodule\n"
+                       "module s #(parameter P = 0) (input logic clk);\nendmodule\n");
+    const auto shown = interface_json(analyzer, uri, "u_a", "u_b");
+    CHECK(shown.find("{\"inst1_port\":\"clk\",\"inst2_port\":\"clk\",\"signal\":\"clk\"") !=
+          std::string::npos);
+    CHECK(shown.find("\"P\"") == std::string::npos);
+    CHECK(interface_json(analyzer, uri, "u_a", "nope").find("\"error\"") != std::string::npos);
 }

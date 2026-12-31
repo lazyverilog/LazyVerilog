@@ -1,587 +1,229 @@
 #include "autowire.hpp"
 #include "../design_units.hpp"
 #include "../lsp_position.hpp"
-#include "../string_utils.hpp"
+#include "../syntax_index_shared.hpp"
 #include <algorithm>
-#include <optional>
 #include <set>
-#include <unordered_map>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
-#include <slang/text/SourceManager.h>
 
 using namespace slang;
 using namespace slang::syntax;
+using syntax_edit::ByteRange;
+using syntax_edit::Document;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-static bool is_simple_id(const std::string& s) {
-    if (s.empty())
-        return false;
-    if (!std::isalpha((unsigned char)s[0]) && s[0] != '_')
-        return false;
-    for (char c : s)
-        if (!std::isalnum((unsigned char)c) && c != '_')
-            return false;
-    return true;
-}
-
-// ── AST visitor: collect declared signal names ────────────────────────────────
-
-struct LineRange {
-    int start{0};
-    int end{0};
-};
-
-static bool in_range(int line, LineRange range) {
-    return line >= range.start && line <= range.end;
-}
-
-struct TargetModuleRangeFinder : public SyntaxVisitor<TargetModuleRangeFinder> {
-    const SourceManager& sm;
-    int target_line;
+struct SignalDecl {
     std::string name;
-    LineRange range;
-    BufferID host_buffer{};
-    bool found{false};
-
-    TargetModuleRangeFinder(const SourceManager& sm, int target_line)
-        : sm(sm), target_line(target_line) {}
-
-    void handle(const ModuleDeclarationSyntax& node) {
-        if (found || !node.header)
-            return;
-        LineRange candidate{token_line(sm, node.getFirstToken()), token_line(sm, node.endmodule)};
-        if (target_line >= 0 && !in_range(target_line, candidate))
-            return;
-        name = std::string(node.header->name.valueText());
-        range = candidate;
-        host_buffer = node.getFirstToken().location().buffer();
-        found = true;
-    }
-};
-
-// ── AST visitor: collect declared signal names ────────────────────────────────
-
-struct DeclCollector : public SyntaxVisitor<DeclCollector> {
-    const SourceManager& sm;
-    LineRange range;
-    BufferID host_buffer;
-    std::set<std::string> declared;
-
-    DeclCollector(const SourceManager& sm, LineRange range, BufferID host_buffer)
-        : sm(sm), range(range), host_buffer(host_buffer) {}
-
-    bool in_host_range(const slang::parsing::Token& tok) const {
-        return tok.location().buffer() == host_buffer &&
-               in_range(token_line(sm, tok), range);
-    }
-
-    void handle(const DataDeclarationSyntax& node) {
-        if (!in_host_range(node.getFirstToken()))
-            return;
-        for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-            const auto* d = node.declarators[i];
-            if (d)
-                declared.insert(std::string(d->name.valueText()));
-        }
-        visitDefault(node);
-    }
-    void handle(const NetDeclarationSyntax& node) {
-        if (!in_host_range(node.getFirstToken()))
-            return;
-        for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-            const auto* d = node.declarators[i];
-            if (d)
-                declared.insert(std::string(d->name.valueText()));
-        }
-        visitDefault(node);
-    }
-    void handle(const PortDeclarationSyntax& node) {
-        if (!in_host_range(node.getFirstToken()))
-            return;
-        for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-            const auto* d = node.declarators[i];
-            if (d)
-                declared.insert(std::string(d->name.valueText()));
-        }
-        visitDefault(node);
-    }
-    void handle(const ParameterDeclarationSyntax& node) {
-        if (!in_host_range(node.getFirstToken()))
-            return;
-        for (const auto* declarator : node.declarators) {
-            if (declarator)
-                declared.insert(std::string(declarator->name.valueText()));
-        }
-        visitDefault(node);
-    }
-    void handle(const ImplicitAnsiPortSyntax& node) {
-        if (!in_host_range(node.getFirstToken()))
-            return;
-        if (node.declarator)
-            declared.insert(std::string(node.declarator->name.valueText()));
-        visitDefault(node);
-    }
-};
-
-// ── AST visitor: collect assign LHS signals ───────────────────────────────────
-
-struct AssignLhsCollector : public SyntaxVisitor<AssignLhsCollector> {
-    const SourceManager& sm;
-    LineRange range;
-    BufferID host_buffer;
-    std::vector<std::string> signals;
-
-    AssignLhsCollector(const SourceManager& sm, LineRange range, BufferID host_buffer)
-        : sm(sm), range(range), host_buffer(host_buffer) {}
-
-    void handle(const ContinuousAssignSyntax& node) {
-        if (node.getFirstToken().location().buffer() != host_buffer ||
-            !in_range(token_line(sm, node.getFirstToken()), range))
-            return;
-        for (uint32_t i = 0; i < node.assignments.size(); ++i) {
-            const auto* expr = node.assignments[i];
-            if (!expr)
-                continue;
-            const auto* assign = expr->as_if<BinaryExpressionSyntax>();
-            if (!assign || assign->kind != SyntaxKind::AssignmentExpression)
-                continue;
-            const auto* id = assign->left->as_if<IdentifierNameSyntax>();
-            if (!id)
-                continue;
-            std::string name = std::string(id->identifier.valueText());
-            if (is_simple_id(name))
-                signals.push_back(name);
-        }
-        visitDefault(node);
-    }
-};
-
-// ── AST visitor: collect always_comb LHS signals ─────────────────────────────
-
-struct CombLhsCollector : public SyntaxVisitor<CombLhsCollector> {
-    const SourceManager& sm;
-    LineRange range;
-    BufferID host_buffer;
-    std::vector<std::string> signals;
-    bool in_comb{false};
-
-    CombLhsCollector(const SourceManager& sm, LineRange range, BufferID host_buffer)
-        : sm(sm), range(range), host_buffer(host_buffer) {}
-
-    void handle(const ProceduralBlockSyntax& node) {
-        if (node.getFirstToken().location().buffer() != host_buffer ||
-            !in_range(token_line(sm, node.getFirstToken()), range))
-            return;
-        if (node.kind == SyntaxKind::AlwaysCombBlock) {
-            bool was = in_comb;
-            in_comb = true;
-            visitDefault(node);
-            in_comb = was;
-        } else {
-            visitDefault(node);
-        }
-    }
-    void handle(const BinaryExpressionSyntax& node) {
-        if (in_comb && node.kind == SyntaxKind::AssignmentExpression) {
-            const auto* id = node.left->as_if<IdentifierNameSyntax>();
-            if (id) {
-                std::string name = std::string(id->identifier.valueText());
-                if (is_simple_id(name))
-                    signals.push_back(name);
-            }
-        }
-        visitDefault(node);
-    }
-};
-
-// ── Collect instantiation connections from SyntaxIndex ───────────────────────
-
-struct InstSignal {
-    std::string signal;
+    std::string type;
+    std::string unpacked;
     std::string module_name;
-    std::string type_kw;
-    std::string dimension;
-    int order;
 };
 
-static const PortEntry* port_of(DesignUnits& units, const std::string& module_name,
-                                const std::string& port_name) {
+// ── The missing signals ──────────────────────────────────────────────────────
+
+/// The innermost module on @p line, the first one of the file when negative.
+static const ModuleDeclarationSyntax* module_at(const Document& doc, const SyntaxNode& root,
+                                                int line) {
+    const ByteRange lines{lsp_position_to_byte_offset(doc.text, std::max(line, 0), 0),
+                          lsp_position_to_byte_offset(doc.text, std::max(line, 0) + 1, 0)};
+    const ModuleDeclarationSyntax* found = nullptr;
+    auto visitor = makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
+        const auto range = line < 0 ? std::nullopt : doc.find(node);
+        if (line < 0 ? !found : range && range->overlaps(lines)) {
+            found = &node;
+            self.visitDefault(node);
+        }
+    });
+    root.visit(visitor);
+    return found;
+}
+
+/// The declaration of @p signal, connected to @p port_name of @p module_name.
+/// Nullopt when that port does not drive it.
+static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::string& module_name,
+                                                const std::string& port_name, std::string signal) {
+    SignalDecl decl{std::move(signal), "logic", "", module_name};
     const auto* unit = units.find(module_name);
     if (!unit)
-        return nullptr;
+        return decl;
     const auto it = unit->module->port_by_name.find(port_name);
-    return it == unit->module->port_by_name.end() ? nullptr : &unit->module->ports[it->second];
+    if (it == unit->module->port_by_name.end())
+        return decl;
+    const auto& port = unit->module->ports[it->second];
+    if (!port.direction.empty() && port.direction != "output" && port.direction != "inout")
+        return std::nullopt;
+    decl.unpacked = port.unpacked_dimensions;
+    // `reg` is the older word for the same type.
+    const auto& type = port.signal_decl_type;
+    if (type.starts_with("reg "))
+        decl.type = "logic" + type.substr(3);
+    else if (!type.empty() && type != "reg")
+        decl.type = type;
+    return decl;
 }
 
-static std::vector<NamedPortConn>
-current_ast_instance_connections(const DocumentState& state, LineRange parent_range,
-                                 const std::string& parent_module,
-                                 std::vector<std::string>& module_names) {
-    std::vector<NamedPortConn> connections;
-    if (!state.tree)
-        return connections;
-
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        const SourceManager& sm;
-        LineRange parent_range;
-        const std::string& parent_module;
-        std::vector<NamedPortConn>& connections;
-        std::vector<std::string>& module_names;
-
-        Visitor(const SourceManager& sm, LineRange parent_range, const std::string& parent_module,
-                std::vector<NamedPortConn>& connections, std::vector<std::string>& module_names)
-            : sm(sm), parent_range(parent_range), parent_module(parent_module),
-              connections(connections), module_names(module_names) {}
-
-        void handle(const HierarchyInstantiationSyntax& node) {
-            if (!in_range(token_line(sm, node.getFirstToken()), parent_range))
-                return;
+static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& module,
+                                               DesignUnits& units) {
+    std::vector<SignalDecl> instances, assigns, combs;
+    const auto target = [](const ExpressionSyntax& node) {
+        return node.kind == SyntaxKind::AssignmentExpression
+                   ? simple_identifier_from_expr(node.as<BinaryExpressionSyntax>().left)
+                   : std::string{};
+    };
+    bool in_comb = false;
+    auto visitor = makeSyntaxVisitor(
+        [&](auto&, const HierarchyInstantiationSyntax& node) {
             const std::string module_name(node.type.valueText());
             for (const auto* inst : node.instances) {
-                if (!inst)
-                    continue;
-                for (const auto* conn : inst->connections) {
-                    const auto* named = conn ? conn->as_if<NamedPortConnectionSyntax>() : nullptr;
+                for (const auto* connection : inst->connections) {
+                    const auto* named = connection->as_if<NamedPortConnectionSyntax>();
                     if (!named)
                         continue;
-                    std::string signal = trim_copy(named->expr ? named->expr->toString() : "");
-                    connections.push_back(NamedPortConn{
-                        .port_name = std::string(named->name.valueText()),
-                        .signal_name = std::move(signal),
-                    });
-                    module_names.push_back(module_name);
+                    const std::string port(named->name.valueText());
+                    // `.b` connects the signal of that name.
+                    auto signal = named->openParen ? simple_identifier_from_expr(named->expr) : port;
+                    if (signal.empty())
+                        continue;
+                    if (auto decl = driven_by_port(units, module_name, port, std::move(signal)))
+                        instances.push_back(std::move(*decl));
                 }
             }
-            visitDefault(node);
-        }
-    };
+        },
+        [&](auto&, const ContinuousAssignSyntax& node) {
+            for (const auto* assignment : node.assignments)
+                assigns.push_back({target(*assignment), "logic", "", "__assign__"});
+        },
+        [&](auto& self, const ProceduralBlockSyntax& node) {
+            in_comb = node.kind == SyntaxKind::AlwaysCombBlock;
+            self.visitDefault(node);
+            in_comb = false;
+        },
+        [&](auto& self, const BinaryExpressionSyntax& node) {
+            if (in_comb)
+                combs.push_back({target(node), "logic", "", "__always_comb__"});
+            self.visitDefault(node);
+        },
+        [&](auto& self, const ModuleDeclarationSyntax& node) {
+            if (&node == &module)
+                self.visitDefault(node);
+        });
+    module.visit(visitor);
 
-    Visitor visitor(state.tree->sourceManager(), parent_range, parent_module, connections,
-                    module_names);
-    state.tree->root().visit(visitor);
-    return connections;
-}
-
-static std::vector<InstSignal> collect_inst_signals(const DocumentState& state,
-                                                    DesignUnits& units,
-                                                    const std::string& parent_module,
-                                                    LineRange parent_range) {
-    std::vector<InstSignal> results;
-    std::set<std::string> seen;
-    int order = 0;
-
-    std::vector<std::string> module_names;
-    const auto conns = current_ast_instance_connections(state, parent_range, parent_module,
-                                                        module_names);
-    for (size_t i = 0; i < conns.size(); ++i) {
-        const auto& conn = conns[i];
-        const std::string& module_name = module_names[i];
-            std::string port_name = conn.port_name;
-            std::string signal = conn.signal_name;
-            if (!is_simple_id(signal))
-                continue;
-            if (seen.count(signal))
-                continue;
-
-            std::string direction;
-            std::string type_kw = "logic";
-            std::string dimension;
-
-            const auto* port = port_of(units, module_name, port_name);
-            if (port) {
-                direction = port->direction;
-                auto lb = port->type.find('[');
-                auto rb = port->type.rfind(']');
-                if (lb != std::string::npos && rb != std::string::npos && lb < rb)
-                    dimension = port->type.substr(lb, rb - lb + 1);
-            }
-
-            // Only include output/inout ports
-            if (direction == "input")
-                continue;
-            if (!direction.empty() && direction != "output" && direction != "inout" &&
-                direction != "out" && direction != "Out")
-                continue;
-
-            seen.insert(signal);
-            results.push_back({signal, module_name, type_kw, dimension, order++});
-    }
-    return results;
-}
-
-// ── Find module body range ────────────────────────────────────────────────────
-
-struct InsertionLineFinder : public SyntaxVisitor<InsertionLineFinder> {
-    const SourceManager& sm;
-    LineRange range;
-    BufferID host_buffer;
-    int body_start{0};
-    int end_module{0};
-    int last_decl = -1;
-    int first_inst = -1;
-    int first_proc = -1;
-    bool found_module{false};
-
-    InsertionLineFinder(const SourceManager& sm, LineRange range, BufferID host_buffer)
-        : sm(sm), range(range), host_buffer(host_buffer) {}
-
-    void handle(const ModuleDeclarationSyntax& node) {
-        if (found_module)
-            return;
-        LineRange candidate{token_line(sm, node.getFirstToken()), token_line(sm, node.endmodule)};
-        if (candidate.start != range.start || candidate.end != range.end)
-            return;
-        found_module = true;
-        if (node.header)
-            body_start = token_line(sm, node.header->semi) + 1;
-        end_module = token_line(sm, node.endmodule);
-        visitDefault(node);
-    }
-    void handle(const DataDeclarationSyntax& node) {
-        if (node.getFirstToken().location().buffer() != host_buffer)
-            return;
-        int line = token_line(sm, node.getFirstToken());
-        last_decl = std::max(last_decl, line);
-        visitDefault(node);
-    }
-    void handle(const NetDeclarationSyntax& node) {
-        if (node.getFirstToken().location().buffer() != host_buffer)
-            return;
-        int line = token_line(sm, node.getFirstToken());
-        last_decl = std::max(last_decl, line);
-        visitDefault(node);
-    }
-    void handle(const HierarchyInstantiationSyntax& node) {
-        if (node.getFirstToken().location().buffer() != host_buffer)
-            return;
-        int line = token_line(sm, node.getFirstToken());
-        if (first_inst < 0 || line < first_inst)
-            first_inst = line;
-        visitDefault(node);
-    }
-    void handle(const ProceduralBlockSyntax& node) {
-        if (node.keyword.location().buffer() != host_buffer)
-            return;
-        int line = token_line(sm, node.keyword);
-        if (first_proc < 0 || line < first_proc)
-            first_proc = line;
-        // Deliberately no visitDefault: declarations inside the block body are
-        // not module-level anchors.  See handle(FunctionDeclarationSyntax).
-    }
-
-    // AutoWire inserts module-level declarations, so only module-level
-    // declarations may anchor the insertion point.  Descending into a
-    // subroutine or a generate block made `last_decl` the line of a nested
-    // declaration, and the new nets were then written inside that body:
-    //
-    //     logic [7:0] count;        // the correct anchor
-    //     function automatic f(...);
-    //         logic [7:0] tmp;      // used to win, so nets landed below here
-    //         tmp = count + 1;      // ... which is inside the function
-    //     endfunction
-    //
-    // Skipping these subtrees is also strictly less work than walking them.
-    void handle(const FunctionDeclarationSyntax&) {}
-    void handle(const GenerateBlockSyntax&) {}
-    void handle(const BlockStatementSyntax&) {}
-};
-
-static int find_insertion_line(const DocumentState& state, LineRange range, BufferID host_buffer) {
-    if (!state.tree)
-        return 0;
-    InsertionLineFinder finder(state.tree->sourceManager(), range, host_buffer);
-    state.tree->root().visit(finder);
-    if (finder.last_decl >= 0)
-        return finder.last_decl + 1;
-    if (finder.first_inst >= 0)
-        return finder.first_inst;
-    if (finder.first_proc >= 0)
-        return finder.first_proc;
-    return finder.body_start;
+    auto known = syntax_edit::declared_names(module);
+    std::vector<SignalDecl> result;
+    for (auto* signals : {&instances, &assigns, &combs})
+        for (auto& signal : *signals)
+            if (!signal.name.empty() && known.insert(signal.name).second)
+                result.push_back(std::move(signal));
+    return result;
 }
 
 // ── Format declarations ───────────────────────────────────────────────────────
 
-struct SignalDecl {
-    std::string name;
-    std::string type_kw;
-    std::string dimension;
-    std::string module_name;
-    int order;
-};
-
-static std::string format_one_decl(const SignalDecl& s, size_t max_dim_len) {
-    if (!s.dimension.empty()) {
-        std::string dim_part = s.dimension;
-        while (dim_part.size() < max_dim_len)
-            dim_part += ' ';
-        return s.type_kw + " " + dim_part + " " + s.name + ";";
-    } else if (max_dim_len > 0) {
-        std::string pad(max_dim_len, ' ');
-        return s.type_kw + " " + pad + " " + s.name + ";";
-    } else {
-        return s.type_kw + " " + s.name + ";";
+/// `logic [7:0]` as `logic` and `[7:0]`, which are columns of their own.
+static std::pair<std::string_view, std::string_view> split_packed(std::string_view type) {
+    size_t start = type.size();
+    for (size_t end = start; end > 0 && type[end - 1] == ']';) {
+        int depth = 0;
+        size_t at = end;
+        while (at > 0) {
+            --at;
+            depth += type[at] == ']' ? 1 : type[at] == '[' ? -1 : 0;
+            if (depth == 0)
+                break;
+        }
+        if (depth != 0)
+            break;
+        start = at;
+        end = at;
+        while (end > 0 && std::isspace((unsigned char)type[end - 1]))
+            --end;
     }
+    auto name = type.substr(0, start);
+    while (!name.empty() && std::isspace((unsigned char)name.back()))
+        name.remove_suffix(1);
+    return {name, type.substr(start)};
 }
 
-static std::string format_declarations(std::vector<SignalDecl> signals, const AutowireOptions& options) {
-    if (signals.empty())
-        return {};
+static std::string name_and_dimensions(const SignalDecl& s) {
+    const auto name = syntax_edit::written_name(s.name);
+    return s.unpacked.empty() ? name : name + " " + s.unpacked;
+}
 
-    if (options.sort_by_name) {
-        std::sort(signals.begin(), signals.end(), [](const SignalDecl& a, const SignalDecl& b) {
-            if (a.module_name != b.module_name)
-                return a.module_name < b.module_name;
-            return a.name < b.name;
+static std::string format_one_decl(const SignalDecl& s, size_t type_width, size_t packed_width) {
+    const auto [type, packed] = split_packed(s.type);
+    std::string line(type);
+    line.append(type_width - type.size() + 1, ' ');
+    if (packed_width > 0) {
+        line += packed;
+        line.append(packed_width - packed.size() + 1, ' ');
+    }
+    return line + name_and_dimensions(s) + ";";
+}
+
+static std::vector<std::string> format_declarations(std::vector<SignalDecl> signals,
+                                                    const AutowireOptions& options) {
+    if (options.sort_by_name)
+        std::ranges::sort(signals, {}, [](const SignalDecl& s) {
+            return std::pair(std::string_view(s.module_name), std::string_view(s.name));
         });
+
+    size_t type_width = 0, packed_width = 0;
+    for (const auto& s : signals) {
+        const auto [type, packed] = split_packed(s.type);
+        type_width = std::max(type_width, type.size());
+        packed_width = std::max(packed_width, packed.size());
     }
 
-    size_t max_dim_len = 0;
-    for (const auto& s : signals)
-        max_dim_len = std::max(max_dim_len, s.dimension.size());
-
-    std::string out;
+    std::vector<std::string> out;
     std::string last_module;
-    for (size_t i = 0; i < signals.size(); ++i) {
-        if (i > 0)
-            out += "\n";
-        if (options.group_by_instance && signals[i].module_name != last_module) {
-            if (i > 0)
-                out += "\n";
-            out += "// " + signals[i].module_name + "\n";
-            last_module = signals[i].module_name;
+    for (const auto& s : signals) {
+        if (options.group_by_instance && s.module_name != last_module) {
+            if (!out.empty())
+                out.push_back("");
+            out.push_back("// " + s.module_name);
+            last_module = s.module_name;
         }
-        out += format_one_decl(signals[i], max_dim_len);
+        out.push_back(format_one_decl(s, type_width, packed_width));
     }
     return out;
 }
 
 // ── Main entry points ─────────────────────────────────────────────────────────
 
-static std::vector<SignalDecl> compute_new_signals(const DocumentState& state,
-                                                   DesignUnits& units,
-                                                   int target_line) {
-    if (!state.tree)
-        return {};
+std::optional<syntax_edit::Edit> autowire_edit(const DocumentState& state, DesignUnits& units,
+                                               const AutowireOptions& options, int target_line) {
+    const auto doc = Document::of(state);
+    const auto* module = doc ? module_at(*doc, state.tree->root(), target_line) : nullptr;
+    if (!module)
+        return std::nullopt;
+    const auto signals = missing_signals(*module, units);
+    if (signals.empty())
+        return std::nullopt;
+    std::set<std::string> names;
+    for (const auto& signal : signals)
+        names.insert(signal.name);
 
-    TargetModuleRangeFinder module_finder(state.tree->sourceManager(), target_line);
-    state.tree->root().visit(module_finder);
-    if (!module_finder.found)
-        return {};
-
-    // Collect declared signals in the module where AutoWire inserts declarations.
-    DeclCollector decl_coll(state.tree->sourceManager(), module_finder.range, module_finder.host_buffer);
-    state.tree->root().visit(decl_coll);
-    // Collect assign LHS in the same module.
-    AssignLhsCollector assign_coll(state.tree->sourceManager(), module_finder.range, module_finder.host_buffer);
-    state.tree->root().visit(assign_coll);
-
-    // Collect always_comb LHS in the same module.
-    CombLhsCollector comb_coll(state.tree->sourceManager(), module_finder.range, module_finder.host_buffer);
-    state.tree->root().visit(comb_coll);
-
-    // Collect instantiation signals in the same parent module.
-    auto inst_sigs = collect_inst_signals(state, units,
-                                          module_finder.name, module_finder.range);
-
-    // Build result: filter out already declared
-    std::set<std::string> seen;
-    std::vector<SignalDecl> result;
-    int order = 0;
-
-    for (const auto& is : inst_sigs) {
-        if (seen.count(is.signal) || decl_coll.declared.count(is.signal)) {
-            seen.insert(is.signal);
-            continue;
-        }
-        seen.insert(is.signal);
-        result.push_back({is.signal, is.type_kw, is.dimension, is.module_name, order++});
-    }
-    for (const auto& name : assign_coll.signals) {
-        if (seen.count(name) || decl_coll.declared.count(name)) {
-            seen.insert(name);
-            continue;
-        }
-        seen.insert(name);
-        result.push_back({name, "logic", "", "__assign__", order++});
-    }
-    for (const auto& name : comb_coll.signals) {
-        if (seen.count(name) || decl_coll.declared.count(name)) {
-            seen.insert(name);
-            continue;
-        }
-        seen.insert(name);
-        result.push_back({name, "logic", "", "__always_comb__", order++});
-    }
-
-    // Sort by order
-    std::sort(result.begin(), result.end(),
-              [](const SignalDecl& a, const SignalDecl& b) { return a.order < b.order; });
-    return result;
-}
-
-static std::string apply_signal_declarations(const DocumentState& state,
-                                             std::vector<SignalDecl> new_sigs,
-                                             const AutowireOptions& options,
-                                             int target_line) {
-    if (new_sigs.empty())
-        return state.text;
-
-    auto lines = split_lines_owned(state.text);
-    std::string decl_text = format_declarations(new_sigs, options);
-    TargetModuleRangeFinder module_finder(state.tree->sourceManager(), target_line);
-    state.tree->root().visit(module_finder);
-    int insert_line = module_finder.found
-                          ? find_insertion_line(state, module_finder.range, module_finder.host_buffer)
-                          : 0;
-
-    std::vector<std::string> out_lines;
-    out_lines.insert(out_lines.end(), lines.begin(), lines.begin() + insert_line);
-    for (const auto& dl : split_lines_owned(decl_text))
-        out_lines.push_back(dl);
-    out_lines.push_back(""); // blank line after
-    out_lines.insert(out_lines.end(), lines.begin() + insert_line, lines.end());
-
-    std::string result;
-    for (size_t i = 0; i < out_lines.size(); ++i) {
-        if (i > 0)
-            result += "\n";
-        result += out_lines[i];
-    }
-    return result;
-}
-
-static std::vector<std::string> preview_signal_declarations(std::vector<SignalDecl> new_sigs,
-                                                            const AutowireOptions& options) {
-    std::vector<std::string> out;
-    if (!new_sigs.empty()) {
-        out.push_back("Will add:");
-        if (options.sort_by_name) {
-            std::sort(new_sigs.begin(), new_sigs.end(), [](const SignalDecl& a, const SignalDecl& b) {
-                return a.name < b.name;
-            });
-        }
-        for (const auto& s : new_sigs) {
-            std::string line = "  " + s.type_kw;
-            if (!s.dimension.empty())
-                line += " " + s.dimension;
-            line += " " + s.name + ";";
-            out.push_back(line);
-        }
-    }
-    return out;
-}
-
-std::string autowire_apply(const DocumentState& state, DesignUnits& units,
-                           const AutowireOptions& options, int target_line) {
-    return apply_signal_declarations(state, compute_new_signals(state, units, target_line), options,
-                                     target_line);
+    auto lines = format_declarations(signals, options);
+    lines.push_back("");
+    return syntax_edit::declare(
+        *doc, *module,
+        [&](const MemberSyntax& member) { return syntax_edit::count_uses(member, names) > 0; },
+        lines);
 }
 
 std::vector<std::string> autowire_preview(const DocumentState& state, DesignUnits& units,
                                           const AutowireOptions& options, int target_line) {
-    return preview_signal_declarations(compute_new_signals(state, units, target_line), options);
+    const auto doc = Document::of(state);
+    const auto* module = doc ? module_at(*doc, state.tree->root(), target_line) : nullptr;
+    auto signals = module ? missing_signals(*module, units) : std::vector<SignalDecl>{};
+    if (signals.empty())
+        return {};
+    if (options.sort_by_name)
+        std::ranges::sort(signals, {}, &SignalDecl::name);
+    std::vector<std::string> out{"Will add:"};
+    for (const auto& s : signals)
+        out.push_back("  " + s.type + " " + name_and_dimensions(s) + ";");
+    return out;
 }

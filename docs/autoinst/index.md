@@ -18,6 +18,28 @@ m_fifo u_fifo (
 
 The module must be defined in the current file or the [filelist](../design/index.md).
 
+Connections you already wrote are kept as they are: expressions, constants, macros, open ports
+(`.o_data()`) and comments. `.i_clk`, `.*` and positional connections are written out by name. A
+connection to a port the module no longer has is removed, unless an `` `ifdef `` in the module may bring the
+port back in another build: then nothing is changed.
+
+```systemverilog
+// before
+m_fifo u_fifo (.i_data({hi, lo[3:0]}), .o_data()); // the fifo
+
+// after AutoInst
+m_fifo u_fifo (
+    .i_clk   (i_clk        ),
+    .i_rst_n (i_rst_n      ),
+    .i_data  ({hi, lo[3:0]}),
+    .o_data  (             )
+); // the fifo
+```
+
+When an instance cannot be rewritten exactly, nothing is changed, and the menu shows
+`AutoInst: cannot expand m_fifo: <reason>`: for example an `` `ifdef `` between the connections, a syntax
+error, a port connected twice, or several instances on the line and the cursor on none of them.
+
 ```toml
 [autoinst]
 use_named_arguments = true
@@ -84,6 +106,6 @@ Things to look at yourself:
   notice if another build's version of it writes a whole port, or if a macro there hides the difference
   in another way (an empty macro inside a macro, a module name or a whole module written by one).
 
-[AutoWire](../autowire/index.md), [Connect](../connect.md) and inlay hints read named connections
+[AutoWire](../autowire/index.md) and inlay hints read named connections
 only. Run AutoWire while the connections are still named. `[lint.instance].module_instantiation_style =
 "named"` warns about positional instances.

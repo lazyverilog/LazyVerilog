@@ -243,7 +243,7 @@ TEST_CASE("autoinst: named connections stay the default", "[autoinst][autoinst-p
     CHECK(Config{}.autoinst.use_named_arguments);
 
     Analyzer analyzer;
-    analyzer.open(kUri, kSub + top_with("sub u (dd, .q(qq));"));
+    analyzer.open(kUri, kSub + top_with("sub u (.d(dd), .q(qq));"));
     lsCodeActionParams params;
     params.textDocument.uri.raw_uri_ = kUri;
     params.range.start = lsPosition(10, 8);
@@ -251,13 +251,12 @@ TEST_CASE("autoinst: named connections stay the default", "[autoinst][autoinst-p
     for (const auto& action : provide_code_actions(analyzer, Config{}, params))
         if (action.title == "AutoInst: expand sub")
             text = action.edit->changes->at(kUri)[0].newText;
-    // As before the option existed, whole lines and all.
-    CHECK(text == "    sub u(\n"
+    CHECK(text == "sub u(\n"
                   "      .clk(clk),\n"
                   "      .rst_n(rst_n),\n"
-                  "      .d(d),\n"
+                  "      .d(dd),\n"
                   "      .q(qq)\n"
-                  "    );\n");
+                  "    );");
 }
 
 // ── What it writes ───────────────────────────────────────────────────────────
@@ -583,7 +582,7 @@ TEST_CASE("autoinst positional: refuses connections it cannot place",
     refuses(kSub, "sub @@u (x, y, dd, qq, d);", "has 5 connections, the module has 4 ports");
     refuses(kSub, "sub @@u (x,\n`ifdef A\n y\n`else\n x\n`endif\n);", "`ifdef between the");
     refuses(kSub, "sub @@u (x\n`ifdef A\n , y\n`endif\n);", "`ifdef between the");
-    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "a connection has an attribute");
+    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "there is an attribute between the connections");
     const std::string pragma = "translate_off or translate_on comment between the connections";
     refuses(kSub,
             "sub @@u (\n.clk(x),\n// synopsys translate_off\n.q(qq),\n"

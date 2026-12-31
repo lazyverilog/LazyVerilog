@@ -750,7 +750,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                     [&](const std::string& port) { return project->port_by_name.count(port) != 0; },
                     [&](auto&& fn) {
                         for (const auto& port : project->ports) {
-                            if (port.direction == "parameter" || port.direction == "localparam")
+                            if (port.is_parameter())
                                 continue;
                             fn(port.name);
                         }

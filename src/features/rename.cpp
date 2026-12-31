@@ -1,11 +1,11 @@
 #include "rename.hpp"
+#include "../syntax_index_shared.hpp"
 #include "../string_utils.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
 #include <fstream>
-#include <slang/parsing/LexerFacts.h>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -49,26 +49,6 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
 }
 
 namespace {
-
-/// Whether @p name can be declared: letters, digits, `_` and `$`, and no keyword,
-/// or `\\` and anything printable.
-bool is_free_identifier(std::string_view name) {
-    if (name.starts_with('\\'))
-        return name.size() > 1 &&
-               std::ranges::all_of(name.substr(1), [](char c) { return c > ' ' && c < '\x7f'; });
-
-    const auto letter = [](char c) {
-        return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
-    };
-    if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
-            return letter(c) || std::isdigit(static_cast<unsigned char>(c)) || c == '$';
-        }))
-        return false;
-    using slang::parsing::LexerFacts;
-    return !LexerFacts::getKeywordTable(
-                LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default))
-                ->contains(name);
-}
 
 /// Text of the file a rename edit lands in: the open buffer's snapshot when the
 /// file is open, otherwise the file on disk.  Read once per file per request.

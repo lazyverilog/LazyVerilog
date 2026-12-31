@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <slang/parsing/LexerFacts.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
@@ -118,45 +119,121 @@ void index_clocking_block(const ClockingDeclarationSyntax& block, SyntaxIndex& i
     }
 }
 
+void index_instances(const HierarchyInstantiationSyntax& hierarchy, SyntaxIndex& index,
+                     SourceFileIdResolver& resolver, const slang::SourceManager& sm,
+                     const std::string& parent_module) {
+    for (const auto* instance : hierarchy.instances) {
+        if (!instance)
+            continue;
+        InstanceEntry entry;
+        entry.module_name = std::string(hierarchy.type.valueText());
+        entry.parent_module = parent_module;
+        if (instance->decl) {
+            entry.instance_name = std::string(instance->decl->name.valueText());
+            entry.file_id = resolver.for_declaration_token(index, sm, instance->decl->name);
+            entry.line = token_pos_line1_col0(sm, instance->decl->name).first;
+        }
+        entry.start_line = entry.line > 0 ? entry.line - 1 : 0;
+        entry.end_line = syntax_end_line0(sm, hierarchy, entry.start_line);
+        for (const auto* connection : instance->connections) {
+            const auto* named =
+                connection ? connection->as_if<NamedPortConnectionSyntax>() : nullptr;
+            if (!named)
+                continue;
+            const auto [line, col] = token_pos_line1_col0(sm, named->name);
+            entry.connections.push_back(NamedPortConn{
+                .port_name = std::string(named->name.valueText()),
+                .signal_name = simple_identifier_from_expr(named->expr),
+                .file_id = resolver.for_declaration_token(index, sm, named->name),
+                .line = line,
+                .col = col,
+                .by_name = !named->openParen,
+            });
+        }
+        index.instances.push_back(std::move(entry));
+    }
+}
+
+bool is_free_identifier(std::string_view name) {
+    if (name.starts_with('\\'))
+        return name.size() > 1 &&
+               std::ranges::all_of(name.substr(1), [](char c) { return c > ' ' && c < '\x7f'; });
+
+    const auto letter = [](char c) {
+        return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+    };
+    if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
+            return letter(c) || std::isdigit(static_cast<unsigned char>(c)) || c == '$';
+        }))
+        return false;
+    using slang::parsing::LexerFacts;
+    return !LexerFacts::getKeywordTable(
+                LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default))
+                ->contains(name);
+}
+
+std::vector<SubroutineFormal> subroutine_formals(const FunctionPrototypeSyntax& proto) {
+    std::vector<SubroutineFormal> out;
+    if (proto.portList) {
+        for (const auto* base : proto.portList->ports)
+            if (const auto* port = base->as_if<FunctionPortSyntax>())
+                out.push_back({port->direction, port->dataType, port->declarator});
+        return out;
+    }
+    const auto* function =
+        proto.parent ? proto.parent->as_if<FunctionDeclarationSyntax>() : nullptr;
+    if (!function)
+        return out;
+    for (const auto* item : function->items) {
+        const auto* declaration = item->as_if<PortDeclarationSyntax>();
+        const auto* header =
+            declaration ? declaration->header->as_if<VariablePortHeaderSyntax>() : nullptr;
+        if (!header)
+            continue;
+        for (const auto* declarator : declaration->declarators)
+            out.push_back({header->direction, header->dataType, declarator});
+    }
+    return out;
+}
+
+std::string subroutine_ports_text(const FunctionPrototypeSyntax& proto) {
+    if (proto.portList)
+        return trim_copy(proto.portList->toString());
+    std::string out;
+    for (const auto& formal : subroutine_formals(proto)) {
+        out += (out.empty() ? "(" : ", ") + std::string(formal.direction.valueText());
+        for (const auto& part : {trim_copy(formal.type->toString()),
+                                 trim_copy(formal.declarator->toString())})
+            out += part.empty() ? "" : " " + part;
+    }
+    return out.empty() ? out : out + ")";
+}
+
 std::string make_subroutine_signature(const FunctionPrototypeSyntax& proto,
                                       const std::string& name,
                                       const slang::SourceManager& sm) {
     const bool is_task =
         proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword;
-    const std::string ports =
-        proto.portList ? trim_copy(proto.portList->toString()) : "";
+    const std::string ports = subroutine_ports_text(proto);
 
-    std::string formatted_ports;
+    std::vector<std::string> formals;
     if (ports.size() >= 2 && ports.front() == '(' && ports.back() == ')') {
-        auto inner = trim_copy(ports.substr(1, ports.size() - 2));
-        if (inner.empty()) {
-            formatted_ports = "()";
-        } else {
-            std::vector<std::string> parts;
-            size_t start = 0;
-            while (start <= inner.size()) {
-                auto comma = inner.find(',', start);
-                if (comma == std::string::npos) {
-                    parts.push_back(trim_copy(inner.substr(start)));
-                    break;
-                }
-                parts.push_back(trim_copy(inner.substr(start, comma - start)));
-                start = comma + 1;
-            }
-            if (parts.size() <= 1) {
-                formatted_ports = "(" + inner + ")";
-            } else {
-                formatted_ports = "(\n";
-                for (size_t i = 0; i < parts.size(); ++i) {
-                    formatted_ports += "    " + parts[i];
-                    if (i + 1 != parts.size())
-                        formatted_ports += ",\n";
-                }
-                formatted_ports += "\n)";
-            }
+        const auto inner = trim_copy(ports.substr(1, ports.size() - 2));
+        for (size_t start = 0; !inner.empty() && start <= inner.size();) {
+            const auto comma = std::min(inner.find(',', start), inner.size());
+            formals.push_back(trim_copy(inner.substr(start, comma - start)));
+            start = comma + 1;
         }
-    } else {
-        formatted_ports = ports;
+    }
+
+    std::string formatted_ports = ports.empty() ? "" : "()";
+    if (formals.size() == 1) {
+        formatted_ports = "(" + formals.front() + ")";
+    } else if (!formals.empty()) {
+        formatted_ports = "(\n";
+        for (size_t i = 0; i < formals.size(); ++i)
+            formatted_ports += "    " + formals[i] + (i + 1 < formals.size() ? ",\n" : "\n");
+        formatted_ports += ")";
     }
 
     if (is_task)
@@ -371,20 +448,72 @@ std::string token_value_text(const slang::parsing::Token& token) {
     return token ? std::string(token.valueText()) : std::string{};
 }
 
-std::string port_direction(const slang::syntax::PortHeaderSyntax& header) {
-    using namespace slang::syntax;
-    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>())
-        return token_value_text(variable->direction).empty() ? "unknown" : token_value_text(variable->direction);
-    if (const auto* net = header.as_if<NetPortHeaderSyntax>())
-        return token_value_text(net->direction).empty() ? "unknown" : token_value_text(net->direction);
-    return "unknown";
-}
-
 std::string interface_port_type_text(const slang::syntax::InterfacePortHeaderSyntax& header) {
     std::string text = token_value_text(header.nameOrKeyword);
     if (header.modport && header.modport->member)
         text += "." + token_value_text(header.modport->member);
     return text;
+}
+
+PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
+                                  const slang::syntax::PortHeaderSyntax& header, TypeText text,
+                                  std::string direction) {
+    using namespace slang::syntax;
+    PortHeaderFacts facts{.direction = std::move(direction)};
+    const auto take_direction = [&](const slang::parsing::Token& token) {
+        if (auto direction = token_value_text(token); !direction.empty())
+            facts.direction = std::move(direction);
+    };
+    const auto behind = [](std::string keyword, const std::string& type) {
+        if (!keyword.empty() && !type.empty())
+            keyword += " ";
+        return keyword + type;
+    };
+    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>()) {
+        take_direction(variable->direction);
+        facts.type = text(sm, *variable->dataType);
+        // `output var [5:0] a` is of `logic`.
+        facts.signal_decl_type = variable->dataType->kind == SyntaxKind::ImplicitType
+                                     ? behind("logic", facts.type)
+                                     : facts.type;
+        facts.decl_type = facts.signal_decl_type;
+    } else if (const auto* net = header.as_if<NetPortHeaderSyntax>()) {
+        // slang has the net kind and the data type apart: `wire` and `[5:0]`.  `type`
+        // is the second, for display.  A signal that is generated for the port is a
+        // variable, even where the port is a net.
+        take_direction(net->direction);
+        facts.type = text(sm, *net->dataType);
+        facts.decl_type = behind(token_value_text(net->netType), facts.type);
+        facts.signal_decl_type = behind("logic", facts.type);
+    } else if (const auto* iface = header.as_if<InterfacePortHeaderSyntax>()) {
+        facts.type = interface_port_type_text(*iface);
+        return facts;
+    }
+    // Only a net can be connected to an `inout`.
+    if (facts.direction == "inout")
+        facts.signal_decl_type = behind("wire", facts.type);
+    return facts;
+}
+
+PortHeaderFacts ansi_port_header_facts(const slang::SourceManager& sm,
+                                       const slang::syntax::PortHeaderSyntax& header,
+                                       const PortHeaderFacts& before, TypeText text) {
+    using namespace slang::syntax;
+    const auto* variable = header.as_if<VariablePortHeaderSyntax>();
+    const auto* net = header.as_if<NetPortHeaderSyntax>();
+    const auto* type = variable ? variable->dataType.get() : net ? net->dataType.get() : nullptr;
+    // Only a name.  A type that is not written is a placeholder token.
+    if (const auto first = header.getFirstToken();
+        type && (!first || first.kind == slang::parsing::TokenKind::Placeholder))
+        return before;
+    // `my_bus b` can be an interface port, which has no direction.
+    const bool inherits = type && type->kind != SyntaxKind::NamedType;
+    return port_header_facts(sm, header, text, inherits ? before.direction : "unknown");
+}
+
+std::string parameter_port_keyword(const slang::parsing::Token& keyword, std::string before) {
+    auto written = token_value_text(keyword);
+    return written.empty() ? std::move(before) : std::move(written);
 }
 
 int syntax_end_line0(const slang::SourceManager& sm, const slang::syntax::SyntaxNode& node,

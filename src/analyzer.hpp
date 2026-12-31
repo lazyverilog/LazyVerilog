@@ -840,6 +840,10 @@ class Analyzer {
     /// unsaved edits participate in the command.
     std::vector<std::shared_ptr<const DocumentState>> project_file_states_sync() const;
 
+    /// One file that is not open, read and parsed now with its project's inputs:
+    /// for a command that edits it.  Null when it cannot be read.
+    std::shared_ptr<const DocumentState> parsed_file_sync(const std::string& path) const;
+
     /// Refresh project-index shards for files that the client reports changed.
     ///
     /// This is intentionally event-driven: callers pass the exact changed URIs

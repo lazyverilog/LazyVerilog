@@ -60,7 +60,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 44, 45: were on main with facts that are taken out again; 46 is 43 but for the number.
 // 48: classes without the parameters and the scoped names nothing reads.
 // 49: a macro use whose arguments never end is not expanded (slang patch).
-constexpr uint32_t kFormatVersion = 49;
+// 50: ports and parameters have what they take over from the one before.
+constexpr uint32_t kFormatVersion = 50;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -422,6 +423,7 @@ void write_port(Writer& w, const PortEntry& p) {
     w.str(p.type);
     w.str(p.decl_type);
     w.str(p.signal_decl_type);
+    w.str(p.unpacked_dimensions);
     w.str(p.default_value);
     w.i32(p.line);
     w.i32(p.col);
@@ -435,6 +437,7 @@ PortEntry read_port(Reader& r) {
     p.type = r.str();
     p.decl_type = r.str();
     p.signal_decl_type = r.str();
+    p.unpacked_dimensions = r.str();
     p.default_value = r.str();
     p.line = r.i32();
     p.col = r.i32();
@@ -462,13 +465,6 @@ void write_module(Writer& w, const ModuleEntry& m) {
     w.u32(m.file_id);
     w.i32(m.line);
     w.i32(m.col);
-    w.i32(m.header_semi_line);
-    w.i32(m.header_semi_col);
-    w.boolean(m.has_port_list);
-    w.boolean(m.ansi_port_list);
-    w.boolean(m.port_list_has_ports);
-    w.i32(m.port_list_close_line);
-    w.i32(m.port_list_close_col);
     w.seq(m.ports, [&](const PortEntry& p) { write_port(w, p); });
     w.seq(m.modports, [&](const ModportEntry& mp) { write_modport(w, mp); });
     w.u8(static_cast<uint8_t>(m.port_order.status));
@@ -500,13 +496,6 @@ ModuleEntry read_module(Reader& r) {
     m.file_id = r.file_id();
     m.line = r.i32();
     m.col = r.i32();
-    m.header_semi_line = r.i32();
-    m.header_semi_col = r.i32();
-    m.has_port_list = r.boolean();
-    m.ansi_port_list = r.boolean();
-    m.port_list_has_ports = r.boolean();
-    m.port_list_close_line = r.i32();
-    m.port_list_close_col = r.i32();
     m.ports = r.seq<PortEntry>([&] { return read_port(r); });
     m.modports = r.seq<ModportEntry>([&] { return read_modport(r); });
     m.port_order.status = static_cast<PortOrderStatus>(r.u8());
@@ -545,7 +534,7 @@ void write_connection(Writer& w, const NamedPortConn& c) {
     w.u32(c.file_id);
     w.i32(c.line);
     w.i32(c.col);
-    w.i32(c.hint_col);
+    w.boolean(c.by_name);
 }
 
 NamedPortConn read_connection(Reader& r) {
@@ -555,7 +544,7 @@ NamedPortConn read_connection(Reader& r) {
     c.file_id = r.file_id();
     c.line = r.i32();
     c.col = r.i32();
-    c.hint_col = r.i32();
+    c.by_name = r.boolean();
     return c;
 }
 
@@ -840,13 +829,13 @@ bool read_scoped_map(Reader& r, size_t bound, std::unordered_map<std::string, si
 #if defined(__GLIBCXX__) && !defined(_WIN32)
 static_assert(sizeof(void*) == 8, "the entry sizes below are 64-bit libstdc++");
 
-static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(PortEntry) == 240, "PortEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
 static_assert(sizeof(PortEdge) == 40, "PortEdge changed: update codec + kFormatVersion");
 static_assert(sizeof(PortHandOver) == 72, "PortHandOver changed: update codec + kFormatVersion");
 static_assert(sizeof(ModuleFacts) == 184, "ModuleFacts changed: update codec + kFormatVersion");
-static_assert(sizeof(ModuleEntry) == 384, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleEntry) == 368, "ModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");

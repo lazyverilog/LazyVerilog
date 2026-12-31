@@ -1134,6 +1134,11 @@ local function _interface_connect_flow(buf)
 							vim.log.levels.ERROR)
 						return
 					end
+					if result and result.error then
+						vim.notify("[LazyVerilog] Connect: " .. tostring(result.error),
+							vim.log.levels.ERROR)
+						return
+					end
 					if result and result.changes then
 						vim.lsp.util.apply_workspace_edit(result, "utf-8")
 					end
@@ -1173,6 +1178,11 @@ local function _interface_disconnect_flow(buf)
 		}, function(err, result)
 			if err then
 				vim.notify("[LazyVerilog] Disconnect: " .. tostring(err.message), vim.log.levels.ERROR)
+				return
+			end
+			if result and result.error then
+				vim.notify("[LazyVerilog] Disconnect: " .. tostring(result.error),
+					vim.log.levels.ERROR)
 				return
 			end
 			if result and result.changes then

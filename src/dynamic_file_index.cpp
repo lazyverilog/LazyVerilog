@@ -52,44 +52,6 @@ std::string node_text_raw(const slang::SourceManager& sm, const SyntaxNode& node
     return node_text(node);
 }
 
-std::pair<int, int> token_pos0(const slang::SourceManager& sm,
-                               const slang::parsing::Token& token) {
-    auto [line, col] = token_pos_line1_col0(sm, token);
-    return {line > 0 ? line - 1 : -1, col};
-}
-
-void fill_module_edit_ranges(ModuleEntry& module, const ModuleHeaderSyntax& header,
-                             const slang::SourceManager& sm) {
-    auto [semi_line, semi_col] = token_pos0(sm, header.semi);
-    module.header_semi_line = semi_line;
-    module.header_semi_col = semi_col;
-
-    if (!header.ports)
-        return;
-
-    module.has_port_list = true;
-    module.ansi_port_list = header.ports->kind == SyntaxKind::AnsiPortList;
-
-    slang::parsing::Token close;
-    if (const auto* ansi = header.ports->as_if<AnsiPortListSyntax>()) {
-        module.port_list_has_ports = !ansi->ports.empty();
-        close = ansi->closeParen;
-    } else if (const auto* non_ansi = header.ports->as_if<NonAnsiPortListSyntax>()) {
-        module.port_list_has_ports = !non_ansi->ports.empty();
-        close = non_ansi->closeParen;
-    } else if (const auto* wildcard = header.ports->as_if<WildcardPortListSyntax>()) {
-        module.port_list_has_ports = true;
-        close = wildcard->closeParen;
-    } else {
-        module.port_list_has_ports = true;
-        close = header.ports->getLastToken();
-    }
-
-    auto [close_line, close_col] = token_pos0(sm, close);
-    module.port_list_close_line = close_line;
-    module.port_list_close_col = close_col;
-}
-
 std::string with_dims(const slang::SourceManager& sm, std::string type,
                       const DeclaratorSyntax& declarator) {
     for (const auto* dim : declarator.dimensions) {
@@ -150,77 +112,15 @@ void add_port(ModuleEntry& module, SyntaxIndex& index, SourceFileIdResolver& res
                                       .col = col});
 }
 
-std::string port_type(const slang::SourceManager& sm, const PortHeaderSyntax& header) {
-    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>())
-        return node_text_raw(sm, *variable->dataType);
-    if (const auto* net = header.as_if<NetPortHeaderSyntax>())
-        return node_text_raw(sm, *net->dataType);
-    // `AXI_BUS.Slave bus`: the same text a closed shard records.
-    if (const auto* iface = header.as_if<InterfacePortHeaderSyntax>())
-        return interface_port_type_text(*iface);
-    return {};
-}
-
-std::string port_decl_type(const slang::SourceManager& sm, const PortHeaderSyntax& header) {
-    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>())
-        return node_text_raw(sm, *variable->dataType);
-    if (const auto* net = header.as_if<NetPortHeaderSyntax>()) {
-        std::string text = token_value_text(net->netType);
-        const auto data = node_text_raw(sm, *net->dataType);
-        if (!data.empty())
-            text += (text.empty() ? "" : " ") + data;
-        return text;
-    }
-    return {};
-}
-
-std::string port_signal_decl_type(const slang::SourceManager& sm, const PortHeaderSyntax& header) {
-    if (const auto* variable = header.as_if<VariablePortHeaderSyntax>())
-        return node_text_raw(sm, *variable->dataType);
-    if (const auto* net = header.as_if<NetPortHeaderSyntax>()) {
-        std::string text = "logic";
-        const auto data = node_text_raw(sm, *net->dataType);
-        if (!data.empty())
-            text += " " + data;
-        return text;
-    }
-    return {};
-}
-
-void process_hierarchy(const HierarchyInstantiationSyntax& hierarchy, SyntaxIndex& index,
-                       SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                       const std::string& parent_module) {
-    const std::string module_name = token_value_text(hierarchy.type);
-    for (const auto* inst : hierarchy.instances) {
-        if (!inst)
-            continue;
-        InstanceEntry entry;
-        entry.module_name = module_name;
-        entry.parent_module = parent_module;
-        if (inst->decl) {
-            entry.instance_name = token_value_text(inst->decl->name);
-            entry.file_id = resolver.for_declaration_token(index, sm, inst->decl->name);
-            entry.line = token_pos_line1_col0(sm, inst->decl->name).first;
-        }
-        entry.start_line = entry.line > 0 ? entry.line - 1 : 0;
-        entry.end_line = syntax_end_line0(sm, hierarchy, entry.start_line);
-        for (const auto* conn : inst->connections) {
-            if (const auto* named = conn ? conn->as_if<NamedPortConnectionSyntax>() : nullptr) {
-                auto [line, col] = token_pos_line1_col0(sm, named->name);
-                auto [paren_line, paren_col] = token_pos_line1_col0(sm, named->openParen);
-                entry.connections.push_back(NamedPortConn{.port_name = token_value_text(named->name),
-                                                          .signal_name =
-                                                              simple_identifier_from_expr(named->expr),
-                                                          .file_id = resolver.for_declaration_token(index, sm, named->name),
-                                                          .line = line,
-                                                          .col = col,
-                                                          .hint_col = paren_line == line
-                                                                          ? paren_col + 1
-                                                                          : col});
-            }
-        }
-        index.instances.push_back(std::move(entry));
-    }
+void add_port(ModuleEntry& module, SyntaxIndex& index, SourceFileIdResolver& resolver,
+              const slang::SourceManager& sm, const DeclaratorSyntax& declarator,
+              const PortHeaderFacts& header) {
+    const auto count = module.ports.size();
+    add_port(module, index, resolver, sm, declarator.name, header.direction,
+             with_dims(sm, header.type, declarator), with_dims(sm, header.decl_type, declarator),
+             header.signal_decl_type);
+    if (module.ports.size() > count)
+        module.ports.back().unpacked_dimensions = with_dims(sm, {}, declarator);
 }
 
 bool is_generate_construct(const MemberSyntax& member) {
@@ -339,7 +239,7 @@ void process_generate_instances(const MemberSyntax& member, SyntaxIndex& index,
                                 SourceFileIdResolver& resolver,
                                 const slang::SourceManager& sm, const std::string& parent_module) {
     if (const auto* hierarchy = member.as_if<HierarchyInstantiationSyntax>()) {
-        process_hierarchy(*hierarchy, index, resolver, sm, parent_module);
+        index_instances(*hierarchy, index, resolver, sm, parent_module);
     } else if (const auto* region = member.as_if<GenerateRegionSyntax>()) {
         for (const auto* child : region->members) {
             if (child)
@@ -442,9 +342,7 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                                     ? std::string("new")
                                                     : node_text_raw(sm, *proto.name),
                                                 .return_type = node_text_raw(sm, *proto.returnType),
-                                                .params = proto.portList
-                                                              ? trim_copy(proto.portList->toString())
-                                                              : std::string{},
+                                                .params = subroutine_ports_text(proto),
                                                 .is_task = method->declaration->kind ==
                                                            SyntaxKind::TaskDeclaration,
                                                 .file_id = resolver.for_declaration_token(index, sm, name_tok),
@@ -464,8 +362,7 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                     : is_constructor(proto) ? std::string("new")
                                                             : node_text_raw(sm, *proto.name),
                             .return_type = node_text_raw(sm, *proto.returnType),
-                            .params = proto.portList ? trim_copy(proto.portList->toString())
-                                                     : std::string{},
+                            .params = subroutine_ports_text(proto),
                             .is_task = proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword,
                             .file_id = resolver.for_declaration_token(index, sm, name_tok),
                             .line = ml,
@@ -545,15 +442,15 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
     auto [line, col] = token_pos_line1_col0(sm, node.header->name);
     module.line = line;
     module.col = col;
-    fill_module_edit_ranges(module, *node.header, sm);
 
     if (node.header->parameters) {
+        std::string direction = "parameter";
         for (const auto* base : node.header->parameters->declarations) {
             // `parameter type foo_t = ...` is a separate syntax node; without
             // this branch it never reaches the open-buffer index either.
             if (const auto* type_param =
                     base ? base->as_if<TypeParameterDeclarationSyntax>() : nullptr) {
-                const std::string direction = token_value_text(type_param->keyword);
+                direction = parameter_port_keyword(type_param->keyword, std::move(direction));
                 for (const auto* decl : type_param->declarators) {
                     if (!decl)
                         continue;
@@ -566,7 +463,7 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
             const auto* param = base ? base->as_if<ParameterDeclarationSyntax>() : nullptr;
             if (!param)
                 continue;
-            const std::string direction = token_value_text(param->keyword);
+            direction = parameter_port_keyword(param->keyword, std::move(direction));
             const std::string type = node_text_raw(sm, *param->type);
             for (const auto* decl : param->declarators) {
                 if (!decl)
@@ -582,17 +479,11 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
 
     if (node.header->ports) {
         if (const auto* ansi = node.header->ports->as_if<AnsiPortListSyntax>()) {
+            PortHeaderFacts header;
             for (const auto* item : ansi->ports) {
                 if (const auto* implicit = item ? item->as_if<ImplicitAnsiPortSyntax>() : nullptr) {
-                    const auto type =
-                        with_dims(sm, port_type(sm, *implicit->header), *implicit->declarator);
-                    const auto decl_type =
-                        with_dims(sm, port_decl_type(sm, *implicit->header), *implicit->declarator);
-                    const auto signal_type =
-                        with_dims(sm, port_signal_decl_type(sm, *implicit->header),
-                                  *implicit->declarator);
-                    add_port(module, index, resolver, sm, implicit->declarator->name,
-                             port_direction(*implicit->header), type, decl_type, signal_type);
+                    header = ansi_port_header_facts(sm, *implicit->header, header, node_text_raw);
+                    add_port(module, index, resolver, sm, *implicit->declarator, header);
                 } else if (const auto* explicit_port =
                                item ? item->as_if<ExplicitAnsiPortSyntax>() : nullptr) {
                     add_port(module, index, resolver, sm, explicit_port->name, token_value_text(explicit_port->direction),
@@ -606,14 +497,10 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
         if (!member)
             continue;
         if (const auto* port_decl = member->as_if<PortDeclarationSyntax>()) {
-            const auto direction = port_direction(*port_decl->header);
-            const auto type = port_type(sm, *port_decl->header);
-            for (const auto* decl : port_decl->declarators) {
+            const auto header = port_header_facts(sm, *port_decl->header, node_text_raw);
+            for (const auto* decl : port_decl->declarators)
                 if (decl)
-                    add_port(module, index, resolver, sm, decl->name, direction, with_dims(sm, type, *decl),
-                             with_dims(sm, port_decl_type(sm, *port_decl->header), *decl),
-                             with_dims(sm, port_signal_decl_type(sm, *port_decl->header), *decl));
-            }
+                    add_port(module, index, resolver, sm, *decl, header);
         } else if (const auto* data = member->as_if<DataDeclarationSyntax>()) {
             // Rendered on the first declarator actually kept: a shared header's
             // declarations would otherwise pay type rendering once per including
@@ -678,7 +565,7 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
             // Without this shard fact, it falls through to generic lookup.
             process_typedef(*td, index, resolver, sm, module.name);
         } else if (const auto* hierarchy = member->as_if<HierarchyInstantiationSyntax>()) {
-            process_hierarchy(*hierarchy, index, resolver, sm, module.name);
+            index_instances(*hierarchy, index, resolver, sm, module.name);
         } else if (const auto* gv = member->as_if<GenvarDeclarationSyntax>()) {
             for (const auto* ident : gv->identifiers)
                 if (ident)

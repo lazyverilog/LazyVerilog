@@ -24,7 +24,7 @@ static PortMap build_port_map(const ModuleEntry& module) {
         // module.ports also holds `#(...)` header parameters (direction
         // "parameter"/"localparam"); those aren't instance port connections
         // and must not count toward the port total shown in the hint.
-        if (port.direction == "parameter" || port.direction == "localparam")
+        if (port.is_parameter())
             continue;
         ports[port.name] = port;
     }
@@ -172,10 +172,6 @@ static std::vector<lsInlayHint> port_hints(const Analyzer& analyzer,
                 //   conn.col      -> the first character of the port name in
                 //                    `.port_name(...)`; this is exactly the
                 //                    insertion point after the dot.
-                //   conn.hint_col -> the first character of the connected
-                //                    expression inside the parentheses.
-                //
-                // Keep conn.hint_col unchanged for connection-edit features.
                 .col = conn.col,
                 // A missing port means the instance connection is stale/extra
                 // relative to the resolved module declaration.  Render the

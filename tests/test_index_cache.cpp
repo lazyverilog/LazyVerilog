@@ -162,13 +162,6 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.file_id == y.file_id);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
-        CHECK(x.header_semi_line == y.header_semi_line);
-        CHECK(x.header_semi_col == y.header_semi_col);
-        CHECK(x.has_port_list == y.has_port_list);
-        CHECK(x.ansi_port_list == y.ansi_port_list);
-        CHECK(x.port_list_has_ports == y.port_list_has_ports);
-        CHECK(x.port_list_close_line == y.port_list_close_line);
-        CHECK(x.port_list_close_col == y.port_list_close_col);
         REQUIRE(x.ports.size() == y.ports.size());
         for (size_t p = 0; p < x.ports.size(); ++p) {
             INFO("port " << x.ports[p].name);
@@ -178,6 +171,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
             CHECK(x.ports[p].type == y.ports[p].type);
             CHECK(x.ports[p].decl_type == y.ports[p].decl_type);
             CHECK(x.ports[p].signal_decl_type == y.ports[p].signal_decl_type);
+            CHECK(x.ports[p].unpacked_dimensions == y.ports[p].unpacked_dimensions);
             CHECK(x.ports[p].default_value == y.ports[p].default_value);
             CHECK(x.ports[p].line == y.ports[p].line);
             CHECK(x.ports[p].col == y.ports[p].col);
@@ -215,7 +209,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
             CHECK(x.connections[c].file_id == y.connections[c].file_id);
             CHECK(x.connections[c].line == y.connections[c].line);
             CHECK(x.connections[c].col == y.connections[c].col);
-            CHECK(x.connections[c].hint_col == y.connections[c].hint_col);
+            CHECK(x.connections[c].by_name == y.connections[c].by_name);
         }
     }
 

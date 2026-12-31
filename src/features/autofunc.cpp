@@ -1,4 +1,5 @@
 #include "autofunc.hpp"
+#include "../syntax_index_shared.hpp"
 #include "../callee_name.hpp"
 #include "../string_utils.hpp"
 #include "formatter_token.hpp"
@@ -364,21 +365,8 @@ struct FuncPortFinder : public SyntaxVisitor<FuncPortFinder> {
         if (name != target_name) { visitDefault(node); return; }
 
         std::vector<std::string> port_names;
-        if (node.prototype->portList) {
-            // Walk the port list for FunctionPortSyntax
-            struct PortCollector : public SyntaxVisitor<PortCollector> {
-                std::vector<std::string>& out;
-                explicit PortCollector(std::vector<std::string>& o) : out(o) {}
-                void handle(const FunctionPortSyntax& p) {
-                    if (p.declarator) {
-                        std::string pname = std::string(p.declarator->name.valueText());
-                        if (!pname.empty()) out.push_back(pname);
-                    }
-                    visitDefault(p);
-                }
-            } pc(port_names);
-            node.prototype->portList->visit(pc);
-        }
+        for (const auto& formal : subroutine_formals(*node.prototype))
+            port_names.emplace_back(formal.declarator->name.valueText());
         ports = std::move(port_names);
         visitDefault(node);
     }

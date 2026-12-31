@@ -251,16 +251,6 @@ static lsTextEdit whole_document_edit(const DocumentState& state, const std::str
     return edit;
 }
 
-static std::string slice_lsp_range(const std::string& text, const lsRange& range) {
-    auto [start, end] = lsp_offset_pair(text,
-        range.start.line, range.start.character,
-        range.end.line, range.end.character);
-    if (start > text.size()) start = text.size();
-    if (end > text.size()) end = text.size();
-    if (start > end) start = end;
-    return text.substr(start, end - start);
-}
-
 static lsPosition lsp_position_at(const std::string& text, size_t offset) {
     offset = std::min(offset, text.size());
     const size_t nl = offset == 0 ? std::string::npos : text.rfind('\n', offset - 1);
@@ -377,13 +367,30 @@ static ImplicitProjectOptions implicit_project_options(lsp::Any options_any) {
     return result;
 }
 
-static std::string workspace_edit_json(const std::string& uri, const lsTextEdit& edit) {
-    return "{\"changes\":{" + json_quoted(uri) +
-           ":[{\"range\":{\"start\":{\"line\":" + std::to_string(edit.range.start.line) +
-           ",\"character\":" + std::to_string(edit.range.start.character) +
-           "},\"end\":{\"line\":" + std::to_string(edit.range.end.line) +
-           ",\"character\":" + std::to_string(edit.range.end.character) +
-           "}},\"newText\":" + json_quoted(edit.newText) + "}]}}";
+static std::string workspace_edit_json(const std::string& uri, const std::vector<lsTextEdit>& edits) {
+    std::string json = "{\"changes\":{" + json_quoted(uri) + ":[";
+    for (const auto& edit : edits) {
+        if (json.back() == '}')
+            json += ',';
+        const auto position = [](const lsPosition& at) {
+            return "{\"line\":" + std::to_string(at.line) + ",\"character\":" + std::to_string(at.character) + "}";
+        };
+        json += "{\"range\":{\"start\":" + position(edit.range.start) + ",\"end\":" + position(edit.range.end) +
+                "},\"newText\":" + json_quoted(edit.newText) + "}";
+    }
+    return json + "]}}";
+}
+
+/// The edits of a syntax tree's document, whose text is @p text.
+static std::string workspace_edit_json(const std::string& uri, const std::string& text,
+                                       const std::vector<syntax_edit::Edit>& edits) {
+    std::vector<lsTextEdit> out;
+    for (const auto& edit : edits) {
+        out.emplace_back();
+        out.back().range = lsRange(lsp_position_at(text, edit.range.begin), lsp_position_at(text, edit.range.end));
+        out.back().newText = edit.text;
+    }
+    return workspace_edit_json(uri, out);
 }
 
 static void append_rtl_tree_json(std::string& out, const RtlTreeNode& node, bool show_file,
@@ -2816,67 +2823,6 @@ void LazyVerilogServer::register_handlers() {
                 rsp.result.SetJsonString(json, lsp::Any::kObjectType);
             };
 
-            auto apply_ff_edits = [&](const AutoffResult& result, const std::string& uri,
-                                       const std::string& /*source*/) {
-                if (result.has_error || (result.edits.empty() && result.warn)) {
-                    lsp::Any null_result;
-                    null_result.SetJsonString("null", lsp::Any::kNullType);
-                    rsp.result = std::move(null_result);
-                    return;
-                }
-                if (result.edits.empty())
-                    return;
-
-                // Serialize AutoFF's own insertion strings directly.  An earlier
-                // implementation inserted the strings into a temporary copy of the
-                // document, formatted the whole temporary document, and then tried
-                // to slice the newly inserted lines back out by line number.  That
-                // was fragile: formatting can add/remove/reflow lines *before* the
-                // always_ff block, so original-source insertion coordinates no
-                // longer identify the inserted region in the formatted source.  The
-                // visible preview was still correct because it came from AutoffPair,
-                // but confirm/apply could then send a stale neighbouring line or an
-                // empty string as newText.
-                //
-                // AutoFF already computes indentation from the actual begin/end
-                // tokens of the selected always_ff block, and the edits are pure
-                // zero-width insertions.  Keeping those exact strings preserves the
-                // preview/apply contract and keeps edit ranges in the same coordinate
-                // system as the client document.
-                auto sorted_edits = result.edits;
-                std::sort(sorted_edits.begin(), sorted_edits.end(),
-                          [](const AutoffEdit& a, const AutoffEdit& b) {
-                              if (a.line != b.line)
-                                  return a.line < b.line;
-                              return a.character < b.character;
-                          });
-
-                std::string json;
-                json += "{\"changes\":{";
-                json += json_quoted(uri);
-                json += ":[";
-                bool first = true;
-                for (const auto& edit : sorted_edits) {
-                    if (!first) json += ',';
-                    first = false;
-                    const auto line_str = std::to_string(edit.line);
-                    const auto character_str = std::to_string(edit.character);
-                    json += "{\"range\":{\"start\":{\"line\":";
-                    json += line_str;
-                    json += ",\"character\":";
-                    json += character_str;
-                    json += "},\"end\":{\"line\":";
-                    json += line_str;
-                    json += ",\"character\":";
-                    json += character_str;
-                    json += "}},\"newText\":";
-                    json += json_quoted(edit.text);
-                    json += '}';
-                }
-                json += "]}}";
-                rsp.result.SetJsonString(json, lsp::Any::kObjectType);
-            };
-
             if (cmd == "lazyverilog.lint") {
                 std::vector<std::shared_ptr<const DocumentState>> states;
                 if (auto state = analyzer_.get_state(get_string(0)))
@@ -2917,41 +2863,23 @@ void LazyVerilogServer::register_handlers() {
                         edit = whole_document_edit(*state, formatted);
                     }
                     if (edit)
-                        rsp.result.SetJsonString(workspace_edit_json(uri, *edit),
+                        rsp.result.SetJsonString(workspace_edit_json(uri, {*edit}),
                                                  lsp::Any::kObjectType);
                 }
-            } else if (cmd == "lazyverilog.autoffPreview") {
+            } else if (cmd == "lazyverilog.autoffPreview" || cmd == "lazyverilog.autoffApply" ||
+                       cmd == "lazyverilog.autoffAllPreview" || cmd == "lazyverilog.autoffAllApply") {
                 std::string uri = get_string(0);
-                int ff_line = get_int(1);
-                auto state = analyzer_.get_state(uri);
-                if (state) {
-                    auto result =
-                        preview_autoff(*state, ff_line, config_for(uri)->autoff.register_pattern);
-                    preview_ff_result(result);
-                }
-            } else if (cmd == "lazyverilog.autoffApply") {
-                std::string uri = get_string(0);
-                int ff_line = get_int(1);
-                auto state = analyzer_.get_state(uri);
-                if (state) {
-                    auto result =
-                        autoff(*state, ff_line, config_for(uri)->autoff.register_pattern);
-                    apply_ff_edits(result, uri, state->text);
-                }
-            } else if (cmd == "lazyverilog.autoffAllPreview") {
-                std::string uri = get_string(0);
-                auto state = analyzer_.get_state(uri);
-                if (state) {
-                    auto result =
-                        preview_autoff_all(*state, config_for(uri)->autoff.register_pattern);
-                    preview_ff_result(result);
-                }
-            } else if (cmd == "lazyverilog.autoffAllApply") {
-                std::string uri = get_string(0);
-                auto state = analyzer_.get_state(uri);
-                if (state) {
-                    auto result = autoff_all(*state, config_for(uri)->autoff.register_pattern);
-                    apply_ff_edits(result, uri, state->text);
+                if (auto state = analyzer_.get_state(uri)) {
+                    const auto file_config = config_for(uri);
+                    const auto& pattern = file_config->autoff.register_pattern;
+                    const auto result = cmd.starts_with("lazyverilog.autoffAll")
+                                            ? autoff_all(*state, pattern)
+                                            : autoff(*state, get_int(1), pattern);
+                    if (cmd.ends_with("Preview"))
+                        preview_ff_result(result);
+                    else if (!result.edits.empty())
+                        rsp.result.SetJsonString(workspace_edit_json(uri, state->text, result.edits),
+                                                 lsp::Any::kObjectType);
                 }
             } else if (cmd == "lazyverilog.diagram") {
                 // [uri, columns of the window, 1 for every wire on its own]
@@ -3000,38 +2928,9 @@ void LazyVerilogServer::register_handlers() {
                         json += "]";
                         rsp.result.SetJsonString(json, lsp::Any::kUnKnown);
                     } else {
-                        const std::string new_source =
-                            autowire_apply(*state, units, config_for(uri)->autowire, target_line);
-                        if (new_source != state->text) {
-                            // Find insertion point: first line that differs old→new.
-                            const auto old_sv = split_lines_view(state->text);
-                            const auto new_sv = split_lines_view(new_source);
-                            int first_ins = 0;
-                            while (first_ins < (int)std::min(old_sv.size(), new_sv.size()) &&
-                                   old_sv[first_ins] == new_sv[first_ins])
-                                ++first_ins;
-                            const int n_ins = (int)new_sv.size() - (int)old_sv.size();
-                            if (n_ins > 0) {
-                                lsTextEdit edit;
-                                // Zero-width range = pure insertion in the client document.
-                                edit.range = lsRange(lsPosition(first_ins, 0),
-                                                     lsPosition(first_ins, 0));
-
-                                // Keep the inserted declaration block in the same coordinate
-                                // system used to find `first_ins`: the unformatted AutoWire
-                                // result.  This mirrors the AutoFF fix above.  Formatting the
-                                // temporary whole document before slicing is unsafe because the
-                                // formatter may add/remove/reflow lines before the insertion
-                                // point, causing this slice to return stale neighbouring text or
-                                // an empty string even though the preview listed the right wires.
-                                edit.newText = slice_lsp_range(
-                                    new_source,
-                                    lsRange(lsPosition(first_ins, 0),
-                                            lsPosition(first_ins + n_ins, 0)));
-                                rsp.result.SetJsonString(workspace_edit_json(uri, edit),
-                                                         lsp::Any::kObjectType);
-                            }
-                        }
+                        if (auto edit = autowire_edit(*state, units, config_for(uri)->autowire, target_line))
+                            rsp.result.SetJsonString(workspace_edit_json(uri, state->text, {std::move(*edit)}),
+                                                     lsp::Any::kObjectType);
                     }
                 }
             } else if (cmd == "lazyverilog.connectInfo") {

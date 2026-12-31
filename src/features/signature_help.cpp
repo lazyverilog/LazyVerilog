@@ -177,46 +177,16 @@ static SubroutineInfo subroutine_info_from_prototype(const FunctionPrototypeSynt
     info.kind = prototype.keyword.kind == parsing::TokenKind::TaskKeyword ? "task" : "function";
     if (info.kind == "function")
         info.return_type = trim_copy(prototype.returnType->toString());
-    if (prototype.portList) {
-        for (const auto* port_base : prototype.portList->ports) {
-            const auto* port = port_base ? port_base->as_if<FunctionPortSyntax>() : nullptr;
-            if (!port || !port->declarator)
-                continue;
-            ParamInfo param;
-            param.name = token_text(port->declarator->name);
-            param.direction = token_text(port->direction);
-            if (port->dataType)
-                param.type = trim_copy(port->dataType->toString());
-            if (port->declarator->initializer)
-                param.default_value = trim_copy(port->declarator->initializer->expr->toString());
-            if (!param.name.empty())
-                info.args.push_back(std::move(param));
-        }
-    }
-    return info;
-}
-
-static SubroutineInfo subroutine_info_from_declaration(const FunctionDeclarationSyntax& node) {
-    SubroutineInfo info;
-    info.kind = node.kind == SyntaxKind::TaskDeclaration ? "task" : "function";
-    if (info.kind == "function")
-        info.return_type = trim_copy(node.prototype->returnType->toString());
-
-    if (node.prototype->portList) {
-        for (const auto* port_base : node.prototype->portList->ports) {
-            const auto* port = port_base ? port_base->as_if<FunctionPortSyntax>() : nullptr;
-            if (!port || !port->declarator)
-                continue;
-            ParamInfo param;
-            param.name = token_text(port->declarator->name);
-            param.direction = token_text(port->direction);
-            if (port->dataType)
-                param.type = trim_copy(port->dataType->toString());
-            if (port->declarator->initializer)
-                param.default_value = trim_copy(port->declarator->initializer->expr->toString());
-            if (!param.name.empty())
-                info.args.push_back(std::move(param));
-        }
+    for (const auto& formal : subroutine_formals(prototype)) {
+        ParamInfo param;
+        param.name = token_text(formal.declarator->name);
+        param.direction = token_text(formal.direction);
+        if (formal.type)
+            param.type = trim_copy(formal.type->toString());
+        if (formal.declarator->initializer)
+            param.default_value = trim_copy(formal.declarator->initializer->expr->toString());
+        if (!param.name.empty())
+            info.args.push_back(std::move(param));
     }
     return info;
 }
@@ -263,7 +233,7 @@ subroutine_at_declaration(const SyntaxTree& tree, std::string_view name, int lin
                 return;
             if (!names_position(*node.prototype->name))
                 return;
-            result = subroutine_info_from_declaration(node);
+            result = subroutine_info_from_prototype(*node.prototype);
         }
 
         // `extern function void bump(int amount);` is where go-to-definition
@@ -285,7 +255,7 @@ subroutine_at_declaration(const SyntaxTree& tree, std::string_view name, int lin
 static std::optional<std::vector<ParamInfo>> module_params_from_module(const ModuleEntry& module) {
     std::vector<ParamInfo> params;
     for (const auto& port : module.ports) {
-        if (port.direction != "parameter" && port.direction != "localparam")
+        if (!port.is_parameter())
             continue;
         params.push_back(ParamInfo{.name = port.name,
                                    .direction = port.direction,

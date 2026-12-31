@@ -623,18 +623,18 @@ TEST_CASE("autoinst instantiates its own project's module",
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
         DesignUnits units(analyzer, state);
-        auto result = autoinst_impl(*state, 1, 9, units);
+        auto result = autoinst_named(*state, 1, 9, units);
         REQUIRE(result.has_value());
-        return std::set<std::string>(result->port_names.begin(), result->port_names.end());
+        return result->edit.text;
     };
 
     const auto from_b = ports_seen_from(tree.root / "chip_b/rtl/top.sv");
-    CHECK(from_b.contains("i_b_clk"));
-    CHECK_FALSE(from_b.contains("i_a_clk"));
+    CHECK(from_b.find(".i_b_clk") != std::string::npos);
+    CHECK(from_b.find(".i_a_clk") == std::string::npos);
 
     const auto from_a = ports_seen_from(tree.root / "chip_a/rtl/top.sv");
-    CHECK(from_a.contains("i_a_clk"));
-    CHECK_FALSE(from_a.contains("i_b_clk"));
+    CHECK(from_a.find(".i_a_clk") != std::string::npos);
+    CHECK(from_a.find(".i_b_clk") == std::string::npos);
 }
 
 // ── The same rule, through the features that consume it ──────────────────────
@@ -918,11 +918,14 @@ TEST_CASE("every feature reads the ports of the module go-to-definition goes to"
     CHECK(std::ranges::any_of(hints, [](const auto& hint) { return hint.label == "1/2 ports"; }));
 
     DesignUnits units(analyzer, state);
-    const auto inst = autoinst_impl(*state, 1, 5, units);
+    const auto inst = autoinst_named(*state, 1, 5, units);
     REQUIRE(inst);
-    CHECK(inst->port_names == Names{p + "_clk", p + "_out"});
-    CHECK(autowire_apply(*state, units, AutowireOptions{}).find("logic [3:0] net;") !=
-          std::string::npos);
+    CHECK(inst->edit.text.find("." + p + "_clk") != std::string::npos);
+    CHECK(inst->edit.text.find("." + p + "_out") != std::string::npos);
+    CHECK(inst->edit.text.find("." + other + "_") == std::string::npos);
+    const auto wires = autowire_edit(*state, units, AutowireOptions{});
+    REQUIRE(wires);
+    CHECK(wires->text.find("logic [3:0] net;") != std::string::npos);
 
     LintConfig lint;
     lint.instance.enable = true;

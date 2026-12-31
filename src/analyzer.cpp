@@ -2589,6 +2589,24 @@ std::vector<std::shared_ptr<const DocumentState>> Analyzer::project_file_states_
     return states;
 }
 
+std::shared_ptr<const DocumentState>
+Analyzer::parsed_file_sync(const std::string& raw_path) const {
+    const auto path = normalize_filesystem_path(raw_path).string();
+    std::shared_ptr<const ProjectParseInputs> parse_inputs;
+    std::vector<OpenTextOverlay> open_overlays;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        parse_inputs = parse_inputs_;
+        for (const auto& [open_uri, open_state] : docs_)
+            if (open_state)
+                open_overlays.push_back(OpenTextOverlay{
+                    .uri = open_uri, .path = open_state->normalized_path, .state = open_state});
+    }
+    const auto& inputs = parse_inputs->for_path(path);
+    return make_file_state_with_options(path, inputs.defines, inputs.include_dir_paths,
+                                        open_overlays, true);
+}
+
 std::shared_ptr<const DocumentState> Analyzer::get_state(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
     auto it = docs_.find(uri);
@@ -2804,39 +2822,6 @@ static std::string append_hover_suffix(std::string base, const std::string& suff
         return base;
     base += (base.empty() ? "" : " ") + suffix;
     return base;
-}
-
-static std::string format_ports_doc(const std::string& ports_text) {
-    auto text = trim_copy(ports_text);
-    if (text.size() < 2 || text.front() != '(' || text.back() != ')')
-        return text;
-
-    auto inner = trim_copy(text.substr(1, text.size() - 2));
-    if (inner.empty())
-        return "()";
-
-    std::vector<std::string> ports;
-    size_t start = 0;
-    while (start <= inner.size()) {
-        const size_t comma = inner.find(',', start);
-        if (comma == std::string::npos) {
-            ports.push_back(trim_copy(inner.substr(start)));
-            break;
-        }
-        ports.push_back(trim_copy(inner.substr(start, comma - start)));
-        start = comma + 1;
-    }
-    if (ports.size() <= 1)
-        return "(" + inner + ")";
-
-    std::string out = "(\n";
-    for (size_t i = 0; i < ports.size(); ++i) {
-        out += "    " + ports[i];
-        if (i + 1 != ports.size())
-            out += ",\n";
-    }
-    out += "\n)";
-    return out;
 }
 
 static std::string module_doc_from_entry(const ModuleEntry& module) {
@@ -3312,25 +3297,12 @@ symbol_info_from_definition(const slang::syntax::SyntaxTree& tree, const std::st
                     node.prototype->name->as_if<slang::syntax::IdentifierNameSyntax>()) {
                 auto kind =
                     node.kind == slang::syntax::SyntaxKind::TaskDeclaration ? "task" : "function";
-                std::string doc;
-                std::string detail(kind);
-                if (node.kind == slang::syntax::SyntaxKind::TaskDeclaration) {
-                    auto ports =
-                        node.prototype->portList ? node.prototype->portList->toString() : "";
-                    doc = "```\ntask " + name + format_ports_doc(ports) + "\n```";
-                } else {
-                    auto return_type = render_syntax_node_text(sm, *node.prototype->returnType);
-                    auto ports =
-                        node.prototype->portList ? node.prototype->portList->toString() : "";
-                    doc = "```\nfunction " + return_type + " " + name + format_ports_doc(ports) +
-                          "\n```";
-                }
                 if (identifier->identifier.valueText() == name &&
                     token_at_location(sm, identifier->identifier, definition)) {
                     result = SymbolInfo{.name = name,
                                         .kind = kind,
-                                        .detail = detail,
-                                        .doc = std::move(doc),
+                                        .detail = kind,
+                                        .doc = make_subroutine_signature(*node.prototype, name, sm),
                                         .line = definition.line,
                                         .col = definition.col};
                 }
@@ -3662,7 +3634,7 @@ static std::optional<SymbolInfo> symbol_info_from_index(const SyntaxIndex& idx,
             if (!index_entry_location_matches(idx, port.file_id, port.line, port.col, definition))
                 continue;
             const bool is_parameter =
-                port.direction == "parameter" || port.direction == "localparam";
+                port.is_parameter();
             std::string detail =
                 is_parameter ? port.type : (port.decl_type.empty() ? port.type : port.decl_type);
             if (is_parameter && !port.default_value.empty())

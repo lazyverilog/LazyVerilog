@@ -142,8 +142,27 @@ std::string token_value_text(const slang::parsing::Token& token);
 
 /// Helpers both index builders use (closed-file shards in syntax_index.cpp, open
 /// buffers in dynamic_file_index.cpp), so the two record the same facts.
-/// `input`/`output`/... as written, or "unknown".
-std::string port_direction(const slang::syntax::PortHeaderSyntax& header);
+/// What the header of a port declares; see PortEntry.
+struct PortHeaderFacts {
+    std::string direction{"unknown"}; ///< `input`/`output`/... or "unknown"
+    std::string type;
+    std::string decl_type;
+    std::string signal_decl_type;
+};
+/// How a builder renders a type as it is written.
+using TypeText = std::string (*)(const slang::SourceManager&, const slang::syntax::SyntaxNode&);
+/// @p direction is that of a header that has none.
+PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
+                                  const slang::syntax::PortHeaderSyntax& header, TypeText text,
+                                  std::string direction = "unknown");
+/// Of a port in an ANSI list, where what @p header leaves out is as in @p before, the
+/// port before it: `output logic [3:0] a, b`.
+PortHeaderFacts ansi_port_header_facts(const slang::SourceManager& sm,
+                                       const slang::syntax::PortHeaderSyntax& header,
+                                       const PortHeaderFacts& before, TypeText text);
+/// `parameter` or `localparam`, in a `#(...)` where a declaration without @p keyword is
+/// what the one @p before it is.
+std::string parameter_port_keyword(const slang::parsing::Token& keyword, std::string before);
 /// `AXI_BUS.Slave bus` -> "AXI_BUS.Slave": the interface, modport included.
 std::string interface_port_type_text(const slang::syntax::InterfacePortHeaderSyntax& header);
 /// 0-based line @p node ends on, or @p fallback_line when it has no valid end.
@@ -277,6 +296,31 @@ MacroEntry macro_entry_from_define(SyntaxIndex& index, SourceFileIdResolver& res
 void index_clocking_block(const slang::syntax::ClockingDeclarationSyntax& block, SyntaxIndex& index,
                           SourceFileIdResolver& resolver, const slang::SourceManager& sm,
                           const std::string& scope);
+
+/// Adds the instances of @p hierarchy, a statement of @p parent_module, to
+/// `SyntaxIndex::instances`.
+void index_instances(const slang::syntax::HierarchyInstantiationSyntax& hierarchy,
+                     SyntaxIndex& index, SourceFileIdResolver& resolver,
+                     const slang::SourceManager& sm, const std::string& parent_module);
+
+/// Whether @p name can be declared: letters, digits, `_` and `$`, and no keyword,
+/// or `\\` and anything printable.
+bool is_free_identifier(std::string_view name);
+
+/// One formal argument of a task or function.
+struct SubroutineFormal {
+    slang::parsing::Token direction; ///< no token when it is left out
+    const slang::syntax::DataTypeSyntax* type; ///< null when it is left out
+    const slang::syntax::DeclaratorSyntax* declarator;
+};
+
+/// The formals of @p proto in order, those of the older form included, which
+/// declares them in the body: `function f; input [3:0] a, b;`.
+std::vector<SubroutineFormal>
+subroutine_formals(const slang::syntax::FunctionPrototypeSyntax& proto);
+
+/// Those as `( ... )`, empty for a subroutine declared without.
+std::string subroutine_ports_text(const slang::syntax::FunctionPrototypeSyntax& proto);
 
 /// Render the hover/documentation signature block for a function or task
 /// prototype.  Shared so the closed-file shard and the open-buffer dynamic

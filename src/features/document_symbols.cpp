@@ -398,7 +398,7 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
             std::string detail = p.direction;
             if (!p.type.empty())
                 detail += (detail.empty() ? "" : " ") + p.type;
-            const bool is_param = p.direction == "parameter" || p.direction == "localparam";
+            const bool is_param = p.is_parameter();
             push_child(node, make_symbol(p.name,
                                          is_param ? lsSymbolKind::Constant : lsSymbolKind::Property,
                                          p.line, p.col, opt_str(std::move(detail))));
