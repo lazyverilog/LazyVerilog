@@ -390,13 +390,14 @@ Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool
         if (unit.size() == 1)
             return type_only && !is_type(project_.decl(unit.front()).kind) ? kNone
                                                                            : unit.front().shard;
-        std::optional<std::tuple<bool, bool, PathProximityScore>> best;
+        std::optional<std::tuple<bool, bool, bool, PathProximityScore>> best;
         uint32_t from = kNone;
         for (const auto& decl : unit) {
             if (decl.shard == from || (type_only && !is_type(project_.decl(decl).kind)))
                 continue;
             const auto& there = project_.file(decl.shard);
             const std::tuple score{decl.shard == at.shard, project && there.is_of(*project),
+                                   !there.unlisted,
                                    path_proximity_score(here.uri, there.uri)};
             if (!best || score > *best) {
                 best = score;
@@ -540,7 +541,7 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
 }
 
 Resolver::Found Resolver::packaged(std::string_view name) {
-    if (purpose_ != For::Display)
+    if (purpose_ == For::Rename)
         return {};
     const auto [it, added] = packaged_.try_emplace(std::string(name));
     if (!added)
@@ -638,6 +639,12 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     };
     if (of.kind == Type::Unknown)
         return unknown(of.why);
+    // `lanes.count` for `lanes[0].count`: not a program, but plain enough to go to.
+    if (of.dims > 0 && purpose_ == For::Definition && !is_array_method(name)) {
+        auto element = of;
+        element.dims = 0;
+        return member(element, name, type_only);
+    }
     if (of.kind == Type::Any && of.dims > 0)
         return is_array_method(name) ? Found{} : unknown("the number of dimensions is not clear");
     if (of.dims > 0) // of an array or a queue
@@ -1389,6 +1396,18 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     return result;
 }
 
+Meaning Resolver::unit_of(DeclRef instance) {
+    const auto& graph = project_.graph(instance.shard);
+    const auto& decl = project_.decl(instance);
+    auto type = decl.type;
+    while (type != kNone && graph.exprs[type].kind == ExprKind::Specialize)
+        type = graph.exprs[type].base;
+    if (type == kNone || graph.exprs[type].kind != ExprKind::TypeName)
+        return {};
+    return meaning(lookup({instance.shard, decl.scope, {}, decl.line, decl.col},
+                          graph.text(graph.exprs[type].name), true));
+}
+
 // ── what a dot can be followed by ───────────────────────────────────────────
 
 void Resolver::add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen) {
@@ -1733,7 +1752,7 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     const auto cls = opening({parameter.shard, decl.scope});
     std::vector<Type> types;
     const auto name = project_.graph(cls.shard).text(project_.scope(cls).name);
-    const auto everywhere = purpose_ == For::Rename ? project_.shards().size() : size_t(0);
+    const auto everywhere = purpose_ != For::Display ? project_.shards().size() : size_t(0);
     for (uint32_t i = 0; i < everywhere; ++i) {
         const auto& graph = project_.graph(i);
         const auto id = graph.find(name);

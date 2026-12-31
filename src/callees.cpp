@@ -136,18 +136,10 @@ Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
                         break;
                 }
             if (callee.formals) {
-                const auto decl = meaning.decls.front();
-                const auto& declared = project.decl(decl);
-                const std::string uri(project.uri(decl));
-                const auto open = std::ranges::find(states, uri, [](const auto& each) {
-                    return uri_from_path(each->normalized_path);
-                });
-                const int width = lsp_column_width(project.name(decl));
-                callee.location = {open == states.end() ? uri : (*open)->uri, declared.line - 1,
-                                   declared.col, declared.line - 1, declared.col + width};
-            }
-            if (!callee.formals)
+                callee.location = location_of(project, meaning.decls.front(), states);
+            } else {
                 continue;
+            }
             for (const auto i : at->second) {
                 // The file at several places, one of which may lack what it calls, or
                 // a macro that uses its argument twice.

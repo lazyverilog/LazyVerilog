@@ -6,12 +6,31 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 /// Of the text of @p state and of what it `include`s, as it reads them.
 std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state);
+
+/// Where @p decl is written, in the buffer it is open in if it is one of @p states.
+Location location_of(const names::Project& project, names::DeclRef decl,
+                     std::span<const std::shared_ptr<const DocumentState>> states);
+
+/// What the name at a place means.
+struct NameMeaning {
+    std::vector<names::DeclRef> decls;
+    bool written{false}; ///< a graph has the name there
+    std::string doubt;   ///< why it can be something else than `decls`
+};
+/// Of @p name, written at its place in the file @p uri.  @p forms: what `.clk,` is taken
+/// for, the first that means anything.
+NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
+                       std::string_view uri, const IdentifierAtPosition& name,
+                       std::initializer_list<names::Form> forms);
+inline constexpr std::string_view kUndeclaredReceiver =
+    "no file declares what stands before it";
 
 /// The name graphs of everything as it is open, and of the index for the rest,
 /// with what was found out about them.
@@ -46,4 +65,6 @@ struct Analyzer::ProjectNames {
     names::Resolver resolver{project};
     /// For what is shown at one place; see callees().
     names::Resolver display{project, names::Resolver::For::Display};
+    /// For where a name leads; see declaration_of().
+    names::Resolver definition{project, names::Resolver::For::Definition};
 };

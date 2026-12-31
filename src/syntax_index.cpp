@@ -742,9 +742,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
             process_class(*cls, index, resolver, sm, entry.name);
         } else if (const auto* td = member->as_if<TypedefDeclarationSyntax>()) {
             // Store module-scoped typedefs, including struct/union fields, so
-            // `obj.field` can resolve through find_typedef_field_definition().
-            // The generic AST definition visitor intentionally skips aggregate
-            // field declarators; member access is the correct path for fields.
+            // hover and completion can tell what `obj.field` is.
             process_typedef(*td, index, resolver, sm, entry.name, in_package);
         }
     }

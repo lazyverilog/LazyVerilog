@@ -96,12 +96,29 @@ A file the parser gave up on with its macros keeps the graph of its text alone a
 definitions it was tried with (`File::gave_up_with`): it stops a rename when those write
 the name, or when its own text does and the resolver cannot say what that means.
 
-Go-to-definition and hover still look a name up in the trees and shards first
-(`Analyzer::definition_of_state()`). Where that has no answer they take the resolver's
-(`Analyzer::declaration_of()`): for the argument of a macro, a field in `'{a: 1}`, a branch
-that is off. So each place that references list leads to the declaration, which the nightly
-`[invariants]` run checks on cva6 and ibex. A member of an object whose type is not known has
-no definition: `req` of `bus_o.req` is never the module's own signal `req`.
+## Go to definition and hover (`src/definition.cpp`)
+
+Both ask the resolver, through `Analyzer::declaration_of()`; there is no second set of
+rules. So each place that references list leads to the declaration, which the nightly
+`[invariants]` run checks on cva6 and ibex. They want the likeliest place rather than
+certainty, which is what `For::Definition` is:
+
+- of several answers, and of one in doubt, the first is taken;
+- a type parameter is what the project gives it, else its default: `req_i.valid` of a
+  `parameter type req_t = logic` is `valid` of the struct that an instance passes. When
+  nothing says what the type is, the member has no definition: `req` of `bus_o.req` is
+  never the module's own signal `req`;
+- `lanes.count` is taken for `lanes[0].count`.
+
+What the cursor is on decides the rest: of `.clk,` it is the port of the instance, on the
+name that declares an instance it is the module, and a name in the text of a `` `define ``
+means what it does where a call writes it. A name in text the parse did not look at is read
+again as for references (`Analyzer::read_unread()`). A macro's name is looked up apart, see
+below. Hover describes the declaration from the tree of an open file or from a shard, by
+its place; what neither describes has the type its own line writes before it.
+
+Of same-named modules, a file that a filelist names comes before a buffer that is only open
+(`File::unlisted`), for every feature.
 
 ## Macros
 

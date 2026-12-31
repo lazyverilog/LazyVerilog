@@ -311,10 +311,13 @@ struct Builder : SyntaxVisitor<Builder> {
         each.made = whole_of(token).has_value();
         add(each, token);
     }
+    /// An argument is where it is typed; a macro's own text at the call.
+    slang::SourceLocation place(const Token& token, Id macro) const {
+        return macro == kNone ? sm.getFullyOriginalLoc(token.location())
+                              : sm.getFullyExpandedLoc(token.location());
+    }
     void add(Use& each, const Token& token) {
-        // An argument is where it is typed; a macro's own text at the call.
-        const auto at = each.macro == kNone ? sm.getFullyOriginalLoc(token.location())
-                                            : sm.getFullyExpandedLoc(token.location());
+        const auto at = place(token, each.macro);
         each.line = int(sm.getFileLineNumber(at));
         each.col = lsp_column(sm, at);
         if (role_in_call(each))
@@ -1082,6 +1085,13 @@ struct Builder : SyntaxVisitor<Builder> {
         walk(node.value1.get());
         walk(node.value2);
     }
+    void add_import(Import&& each, const Token& token) {
+        const auto at = place(token, macro_writing(token));
+        each.line = int(sm.getFileLineNumber(at));
+        each.col = lsp_column(sm, at);
+        graph.imports.push_back(each);
+        homes.imports.push_back(home(token));
+    }
     void import_items(const SeparatedSyntaxList<PackageImportItemSyntax>& items, bool exported) {
         for (const auto* each : items) {
             if (!is_name(each->package))
@@ -1093,13 +1103,11 @@ struct Builder : SyntaxVisitor<Builder> {
             import.scope = scope;
             import.package = string(each->package.valueText());
             import.exported = exported;
-            std::tie(import.line, import.col) = token_pos_line1_col0(sm, each->package);
             if (is_name(each->item)) {
                 import.item = string(each->item.valueText());
                 use(each->item, Role::Scoped, package);
             }
-            graph.imports.push_back(import);
-            homes.imports.push_back(home(each->package));
+            add_import(std::move(import), each->package);
         }
     }
     void handle(const PackageImportDeclarationSyntax& node) { import_items(node.items, false); }
@@ -1108,9 +1116,7 @@ struct Builder : SyntaxVisitor<Builder> {
         Import import;
         import.scope = scope;
         import.exported = true;
-        std::tie(import.line, import.col) = token_pos_line1_col0(sm, node.keyword);
-        graph.imports.push_back(import);
-        homes.imports.push_back(home(node.keyword));
+        add_import(std::move(import), node.keyword);
     }
 
     // --- design units -----------------------------------------------------------------

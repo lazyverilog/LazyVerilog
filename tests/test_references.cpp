@@ -3225,7 +3225,7 @@ TEST_CASE("references: module, block and subroutine scopes do not merge same-nam
     }
 }
 
-// find_references() resolved the clicked declaration with definition_of_state()
+// find_references() once resolved the clicked declaration with a tree lookup
 // called deliberately without extra files, then recovered from the compact
 // shards for Generic and PackageMember targets only.  ClassMember — what `a.b`
 // becomes — was missing from that chain, so target_def stayed null and the
