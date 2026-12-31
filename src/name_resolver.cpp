@@ -1626,9 +1626,16 @@ const std::vector<ScopeRef>& Resolver::twins(ScopeRef scope) {
             const auto& type = graph.exprs[decl.type];
             return type.kind == ExprKind::Scope ? type.base : kNone;
         };
-        for (const auto& decl : own.decls) {
-            if (opened(own, decl) != scope.scope)
-                continue;
+        auto& openers = openers_[scope.shard];
+        if (openers.empty()) {
+            openers.resize(own.scopes.size(), kNone);
+            for (Id id = 0; id < own.decls.size(); ++id)
+                if (const auto inner = opened(own, own.decls[id]);
+                    inner != kNone && openers[inner] == kNone)
+                    openers[inner] = id;
+        }
+        if (const auto opener = openers[scope.scope]; opener != kNone) {
+            const auto& decl = own.decls[opener];
             const auto name = own.text(decl.name);
             const auto around = twins(opening({scope.shard, decl.scope}));
             for (const auto& twin : around)
@@ -1640,10 +1647,23 @@ const std::vector<ScopeRef>& Resolver::twins(ScopeRef scope) {
                             inner != kNone && each->kind == decl.kind)
                             add(opening({part.shard, inner}));
                 }
-            break;
         }
     }
     return twins_[scope] = std::move(found);
+}
+
+std::span<const Id> Resolver::declared_at(uint32_t shard, Id name, int line, int col) {
+    const auto& graph = project_.graph(shard);
+    const auto place = [&](Id id) { return std::pair{graph.decls[id].line, graph.decls[id].col}; };
+    const auto [it, added] = by_place_.try_emplace({shard, name});
+    if (added) {
+        const auto [first, last] = graph.declared(name);
+        for (const auto* each = first; each != last; ++each)
+            it->second.push_back(Id(each - graph.decls.data()));
+        std::ranges::stable_sort(it->second, {}, place);
+    }
+    const auto found = std::ranges::equal_range(it->second, std::pair{line, col}, {}, place);
+    return {found.begin(), found.end()};
 }
 
 std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool everywhere) {
@@ -1661,13 +1681,11 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
         // The same text `include`d somewhere else, or read again.
         for (const auto shard : project_.shards_of(project_.file(ref.shard).uri)) {
             const auto& graph = project_.graph(shard);
-            const auto [first, last] = graph.declared(graph.find(name));
-            for (const auto* each = first; each != last; ++each)
+            for (const auto each : declared_at(shard, graph.find(name), decl.line, decl.col))
                 // What a macro declares at each of its expansions is not one.
-                if (each->line == decl.line && each->col == decl.col &&
-                    graph.files[each->file] == project_.uri(ref) &&
-                    (decl.macro == kNone || each - graph.decls.data() == ptrdiff_t(ref.decl)))
-                    todo.push_back({shard, uint32_t(each - graph.decls.data())});
+                if (graph.files[graph.decls[each].file] == project_.uri(ref) &&
+                    (decl.macro == kNone || each == ref.decl))
+                    todo.push_back({shard, each});
         }
         // `input a; wire a;`, `typedef class c; class c;`, one label in two branches.
         for (const auto& each : declared(scope, name, false, nullptr).decls)
