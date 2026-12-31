@@ -713,12 +713,10 @@ TEST_CASE("package fragment shard: a class in a fragment stays addressable as pk
         if (entry.uri != design.header_uri(0))
             continue;
         const auto& index = entry.index_ref();
-        const auto it = index.package_class_by_scoped_name.find(
-            package_scoped_key("frag_pkg", PackageFragmentDesign::class_name(0, 0)));
-        if (it == index.package_class_by_scoped_name.end())
+        const auto it = index.class_by_name.find(PackageFragmentDesign::class_name(0, 0));
+        if (it == index.class_by_name.end())
             continue;
-        REQUIRE(it->second < index.classes.size());
-        CHECK(index.classes[it->second].name == PackageFragmentDesign::class_name(0, 0));
+        CHECK(index.classes[it->second].parent_scope == "frag_pkg");
         found = true;
     }
     CHECK(found);

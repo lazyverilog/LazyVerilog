@@ -58,7 +58,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // and the call that wrote a declaration.
 // 43: the digest of the text a shard was read from.
 // 44, 45: were on main with facts that are taken out again; 46 is 43 but for the number.
-constexpr uint32_t kFormatVersion = 47;
+// 48: classes without the parameters and the scoped names nothing reads.
+constexpr uint32_t kFormatVersion = 48;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -630,12 +631,6 @@ void write_class(Writer& w, const ClassEntry& c) {
     w.seq(c.methods, [&](const MethodEntry& m) { write_method(w, m); });
     w.i32(c.line);
     w.i32(c.col);
-    const auto write_param = [&](const ClassParamEntry& p) {
-        w.str(p.name);
-        w.str(p.value);
-    };
-    w.seq(c.params, write_param);
-    w.seq(c.base_args, write_param);
 }
 
 ClassEntry read_class(Reader& r) {
@@ -648,14 +643,6 @@ ClassEntry read_class(Reader& r) {
     c.methods = r.seq<MethodEntry>([&] { return read_method(r); });
     c.line = r.i32();
     c.col = r.i32();
-    const auto read_param = [&] {
-        ClassParamEntry p;
-        p.name = r.str();
-        p.value = r.str();
-        return p;
-    };
-    c.params = r.seq<ClassParamEntry>(read_param);
-    c.base_args = r.seq<ClassParamEntry>(read_param);
     return c;
 }
 
@@ -812,7 +799,7 @@ void write_scoped_map(Writer& w, const std::unordered_map<std::string, size_t>& 
 }
 
 /// Read a scoped-name map, dropping any entry whose index does not address
-/// @p bound.  These map into `classes` / `typedefs` / `values`, and an entry
+/// @p bound.  These map into `typedefs` / `values`, and an entry
 /// pointing past the end of its table would be read as a symbol on the request
 /// path.  A shard that disagrees with itself this way is rejected outright by
 /// the caller; the bound check here is what makes that detectable.
@@ -864,8 +851,7 @@ static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec 
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MethodEntry) == 112, "MethodEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ClassParamEntry) == 64, "ClassParamEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ClassEntry) == 208, "ClassEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ClassEntry) == 160, "ClassEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
@@ -882,7 +868,7 @@ static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFor
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 936, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1669,7 +1655,6 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     // reason.
     write_scoped_map(w, index.package_value_by_scoped_name);
     write_scoped_map(w, index.package_type_by_scoped_name);
-    write_scoped_map(w, index.package_class_by_scoped_name);
 
     return w.finish(header);
 }
@@ -1767,8 +1752,7 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
         index.names = read_names(r);
 
     if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name) ||
-        !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name) ||
-        !read_scoped_map(r, index.classes.size(), index.package_class_by_scoped_name))
+        !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name))
         return std::nullopt;
 
     if (r.failed())
@@ -1784,8 +1768,6 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
         index.module_by_name.try_emplace(index.modules[i].name, i);
     for (size_t i = 0; i < index.classes.size(); ++i)
         index.class_by_name.try_emplace(index.classes[i].name, i);
-    for (size_t i = 0; i < index.typedefs.size(); ++i)
-        index.typedef_by_name.try_emplace(index.typedefs[i].name, i);
 
     return loaded;
 }

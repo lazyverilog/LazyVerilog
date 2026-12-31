@@ -204,13 +204,6 @@ struct MethodEntry {
     int col{0};
 };
 
-/// One `#(...)` slot of a class: a declared parameter (`value` its default) or
-/// an argument of the `extends` clause (`name` empty when it is positional).
-struct ClassParamEntry {
-    std::string name;
-    std::string value;
-};
-
 struct ClassEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
@@ -220,12 +213,6 @@ struct ClassEntry {
     std::vector<MethodEntry> methods;
     int line{0};
     int col{0};
-    /// `class C #(type REQ = item, int N = 4)`, in declaration order.  A closed
-    /// base class keeps no tree, so this is where `REQ` is mapped back to the
-    /// argument a subclass's `extends C #(...)` gave it.
-    std::vector<ClassParamEntry> params;
-    /// The arguments of this class's own `extends X #(...)`, in order.
-    std::vector<ClassParamEntry> base_args;
 };
 
 struct EnumMemberEntry {
@@ -308,15 +295,6 @@ inline bool import_in_effect_at(const ImportEntry& imp, int line, int col) {
     if (imp.start_line > 0 && std::pair{line, col} < std::pair{imp.start_line, imp.start_col})
         return false;
     return imp.end_line == 0 || std::pair{line, col} < std::pair{imp.end_line, imp.end_col};
-}
-
-/// The imports of @p imports in effect at 1-based @p line, 0-based @p col.
-inline std::vector<ImportEntry> imports_in_effect_at(const std::vector<ImportEntry>& imports,
-                                                     int line, int col) {
-    std::vector<ImportEntry> out;
-    std::copy_if(imports.begin(), imports.end(), std::back_inserter(out),
-                 [&](const ImportEntry& imp) { return import_in_effect_at(imp, line, col); });
-    return out;
 }
 
 /// Which half of an implicit `.p,` port connection a use stands for.
@@ -409,7 +387,6 @@ struct SyntaxIndex {
 
     // Typedefs (including enum typedefs with their members)
     std::vector<TypedefEntry> typedefs;
-    std::unordered_map<std::string, size_t> typedef_by_name;
 
     // Macros (`define entries)
     std::vector<MacroEntry> macros;
@@ -426,18 +403,10 @@ struct SyntaxIndex {
     // libraries such as UVM into files that did not import them.
     std::vector<ImportEntry> imports;
 
-    // Package-scoped lookup for qualified names (`pkg::WIDTH`, `pkg::byte_t`,
-    // `pkg::my_class`).  Keyed by package_scoped_key(); values are indices into
-    // `values` / `typedefs` / `classes`.
-    //
-    // The bare-name `typedef_by_name` / `class_by_name` maps cannot serve this
-    // role: they are first-wins, so two packages declaring the same type name
-    // would resolve `pkg_b::foo_t` to pkg_a's declaration.  Qualified resolution
-    // must be exact, and must stay O(1) because it runs on the request path for
-    // every identifier that fails earlier resolution.
+    // Package-scoped lookup for qualified names (`pkg::WIDTH`, `pkg::byte_t`).
+    // Keyed by package_scoped_key(); values are indices into `values` / `typedefs`.
     std::unordered_map<std::string, size_t> package_value_by_scoped_name;
     std::unordered_map<std::string, size_t> package_type_by_scoped_name;
-    std::unordered_map<std::string, size_t> package_class_by_scoped_name;
 
     std::vector<MacroReference> macro_references;
 
@@ -562,12 +531,6 @@ struct ProjectIndexSnapshot {
     /// The files with an `ifdef branch, not taken, that declares the name.
     std::unordered_map<std::string, std::vector<std::string>> skipped_module_paths;
 
-    /// Every class declaration by name, as (shard slot, index into its classes).
-    /// Filled at publish like module_by_name: a listed file's edit republishes
-    /// per keystroke, so a map built on first use would be rebuilt by the
-    /// request thread every time.  A package's class is also filed under its
-    /// package_scoped_key(), for a qualified `pa::base_c`; same below.
-    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>> class_slots;
     /// The slots of the shards that define a macro, in shard order.
     std::vector<size_t> macro_shard_slots;
 
@@ -592,11 +555,6 @@ struct ProjectIndexSnapshot {
 
     /// The file @p ref was declared in, or an empty string if its slot is stale.
     const std::string& module_path(const ProjectIndexModuleRef& ref) const;
-
-    /// The declaration of class @p name nearest @p from_path, or null.  Ranked
-    /// like find_module(), never filtered: the name a class's `extends` gives
-    /// can be declared by two projects at once.
-    const ClassEntry* find_class(const std::string& name, std::string_view from_path) const;
 
     /// Every macro defined in a shard whose project root (per @p project_of,
     /// given a shard's path) is @p root, one per name.  Cached per root and

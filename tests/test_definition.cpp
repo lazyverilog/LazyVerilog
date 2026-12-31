@@ -2308,10 +2308,9 @@ TEST_CASE("definition: a typedef'd class qualifier resolves through the alias",
 }
 
 // `arr[0].field` reaches its member through an element select.  The receiver
-// chain already treated the select as transparent, but the *type* text did not:
-// canonical_type_name_from_text() recovers a type name by scanning backwards for
-// the last word-like run, and `el_t unpk [0:3]` ends in the dimension, so the
-// scan returned "3" and member lookup searched for a type named `3`.  Arrays of
+// chain already treated the select as transparent, but the *type* text did not: the
+// type name was the last word of `el_t [0:3]`, so member lookup searched for a type
+// named `3`.  Arrays of
 // structs are ordinary RTL, so every register bank and per-lane state array lost
 // go-to-definition on its fields.
 TEST_CASE("definition: member access through an array element resolves to the field",

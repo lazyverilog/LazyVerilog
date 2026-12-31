@@ -390,7 +390,6 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
     entry.col = col;
     if (cls.extendsClause)
         entry.base_class = node_text_raw(sm, *cls.extendsClause->baseName);
-    index_class_params(cls, sm, entry);
 
     // A class declared inside another class body, collected first so the outer
     // entry's own index is not shifted by the nested ones.
@@ -473,9 +472,6 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                             .col = mc});
         }
     }
-    if (!entry.parent_scope.empty() && index.package_names.count(entry.parent_scope))
-        index.package_class_by_scoped_name.try_emplace(
-            package_scoped_key(entry.parent_scope, entry.name), index.classes.size());
     index.class_by_name.try_emplace(entry.name, index.classes.size());
     const std::string own_name = entry.name;
     index.classes.push_back(std::move(entry));
@@ -538,7 +534,6 @@ void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& index,
         (scoped_lookup || index.package_names.count(entry.parent_scope)))
         index.package_type_by_scoped_name.try_emplace(
             package_scoped_key(entry.parent_scope, entry.name), index.typedefs.size());
-    index.typedef_by_name.try_emplace(entry.name, index.typedefs.size());
     index.typedefs.push_back(std::move(entry));
 }
 

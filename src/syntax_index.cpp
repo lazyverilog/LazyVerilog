@@ -448,7 +448,6 @@ static void add_type_parameter_typedef(const TypeAssignmentSyntax& decl, SyntaxI
     if (scoped_lookup && !entry.parent_scope.empty())
         index.package_type_by_scoped_name.try_emplace(
             package_scoped_key(entry.parent_scope, entry.name), index.typedefs.size());
-    index.typedef_by_name.try_emplace(entry.name, index.typedefs.size());
     index.typedefs.push_back(std::move(entry));
 }
 
@@ -937,7 +936,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
 
     if (cls.extendsClause)
         entry.base_class = render_syntax_node_text(sm, *cls.extendsClause->baseName);
-    index_class_params(cls, sm, entry);
 
     // A class declared inside another class body is a member of it and is
     // reached as `outer::inner`.  Collected before the member loop so the outer
@@ -1026,9 +1024,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
         }
     }
 
-    if (!entry.parent_scope.empty() && index.package_names.count(entry.parent_scope))
-        index.package_class_by_scoped_name.try_emplace(
-            package_scoped_key(entry.parent_scope, entry.name), index.classes.size());
     index.class_by_name.try_emplace(entry.name, index.classes.size());
     const std::string own_name = entry.name;
     index.classes.push_back(std::move(entry));
@@ -1097,7 +1092,6 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
     if (scoped_lookup && !entry.parent_scope.empty())
         index.package_type_by_scoped_name.try_emplace(
             package_scoped_key(entry.parent_scope, entry.name), index.typedefs.size());
-    index.typedef_by_name.try_emplace(entry.name, index.typedefs.size());
     index.typedefs.push_back(std::move(entry));
 }
 
@@ -1553,12 +1547,6 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         shards[slot].instances.push_back(std::move(copy));
     }
 
-    // Old index -> new index, so the package-scoped lookup maps can be carried
-    // over by remapping rather than re-deriving: the conditions that built them
-    // saw the whole tree, and a shard on its own cannot tell that the class it
-    // holds sits inside a package declared in another file.
-    std::vector<size_t> class_slot(classes.size(), kNoSlot);
-    std::vector<size_t> new_class_index(classes.size(), 0);
     for (size_t i = 0; i < classes.size(); ++i) {
         const auto slot = slot_of(classes[i].file_id);
         if (slot == kNoSlot)
@@ -1570,12 +1558,14 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
             field.file_id = map_id(slot, field.file_id);
         for (auto& method : copy.methods)
             method.file_id = map_id(slot, method.file_id);
-        class_slot[i] = slot;
-        new_class_index[i] = shard.classes.size();
         shard.class_by_name.try_emplace(copy.name, shard.classes.size());
         shard.classes.push_back(std::move(copy));
     }
 
+    // Old index -> new index, so the package-scoped lookup maps can be carried
+    // over by remapping rather than re-deriving: the conditions that built them
+    // saw the whole tree, and a shard on its own cannot tell that the type it
+    // holds sits inside a package declared in another file.
     std::vector<size_t> typedef_slot(typedefs.size(), kNoSlot);
     std::vector<size_t> new_typedef_index(typedefs.size(), 0);
     for (size_t i = 0; i < typedefs.size(); ++i) {
@@ -1591,7 +1581,6 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
             field.file_id = map_id(slot, field.file_id);
         typedef_slot[i] = slot;
         new_typedef_index[i] = shard.typedefs.size();
-        shard.typedef_by_name.try_emplace(copy.name, shard.typedefs.size());
         shard.typedefs.push_back(std::move(copy));
     }
 
@@ -1619,8 +1608,6 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
             (shards[slots[old_index]].*target).emplace(key, new_indexes[old_index]);
         }
     };
-    carry_scoped(package_class_by_scoped_name, class_slot, new_class_index,
-                 &SyntaxIndex::package_class_by_scoped_name);
     carry_scoped(package_type_by_scoped_name, typedef_slot, new_typedef_index,
                  &SyntaxIndex::package_type_by_scoped_name);
     carry_scoped(package_value_by_scoped_name, value_slot, new_value_index,
@@ -1716,37 +1703,6 @@ struct ProjectIndexSnapshot::DerivedCache {
 ProjectIndexSnapshot::DerivedCache& ProjectIndexSnapshot::derived() const {
     std::call_once(derived_once_, [this] { derived_ = std::make_shared<DerivedCache>(); });
     return *derived_;
-}
-
-// The entry of @p slots' @p name whose shard is nearest @p from_path.  Shards
-// are in path order, headers first, so the strictly-nearer test keeps the same
-// tie-break find_module() has.
-template <typename Entry, typename Pick>
-static const Entry*
-nearest_slot(const ProjectIndexSnapshot& snapshot,
-             const std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>>& slots,
-             const std::string& name, std::string_view from_path, Pick pick) {
-    const auto it = slots.find(name);
-    if (it == slots.end())
-        return nullptr;
-    const Entry* best = nullptr;
-    PathProximityScore best_score;
-    for (const auto& [slot, i] : it->second) {
-        const auto score = path_proximity_score(from_path, snapshot.shards[slot].path);
-        if (!best || score > best_score) {
-            best = &pick(*snapshot.shards[slot].index)[i];
-            best_score = score;
-        }
-    }
-    return best;
-}
-
-const ClassEntry* ProjectIndexSnapshot::find_class(const std::string& name,
-                                                   std::string_view from_path) const {
-    return nearest_slot<ClassEntry>(*this, class_slots, name, from_path,
-                                    [](const SyntaxIndex& index) -> const auto& {
-                                        return index.classes;
-                                    });
 }
 
 // prefix_score()'s case folding: std::tolower per byte.

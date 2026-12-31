@@ -257,7 +257,8 @@ TEST_CASE("syntax_index: standalone class and typedef roots are indexed", "[inde
         REQUIRE(tree != nullptr);
 
         auto idx = SyntaxIndex::build(*tree, text);
-        CHECK(idx.typedef_by_name.contains("standalone_packet_t"));
+        REQUIRE(idx.typedefs.size() == 1);
+        CHECK(idx.typedefs[0].name == "standalone_packet_t");
     }
 }
 
@@ -305,11 +306,9 @@ TEST_CASE("syntax_index: package members get scoped-name lookup keys", "[index]"
     CHECK(idx.typedefs[type_it->second].name == "byte_t");
     CHECK(idx.typedefs[type_it->second].resolved == "logic [7:0]");
 
-    const auto class_key = package_scoped_key("cpu_pkg", "packet_cfg");
-    auto class_it = idx.package_class_by_scoped_name.find(class_key);
-    REQUIRE(class_it != idx.package_class_by_scoped_name.end());
-    REQUIRE(class_it->second < idx.classes.size());
-    CHECK(idx.classes[class_it->second].name == "packet_cfg");
+    REQUIRE(idx.classes.size() == 1);
+    CHECK(idx.classes[0].name == "packet_cfg");
+    CHECK(idx.classes[0].parent_scope == "cpu_pkg");
 
     // Module members must not leak into the package-scoped maps.
     CHECK_FALSE(idx.package_value_by_scoped_name.contains(package_scoped_key("top", "STAGES")));
@@ -408,7 +407,9 @@ endpackage
 
     // The scoped maps must still resolve every member kind.
     CHECK(idx.package_type_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_t")));
-    CHECK(idx.package_class_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_c")));
+    REQUIRE(idx.classes.size() == 1);
+    CHECK(idx.classes[0].name == "dup_c");
+    CHECK(idx.classes[0].parent_scope == "dup_pkg");
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_f")));
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_v")));
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "DUP_P")));
@@ -1134,7 +1135,13 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
     Analyzer edited;
     index_of(edited);
     const auto before = edited.project_index_snapshot();
-    REQUIRE(before->find_class("base_c", base) != nullptr);
+    const auto declares = [](const ProjectIndexSnapshot& snapshot, const std::string& name) {
+        return std::ranges::any_of(snapshot.shards, [&](const auto& shard) {
+            return shard.index->class_by_name.contains(name);
+        });
+    };
+    REQUIRE(declares(*before, "base_c"));
+    REQUIRE_FALSE(declares(*before, "extra_c"));
 
     // The edit adds a field, a class, a specialization and a macro, and drops
     // the module: every table the publish fills has an entry come or go.
@@ -1160,7 +1167,6 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
         CHECK(patched->shards[i].index->classes.size() == full->shards[i].index->classes.size());
         CHECK(patched->shards[i].index->modules.size() == full->shards[i].index->modules.size());
     }
-    CHECK(patched->class_slots == full->class_slots);
     CHECK(patched->macro_shard_slots == full->macro_shard_slots);
     REQUIRE(patched->module_by_name.size() == full->module_by_name.size());
     for (const auto& [name, ref] : full->module_by_name) {
@@ -1174,7 +1180,7 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
     CHECK(patched->module_duplicates.size() == full->module_duplicates.size());
     CHECK(!patched->module_duplicates.contains("fifo"));
 
-    REQUIRE(patched->find_class("extra_c", base) != nullptr);
+    REQUIRE(declares(*patched, "extra_c"));
     fs::remove_all(dir);
 }
 

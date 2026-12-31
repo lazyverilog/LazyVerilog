@@ -600,50 +600,6 @@ std::string base_class_lookup_name(std::string_view base_class) {
     return trim_copy(std::string(name));
 }
 
-void index_class_params(const slang::syntax::ClassDeclarationSyntax& cls,
-                        const slang::SourceManager& sm, ClassEntry& entry) {
-    using namespace slang::syntax;
-    if (cls.parameters) {
-        for (const auto* param_base : cls.parameters->declarations) {
-            if (const auto* type_param =
-                    param_base ? param_base->as_if<TypeParameterDeclarationSyntax>() : nullptr) {
-                for (const auto* decl : type_param->declarators)
-                    if (decl)
-                        entry.params.push_back(
-                            {token_value_text(decl->name),
-                             decl->assignment
-                                 ? render_syntax_node_text(sm, *decl->assignment->type)
-                                 : std::string{}});
-            } else if (const auto* param =
-                           param_base ? param_base->as_if<ParameterDeclarationSyntax>() : nullptr) {
-                for (const auto* decl : param->declarators)
-                    if (decl)
-                        entry.params.push_back(
-                            {token_value_text(decl->name),
-                             decl->initializer
-                                 ? render_syntax_node_text(sm, *decl->initializer->expr)
-                                 : std::string{}});
-            }
-        }
-    }
-    if (!cls.extendsClause)
-        return;
-    const NameSyntax* base = cls.extendsClause->baseName;
-    if (const auto* scoped = base->as_if<ScopedNameSyntax>())
-        base = scoped->right;
-    const auto* class_name = base->as_if<ClassNameSyntax>();
-    if (!class_name)
-        return;
-    for (const auto* arg : class_name->parameters->parameters) {
-        if (const auto* ordered = arg ? arg->as_if<OrderedParamAssignmentSyntax>() : nullptr)
-            entry.base_args.push_back({{}, render_syntax_node_text(sm, *ordered->expr)});
-        else if (const auto* named = arg ? arg->as_if<NamedParamAssignmentSyntax>() : nullptr)
-            entry.base_args.push_back(
-                {token_value_text(named->name),
-                 named->expr ? render_syntax_node_text(sm, *named->expr) : std::string{}});
-    }
-}
-
 bool is_module_value_kind(std::string_view kind) {
     return kind == "variable" || kind == "net" || kind == "parameter" || kind == "localparam" ||
            kind == "port" || kind == "genvar";
@@ -666,38 +622,6 @@ std::string simple_identifier_from_expr(const slang::syntax::PropertyExprSyntax*
             return simple_identifier_from_expr(seq->expr);
     }
     return {};
-}
-
-std::string canonical_type_name_from_text(std::string_view type) {
-    // Keep this deliberately syntactic and cheap.  The index cannot rely on a
-    // full semantic type checker for closed files, so for member references we
-    // recover the last identifier-ish component from declarations such as:
-    //
-    //   packet_t pkt;
-    //   pkg::packet_t pkt;
-    //   logic [7:0] not_a_struct;
-    //
-    // Built-in scalar types will simply fail to match any typedef field map.
-    //
-    // A parameter list, e.g. `Container #(byte, byte)`, must not shift the
-    // trailing-run scan onto the last parameter -- the class name is what
-    // precedes `#(`, not what happens to sit at the end of the text.
-    //
-    // An array dimension is dropped for the same reason: `el_t [0:3]` names
-    // `el_t`, but the trailing-run scan would otherwise return `3`, so
-    // `arr[0].field` could not find the element type that declares `field`.
-    // Both cut points are found in one scan to keep this off the index's
-    // hot path -- it runs once per indexed value declaration.
-    if (const auto cut = type.find_first_of("#["); cut != std::string_view::npos)
-        type = type.substr(0, cut);
-
-    size_t end = type.size();
-    while (end > 0 && !syntax_fragment_edge_is_wordlike(type[end - 1]))
-        --end;
-    size_t begin = end;
-    while (begin > 0 && syntax_fragment_edge_is_wordlike(type[begin - 1]))
-        --begin;
-    return std::string(type.substr(begin, end - begin));
 }
 
 std::string base_type_identifier(std::string_view type) {
