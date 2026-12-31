@@ -880,7 +880,7 @@ static int run(int argc, char* argv[]) {
         analyzer.open(uri, read_file_text_optional(path).value_or(""));
         const auto state = analyzer.get_state(uri);
         const auto start = std::chrono::steady_clock::now();
-        const auto modules = diagram::read_modules(analyzer, *state);
+        const auto modules = diagram::read_modules(analyzer, state);
         const auto read = std::chrono::steady_clock::now();
         auto picture = diagram::render(modules, how);
         if (print) {
