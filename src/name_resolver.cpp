@@ -1192,6 +1192,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
     case ExprKind::TypeOf:
     case ExprKind::Scope:
     case ExprKind::Builtin:
+    case ExprKind::Enum:
         return type(at, id);
     case ExprKind::Root:
         return {Type::Unknown, {}, 0, {}, "`$root` is not followed", {}};
@@ -1241,6 +1242,11 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
         return {Type::Space, opening({at.shard, expr.base}), 0, at.env, {}, {}};
     case ExprKind::Builtin:
         return {Type::Builtin, {}, 0, {}, {}, {}};
+    case ExprKind::Enum: {
+        Type of{Type::Builtin, {}, 0, {}, {}, {}};
+        of.enumeration = {at.shard, id};
+        return of;
+    }
     case ExprKind::AnyInterface: {
         Type any{Type::Any, {}, 0, {}, {}, {}};
         for (const auto& each : project_.interfaces())
@@ -1547,6 +1553,57 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
             add_members(result, type_of(holder, at), seen);
     } else
         add_members(result, type(at, of), seen);
+    return result;
+}
+
+bool Resolver::same(const Type& a, const Type& b) const {
+    if (a.kind != b.kind || a.dims != b.dims)
+        return false;
+    if (a.kind == Type::Class || a.kind == Type::Space)
+        return a.scope == b.scope;
+    return a.enumeration.second != kNone && a.enumeration.second == b.enumeration.second &&
+           &project_.file(a.enumeration.first) == &project_.file(b.enumeration.first);
+}
+
+Resolver::Fitting Resolver::fitting(uint32_t shard, const Use& use, int selects,
+                                    std::span<const std::string_view> names) {
+    Fitting result;
+    const auto name = project_.graph(shard).text(use.name);
+    const Context at{shard, use.scope, {}, use.line, use.col};
+    Type target;
+    switch (use.role) {
+    case Role::Plain:
+    case Role::Path:
+        target = type_of(lookup(at, name, false), at);
+        break;
+    case Role::Member:
+        target = type_of(member_of(at, use.qualifier, name), at);
+        break;
+    case Role::Scoped:
+        target = type_of(scoped(at, use.qualifier, name, false), at);
+        break;
+    default:
+        return result;
+    }
+    target.dims -= selects;
+    if (!same(target, target))
+        return result;
+    // As the assignment would read the name: imported, inherited, or hidden by another.
+    const auto fits = [&](std::string_view each) {
+        const auto found = lookup(at, each, false);
+        return found.kind == Meaning::Found && !is_type(project_.decl(found.decls.front()).kind) &&
+               same(type_of(found, at), target);
+    };
+    if (target.enumeration.second != kNone && target.dims == 0) {
+        const auto& graph = project_.graph(target.enumeration.first);
+        for (const auto& decl : graph.decls)
+            if (decl.kind == DeclKind::EnumMember && decl.type == target.enumeration.second)
+                if (const auto each = graph.text(decl.name); fits(each))
+                    result.literals.push_back(each);
+    }
+    for (const auto each : names)
+        if (each != name && fits(each) && std::ranges::find(result.literals, each) == result.literals.end())
+            result.values.push_back(each);
     return result;
 }
 

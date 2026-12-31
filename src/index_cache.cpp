@@ -62,7 +62,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 49: a macro use whose arguments never end is not expanded (slang patch).
 // 50: ports and parameters have what they take over from the one before.
 // 51: where the text of a declaration is; the arguments of a subroutine as a list.
-constexpr uint32_t kFormatVersion = 51;
+constexpr uint32_t kFormatVersion = 52;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is

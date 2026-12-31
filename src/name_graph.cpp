@@ -670,6 +670,10 @@ struct Builder : SyntaxVisitor<Builder> {
             return it == structs.end() ? expr(ExprKind::Other)
                                        : expr(ExprKind::Scope, kNone, it->second);
         }
+        if (const auto* enumeration = node->as_if<EnumTypeSyntax>()) {
+            const auto it = enums.find(enumeration);
+            return it == enums.end() ? expr(ExprKind::Builtin) : it->second;
+        }
         if (const auto* reference = node->as_if<TypeReferenceSyntax>())
             return expr(ExprKind::TypeOf, kNone, value(reference->expr));
         if (const auto* text = node->as_if<KeywordTypeSyntax>())
@@ -679,6 +683,7 @@ struct Builder : SyntaxVisitor<Builder> {
         return expr(ExprKind::Other);
     }
     std::unordered_map<const StructUnionTypeSyntax*, Id> structs;
+    std::unordered_map<const EnumTypeSyntax*, Id> enums; ///< the expression of each
 
     /// Packed dimensions that select within @p type before its own members show.
     static size_t packed_dims(const DataTypeSyntax* type) {
@@ -1112,6 +1117,8 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const EnumTypeSyntax& node) {
         const auto type_name = std::exchange(typedef_name, {});
+        const auto of = expr(ExprKind::Enum, string(std::to_string(enums.size())));
+        enums[&node] = of;
         walk(node.baseType);
         // Its members are the names of the scope around it.
         auto around = scope;
@@ -1119,8 +1126,7 @@ struct Builder : SyntaxVisitor<Builder> {
             around = graph.scopes[around].parent;
         inside(around, [&] {
             for (const auto* each : node.members) {
-                auto* decl = declare(each->name, DeclKind::EnumMember,
-                                     expr(ExprKind::Builtin, string("enum")));
+                auto* decl = declare(each->name, DeclKind::EnumMember, of);
                 say(decl, each->name, {.words = {type_name}});
                 // `A[3]` is A0, A1 and A2: the language writes those.
                 if (decl && !each->dimensions.empty())

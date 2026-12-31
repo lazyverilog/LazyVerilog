@@ -597,6 +597,14 @@ class Analyzer {
     /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
                                          std::pair<int, int> behind) const;
+    /// What has the type of what an assignment at @p name, a 0-based line and column in
+    /// @p state's tree, assigns to: that name with @p selects `[i]` behind it.
+    struct Fitting {
+        std::vector<std::string> literals; ///< of its enum, that are seen there
+        std::vector<std::string> values;   ///< which of @p names
+    };
+    Fitting fitting(const std::shared_ptr<const DocumentState>& state, std::pair<int, int> name,
+                    int selects, std::span<const std::string_view> names) const;
     /// Of the class at @p path in @p state's text: the names of the packages,
     /// modules, generate blocks and classes around it and its own, or `C::f` for the body of `f`
     /// outside of `C`.  Asked at every keystroke, so it is read from the names
@@ -1276,6 +1284,12 @@ class Analyzer {
     /// Held for all of it: the one that starts last, with the newest files, is
     /// the one whose names stay.
     mutable std::mutex refreshing_names_mutex_;
+    struct NamesAround {
+        std::vector<std::shared_ptr<const DocumentState>> states;
+        std::shared_ptr<ProjectNames> names;
+    };
+    /// The names of the project, with @p state for what its file says.
+    NamesAround names_around(const std::shared_ptr<const DocumentState>& state) const;
     /// Names in @p names as members, the nearest first.
     void add_members(const ProjectNames& names,
                      std::span<const std::shared_ptr<const DocumentState>> states,

@@ -39,24 +39,8 @@ enum class KeywordContextKind {
 struct CompletionContext {
     CompletionContextKind kind{CompletionContextKind::Unknown};
     std::string prefix;     // text already typed (for prefix/fuzzy matching)
-    std::string scope_name; // LHS of . or :: (MemberAccess / PackageScope)
-    // Segment left of scope_name in a `a::b::` chain, empty when there is none.
-    // `my_item::type_id::` yields scope_name "type_id", scope_qualifier
-    // "my_item" — and only the qualifier says which class's `type_id` is meant.
-    std::string scope_qualifier;
-    // Field hops between scope_name and the cursor in a `a.b.c.` member access,
-    // empty for `a.`.  scope_name names a declaration; each hop is a field of
-    // the type resolved so far, so they resolve through different lookups.
-    std::vector<std::string> member_chain;
+    std::string scope_name; // the module or class whose port or parameter is named
     std::string current_scope_name; // best-effort enclosing module/interface/package
-    // Type of the member-access receiver, as written, when the receiver is an
-    // implicit handle -- `this` (the enclosing class) or `super` (its base) --
-    // rather than a named value.  There is no declaration to look up in that case, so
-    // this is filled in during context detection and short-circuits the
-    // variable-to-type resolution.  Empty for an ordinary `handle.` receiver.
-    std::string receiver_type;
-    bool receiver_is_super{false};
-    std::string expected_type; // best-effort RHS expected type, e.g. enum typedef on assignment
     KeywordContextKind keyword_context{KeywordContextKind::General};
     int line{0};            // 0-based cursor line
     int col{0};             // 0-based cursor column

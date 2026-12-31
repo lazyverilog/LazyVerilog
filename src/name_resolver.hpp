@@ -177,6 +177,15 @@ class Resolver {
         bool array{false}; ///< the methods of an array or a queue
     };
     Members members(uint32_t shard, const Use& use);
+    /// What can be assigned, by names alone.
+    struct Fitting {
+        std::vector<std::string_view> literals; ///< of the enum
+        std::vector<std::string_view> values;   ///< of @p names, those of the same type
+    };
+    /// To what @p use names, with @p selects `[i]` behind it: what has its type where the
+    /// use stands, an enum, a struct or a class.  None for any other type.
+    Fitting fitting(uint32_t shard, const Use& use, int selects,
+                    std::span<const std::string_view> names);
     /// Those of the class that `this` is in the scope @p scope.
     Members members_of_this(uint32_t shard, Id scope);
 
@@ -268,6 +277,8 @@ class Resolver {
         std::vector<Type> types;
         /// What indexes each dimension, when one is indexed by a type.
         std::vector<std::pair<Context, Id>> keys;
+        /// Of a Builtin that is an enum: the shard and the expression that writes it.
+        std::pair<uint32_t, Id> enumeration{0, kNone};
 
         /// Nothing the project declares.
         bool foreign() const { return kind == Builtin || kind == Outside; }
@@ -315,6 +326,8 @@ class Resolver {
     Type type(const Context& at, Id expr);
     Type type_of(const Found& found, const Context& at);
     Type named_type(DeclRef decl, const EnvPtr& env);
+    /// Whether they are one enum, struct or class; not for the types that have no name.
+    bool same(const Type& a, const Type& b) const;
     Type base_of(const Type& cls);
     Type this_type(const Context& at, bool skip_with = false);
     /// What a class inherits from.
