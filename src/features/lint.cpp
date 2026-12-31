@@ -1,7 +1,7 @@
 #include "lint.hpp"
 #include "lint_codes.hpp"
 #include "../lsp_position.hpp"
-#include "../analyzer.hpp"
+#include "../design_units.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../port_order.hpp"
 #include "../string_utils.hpp"
@@ -354,11 +354,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     const LintConfig&          cfg;
     const SyntaxTree&          tree;
     const CurrentModulePortMap& current_modules;
-    const SyntaxIndex*         project_index;
-    const ProjectIndexSnapshot* project_snapshot;
-    // The file being linted, for the project snapshot's duplicate-name
-    // tie-break.  See ProjectIndexSnapshot::find_module().
-    std::string                from_path;
+    DesignUnits*               units; ///< null: only the modules of this file are known
     SourceManager&             sm;
     std::vector<ParseDiagInfo> diags;
     bool in_always_ff_{false};
@@ -447,11 +443,9 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     }
 
     LintVisitor(const LintConfig& c, const SyntaxTree& t, const CurrentModulePortMap& current,
-                const SyntaxIndex* project, const ProjectIndexSnapshot* snapshot,
-                std::string from, SourceManager& s, std::string file_stem,
+                DesignUnits* others, SourceManager& s, std::string file_stem,
                 std::span<const slang::BufferID> own_buffers)
-        : cfg(c), tree(t), current_modules(current), project_index(project), project_snapshot(snapshot),
-          from_path(std::move(from)), sm(s),
+        : cfg(c), tree(t), current_modules(current), units(others), sm(s),
           file_stem_(std::move(file_stem)), own_buffers_(own_buffers) {
         if (cfg.naming.enable) {
             module_re_      = UserPattern::compile(cfg.naming.module_pattern);
@@ -624,20 +618,9 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         return it == current_modules.end() ? nullptr : &it->second;
     }
 
-    const ModuleEntry* find_project_module_entry(std::string_view module_name) const {
-        const std::string key(module_name);
-        if (project_snapshot) {
-            const auto* ref = project_snapshot->find_module(key, from_path);
-            if (!ref || !ref->shard || ref->module_index >= ref->shard->modules.size())
-                return nullptr;
-            return &ref->shard->modules[ref->module_index];
-        }
-        if (!project_index)
-            return nullptr;
-        const auto it = project_index->module_by_name.find(key);
-        if (it == project_index->module_by_name.end() || it->second >= project_index->modules.size())
-            return nullptr;
-        return &project_index->modules[it->second];
+    const ModuleEntry* module_of_another_file(std::string_view module_name) const {
+        const auto* unit = units ? units->find(std::string(module_name)) : nullptr;
+        return unit ? unit->module : nullptr;
     }
 
     /// How many positions a header's list has, which is not the number of ports
@@ -751,8 +734,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         if (instance_rules_on() && cfg.instance.stale_instance_diagnostic) {
             const auto module_name = std::string_view(node.type.valueText());
             if (const auto* current = find_current_module_ports(module_name)) {
-                // Current/open-file facts come from the live AST.  They win over
-                // the project index so unsaved edits are reflected immediately.
+                // Of this file, from its live AST.
                 check_stale_autoinst_connections(
                     node,
                     [&] { return current_position_count(*current->module); },
@@ -761,10 +743,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                         for (const auto& port : current->ports)
                             fn(port);
                     });
-            } else if (const auto* project = find_project_module_entry(module_name)) {
-                // Closed/project-file facts come from the immutable background
-                // index snapshot.  Request-time diagnostics do not build or
-                // merge project-wide indexes.
+            } else if (const auto* project = module_of_another_file(module_name)) {
                 check_stale_autoinst_connections(
                     node,
                     [&] { return position_count(project->port_order); },
@@ -1001,9 +980,8 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     }
 };
 
-static std::vector<ParseDiagInfo> run_lint_impl(const DocumentState& state, const LintConfig& config,
-                                                const SyntaxIndex* project_index,
-                                                const ProjectIndexSnapshot* project_snapshot) {
+std::vector<ParseDiagInfo> run_lint(const DocumentState& state, const LintConfig& config,
+                                    DesignUnits* units) {
     std::vector<ParseDiagInfo> diags;
     if (!config.enable)
         return diags;
@@ -1044,7 +1022,7 @@ static std::vector<ParseDiagInfo> run_lint_impl(const DocumentState& state, cons
     // file index just because lint is running on didChange; that puts indexing
     // back on the editing hot path.  The stale-autoinst rule needs module port
     // declarations, but current/open-file facts are derived from the live AST
-    // below while closed/project facts are read from project_index.
+    // below while those of other files come from units.
     CurrentModulePortMap current_modules;
     if (config.instance.enable && config.instance.stale_instance_diagnostic) {
         CurrentModulePortCollector collector;
@@ -1054,8 +1032,7 @@ static std::vector<ParseDiagInfo> run_lint_impl(const DocumentState& state, cons
     // slang v12 lists every `include`d buffer after the tree's own; a document
     // is parsed from one buffer, so its own is the first.
     const auto buffers = state.tree->getSourceBufferIds();
-    LintVisitor v(config, *state.tree, current_modules, project_index, project_snapshot,
-                  state.normalized_path, sm, file_stem_from_uri(state.uri),
+    LintVisitor v(config, *state.tree, current_modules, units, sm, file_stem_from_uri(state.uri),
                   buffers.first(std::min<size_t>(buffers.size(), 1)));
     state.tree->root().visit(v);
     v.diags.erase(std::remove_if(v.diags.begin(), v.diags.end(), [&](const auto& diag) {
@@ -1063,14 +1040,4 @@ static std::vector<ParseDiagInfo> run_lint_impl(const DocumentState& state, cons
     }), v.diags.end());
     diags.insert(diags.end(), v.diags.begin(), v.diags.end());
     return diags;
-}
-
-std::vector<ParseDiagInfo> run_lint(const DocumentState& state, const LintConfig& config,
-                                    const SyntaxIndex* project_index) {
-    return run_lint_impl(state, config, project_index, nullptr);
-}
-
-std::vector<ParseDiagInfo> run_lint(const DocumentState& state, const LintConfig& config,
-                                    const ProjectIndexSnapshot* project_index) {
-    return run_lint_impl(state, config, nullptr, project_index);
 }

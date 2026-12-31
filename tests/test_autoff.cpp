@@ -1,3 +1,4 @@
+#include "design_units.hpp"
 #include "analyzer.hpp"
 #include "dynamic_file_index.hpp"
 #include "features/autoff.hpp"
@@ -119,9 +120,8 @@ TEST_CASE("autowire uses cached extra-file modules", "[autowire]") {
     auto state = analyzer.get_state(uri);
     REQUIRE(state);
     REQUIRE(state->tree);
-    auto index = build_dynamic_file_index(*state);
-    auto updated = autowire_apply(*state, &index, analyzer.project_index_snapshot().get(),
-                                  AutowireOptions{});
+    DesignUnits units(analyzer, state);
+    auto updated = autowire_apply(*state, units, AutowireOptions{});
     CHECK(updated.find("logic [7:0] child_dout;") != std::string::npos);
 
     std::filesystem::remove(extra_path);
@@ -141,10 +141,11 @@ TEST_CASE("autowire ignores missing signals in later modules", "[autowire]") {
     REQUIRE(state);
     REQUIRE(state->tree);
 
-    auto updated = autowire_apply(*state, build_dynamic_file_index(*state), AutowireOptions{});
+    DesignUnits units(analyzer, state);
+    auto updated = autowire_apply(*state, units, AutowireOptions{});
     CHECK(updated == state->text);
 
-    updated = autowire_apply(*state, build_dynamic_file_index(*state), AutowireOptions{}, 4);
+    updated = autowire_apply(*state, units, AutowireOptions{}, 4);
     CHECK(updated.find("module inv(input logic i_a);\nlogic i_d;\n") != std::string::npos);
 }
 

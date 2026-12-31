@@ -40,6 +40,13 @@ struct File {
     bool is_of(std::string_view project) const;
 };
 
+/// Several files declare a unit of one name: which of @p declaring a use in @p here means,
+/// one or, when @p here is of projects that each have their own, one of each.  The file
+/// itself first (@p own, if it is one of them), then its project, what a filelist names,
+/// and the path.  The one place that decides it, for every feature.
+std::vector<size_t> nearest_units(const File& here, std::span<const File* const> declaring,
+                                  std::optional<size_t> own);
+
 /// Gives what each of @p files `include`s the projects of that file as well.
 void hand_down_projects(std::vector<File>& files);
 

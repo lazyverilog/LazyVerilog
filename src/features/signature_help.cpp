@@ -1,4 +1,5 @@
 #include "signature_help.hpp"
+#include "../design_units.hpp"
 #include "../lsp_position.hpp"
 #include "../syntax_index_shared.hpp"
 #include <algorithm>
@@ -354,46 +355,6 @@ subroutine_at_declaration(const SyntaxTree& tree, std::string_view name, int lin
     return visitor.result;
 }
 
-static std::optional<std::vector<ParamInfo>> module_params_from_tree(const SyntaxTree& tree,
-                                                                     const std::string& name) {
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        const std::string& name;
-        std::optional<std::vector<ParamInfo>> result;
-
-        explicit Visitor(const std::string& name) : name(name) {}
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (result || token_text(node.header->name) != name)
-                return;
-            std::vector<ParamInfo> params;
-            if (node.header->parameters) {
-                for (const auto* base : node.header->parameters->declarations) {
-                    const auto* parameter =
-                        base ? base->as_if<ParameterDeclarationSyntax>() : nullptr;
-                    if (!parameter)
-                        continue;
-                    const auto type = trim_copy(parameter->type->toString());
-                    for (const auto* decl : parameter->declarators) {
-                        if (!decl)
-                            continue;
-                        ParamInfo param;
-                        param.name = token_text(decl->name);
-                        param.type = type;
-                        if (!param.name.empty())
-                            params.push_back(std::move(param));
-                    }
-                }
-            }
-            if (!params.empty())
-                result = std::move(params);
-        }
-    };
-
-    Visitor visitor(name);
-    tree.root().visit(visitor);
-    return visitor.result;
-}
-
 static std::optional<std::vector<ParamInfo>> module_params_from_module(const ModuleEntry& module) {
     std::vector<ParamInfo> params;
     for (const auto& port : module.ports) {
@@ -408,17 +369,6 @@ static std::optional<std::vector<ParamInfo>> module_params_from_module(const Mod
         return std::nullopt;
     return params;
 }
-
-static std::optional<std::vector<ParamInfo>> module_params_from_snapshot(
-    const ProjectIndexSnapshot& index, const std::string& name) {
-    const auto it = index.module_by_name.find(name);
-    if (it == index.module_by_name.end() || !it->second.shard ||
-        it->second.module_index >= it->second.shard->modules.size())
-        return std::nullopt;
-    return module_params_from_module(it->second.shard->modules[it->second.module_index]);
-}
-
-
 
 /// The cross-file layers, gathered once per request.
 ///
@@ -443,41 +393,12 @@ struct CrossFileLayers {
     }
 };
 
-static std::optional<std::vector<ParamInfo>> find_module_params(const CrossFileLayers& layers,
-                                                                const SyntaxTree& current_tree,
-                                                                std::string_view from_path,
-                                                                const std::string& name) {
-    if (auto found = module_params_from_tree(current_tree, name))
-        return found;
-    if (layers.project) {
-        if (auto found = module_params_from_snapshot(*layers.project, name))
-            return found;
-    }
-    // Then the open buffers, for a module no filelist carries (no
-    // lazyverilog.toml, or a file not yet in the .f).  Nearest first, ties by
-    // path, because the shards arrive in hash order.
-    if (!layers.opened)
-        return std::nullopt;
-    const ModuleEntry* best = nullptr;
-    PathProximityScore best_score;
-    std::string_view best_path;
-    for (const auto& shard : *layers.opened) {
-        if (!shard.index || !shard.state)
-            continue;
-        const std::string_view path = shard.state->normalized_path;
-        for (const auto& module : shard.index->modules) {
-            if (module.name != name)
-                continue;
-            const auto score = path_proximity_score(from_path, path);
-            if (!best || score > best_score || (score == best_score && path < best_path)) {
-                best = &module;
-                best_score = score;
-                best_path = path;
-            }
-            break;
-        }
-    }
-    return best ? module_params_from_module(*best) : std::nullopt;
+static std::optional<std::vector<ParamInfo>>
+find_module_params(const Analyzer& analyzer, const std::shared_ptr<const DocumentState>& state,
+                   const std::string& name) {
+    DesignUnits units(analyzer, state);
+    const auto* unit = units.find(name);
+    return unit ? module_params_from_module(*unit->module) : std::nullopt;
 }
 
 // ── Subroutines declared outside the current document ────────────────────────
@@ -871,7 +792,7 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
 
     if (ctx->is_module_param) {
         auto params_info =
-            find_module_params(layers, *state->tree, state->normalized_path, ctx->name);
+            find_module_params(analyzer, state, ctx->name);
         if (!params_info)
             return std::nullopt;
         std::vector<std::string> labels;
@@ -950,7 +871,7 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
 
     if (!subroutine) {
         auto params_info =
-            find_module_params(layers, *state->tree, state->normalized_path, ctx->name);
+            find_module_params(analyzer, state, ctx->name);
         if (!params_info)
             return std::nullopt;
         std::vector<std::string> labels;

@@ -1,11 +1,18 @@
+#include "design_units.hpp"
 #include "analyzer.hpp"
 #include "background_compiler.hpp"
 #include "features/autoinst.hpp"
+#include "features/autowire.hpp"
+#include "features/completion.hpp"
 #include "features/connect.hpp"
+#include "features/inlay_hints.hpp"
+#include "features/lint.hpp"
 #include "features/rename.hpp"
+#include "features/signature_help.hpp"
 #include "index_cache.hpp"
 #include "project_root.hpp"
 #include "string_utils.hpp"
+#include "scaling.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -512,7 +519,7 @@ TEST_CASE("a file in no registered project uses the defaults",
 // them -- splitting it is what would make the buffer you were just reading
 // disappear when you open a second project.  So the disambiguation happens at
 // the lookup, and it ranks rather than filters: see
-// ProjectIndexSnapshot::find_module().
+// DesignUnits::find().
 //
 // Every test below is built so the pre-existing "first declaration wins"
 // behaviour CANNOT pass it: whichever of the two files won that race, one of
@@ -539,6 +546,16 @@ TEST_CASE("path proximity counts whole components", "[module-proximity]") {
     CHECK(shared_path_prefix_components("", "/w/a.sv") == 0);
 }
 
+/// The file that declares what @p name means in @p asking, or "".
+static std::string declaring_file(Analyzer& analyzer, const fs::path& asking,
+                                  const std::string& name) {
+    const auto uri = uri_from_path(asking);
+    analyzer.open(uri, "module asking; endmodule\n");
+    DesignUnits units(analyzer, analyzer.get_state(uri));
+    const auto* unit = units.find(name);
+    return unit ? unit->uri : std::string{};
+}
+
 TEST_CASE("a name two projects declare resolves toward the asking file",
           "[project-root][module-proximity]") {
     TempTree tree("dup-modules");
@@ -552,17 +569,8 @@ TEST_CASE("a name two projects declare resolves toward the asking file",
     analyzer.set_extra_files({a.string(), b.string()});
     analyzer.wait_for_background_index_idle();
 
-    auto snapshot = analyzer.project_index_snapshot();
-    REQUIRE(snapshot);
-
-    // Normalized, because that is what a real caller passes: every feature
-    // hands find_module() the querying document's normalized_path.
-    const auto* from_a = snapshot->find_module("fifo", indexed_path(tree.root / "chip_a/rtl/top.sv"));
-    const auto* from_b = snapshot->find_module("fifo", indexed_path(tree.root / "chip_b/rtl/top.sv"));
-    REQUIRE(from_a);
-    REQUIRE(from_b);
-    CHECK(snapshot->module_path(*from_a) == indexed_path(a));
-    CHECK(snapshot->module_path(*from_b) == indexed_path(b));
+    CHECK(declaring_file(analyzer, tree.root / "chip_a/rtl/top.sv", "fifo") == uri_from_path(a));
+    CHECK(declaring_file(analyzer, tree.root / "chip_b/rtl/top.sv", "fifo") == uri_from_path(b));
 }
 
 TEST_CASE("a module only the other project declares is still found",
@@ -584,43 +592,10 @@ TEST_CASE("a module only the other project declares is still found",
     analyzer.set_extra_files({a.string(), b.string(), only_b.string(), shared.string()});
     analyzer.wait_for_background_index_idle();
 
-    auto snapshot = analyzer.project_index_snapshot();
-    REQUIRE(snapshot);
-
-    const std::string asking = indexed_path(tree.root / "chip_a/rtl/top.sv");
-    const auto* crossed = snapshot->find_module("only_in_b", asking);
-    REQUIRE(crossed);
-    CHECK(snapshot->module_path(*crossed) == indexed_path(only_b));
-
-    const auto* ip = snapshot->find_module("sync_2ff", asking);
-    REQUIRE(ip);
-    CHECK(snapshot->module_path(*ip) == indexed_path(shared));
-
-    CHECK(snapshot->find_module("no_such_module", asking) == nullptr);
-}
-
-TEST_CASE("a caller with no path in hand still gets an answer",
-          "[project-root][module-proximity]") {
-    TempTree tree("dup-nopath");
-    tree.write("chip_a/lazyverilog.toml", "[design]\n");
-    tree.write("chip_b/lazyverilog.toml", "[design]\n");
-    auto a = tree.write("chip_a/rtl/fifo.sv", "module fifo; endmodule\n");
-    auto b = tree.write("chip_b/rtl/fifo.sv", "module fifo; endmodule\n");
-
-    Analyzer analyzer;
-    analyzer.set_project_index_publish_debounce_ms(0);
-    analyzer.set_extra_files({a.string(), b.string()});
-    analyzer.wait_for_background_index_idle();
-
-    auto snapshot = analyzer.project_index_snapshot();
-    REQUIRE(snapshot);
-
-    // Opting out takes the first-indexed declaration rather than nothing, and
-    // gives the same one every time it is asked.
-    const auto* first = snapshot->find_module("fifo", {});
-    REQUIRE(first);
-    CHECK(snapshot->module_path(*snapshot->find_module("fifo", {})) ==
-          snapshot->module_path(*first));
+    const auto asking = tree.root / "chip_a/rtl/top.sv";
+    CHECK(declaring_file(analyzer, asking, "only_in_b") == uri_from_path(only_b));
+    CHECK(declaring_file(analyzer, asking, "sync_2ff") == uri_from_path(shared));
+    CHECK(declaring_file(analyzer, asking, "no_such_module") == "");
 }
 
 TEST_CASE("autoinst instantiates its own project's module",
@@ -646,8 +621,8 @@ TEST_CASE("autoinst instantiates its own project's module",
         analyzer.open(uri, top);
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
-        auto result = autoinst_impl(*state, 1, 9, nullptr,
-                                    analyzer.project_index_snapshot().get());
+        DesignUnits units(analyzer, state);
+        auto result = autoinst_impl(*state, 1, 9, units);
         REQUIRE(result.has_value());
         return std::set<std::string>(result->port_names.begin(), result->port_names.end());
     };
@@ -663,7 +638,7 @@ TEST_CASE("autoinst instantiates its own project's module",
 
 // ── The same rule, through the features that consume it ──────────────────────
 //
-// Ranking lived in ProjectIndexSnapshot::find_module(), and the guard above
+// Ranking once lived in a lookup of the index of its own, and the guard above
 // exercised it through AutoInst.  Go-to-definition, hover, references and
 // Connect never called it: they scan the project's shards by name and take the
 // first that answers, over a container sorted by path, so the alphabetically
@@ -871,13 +846,95 @@ TEST_CASE("connect resolves the asking project's module", "[project-root][module
     CHECK(from_a.find("leaf_b") == std::string::npos);
 }
 
+TEST_CASE("every feature reads the ports of the module go-to-definition goes to",
+          "[project-root][module-proximity][design-units]") {
+    TempTree tree("dup-units");
+    std::map<std::string, fs::path> fifo;
+    for (const std::string p : {"a", "b"}) {
+        tree.write("chip_" + p + "/lazyverilog.toml", "[design]\n");
+        fifo[p] = tree.write("chip_" + p + "/rtl/fifo.sv", "module fifo #(parameter int " + p +
+                                                               "_depth = 4) (input logic " + p +
+                                                               "_clk, output logic [3:0] " + p +
+                                                               "_out);\nendmodule\n");
+    }
+    const auto read = [](const fs::path& path) {
+        std::ifstream in(path);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    // The index has both, both are open, or the other project's alone is.
+    const std::string how = GENERATE("closed", "open", "other open");
+    const std::string p = GENERATE("a", "b");
+    const std::string other = p == "a" ? "b" : "a";
+    CAPTURE(how, p);
+
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_extra_files({fifo["a"].string(), fifo["b"].string()});
+    for (const auto& each : {other, p})
+        if (how == "open" || (how == "other open" && each == other))
+            analyzer.open(uri_from_path(fifo[each]), read(fifo[each]));
+    const std::string uri = uri_from_path(tree.root / ("chip_" + p + "/rtl/top.sv"));
+    analyzer.open(uri, "module top;\n"
+                       "    fifo #(." + p + "_depth(1)) u_fifo (\n"
+                       "        ." + p + "_out(net)\n"
+                       "    );\n"
+                       "    fifo #(.x(1)) u_two (\n"
+                       "        .y(1)\n"
+                       "    );\n"
+                       "endmodule\n");
+    analyzer.wait_for_background_index_idle();
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    const auto at = [&](int line, int col) {
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position = lsPosition(line, col);
+        return params;
+    };
+    const auto labels = [&](int line, int col) {
+        CancellationToken token;
+        std::vector<std::string> out;
+        for (const auto& item :
+             CompletionEngine{}.complete(at(line, col), state, analyzer, token, DesignConfig{}).items)
+            out.push_back(item.label);
+        std::ranges::sort(out);
+        return out;
+    };
+    using Names = std::vector<std::string>;
+
+    const auto def = analyzer.definition_of(uri, 1, 6);
+    REQUIRE(def);
+    CHECK(def->uri == uri_from_path(fifo[p]));
+    CHECK(labels(4, 12) == Names{"." + p + "_depth"});
+    CHECK(labels(5, 9) == Names{"." + p + "_clk", "." + p + "_out"});
+
+    const auto help = provide_signature_help(analyzer, at(4, 11));
+    REQUIRE(help);
+    CHECK(help->signatures.at(0).label.find(p + "_depth") != std::string::npos);
+
+    const auto hints = provide_inlay_hints(analyzer, uri, 0, 3);
+    CHECK(std::ranges::any_of(hints, [](const auto& hint) { return hint.label == "1/2 ports"; }));
+
+    DesignUnits units(analyzer, state);
+    const auto inst = autoinst_impl(*state, 1, 5, units);
+    REQUIRE(inst);
+    CHECK(inst->port_names == Names{p + "_clk", p + "_out"});
+    CHECK(autowire_apply(*state, units, AutowireOptions{}).find("logic [3:0] net;") !=
+          std::string::npos);
+
+    LintConfig lint;
+    lint.instance.enable = true;
+    lint.instance.stale_instance_diagnostic = true;
+    std::string found;
+    for (const auto& diag : run_lint(*state, lint, &units))
+        found += diag.message + "\n";
+    CHECK(found.find("missing port '" + p + "_clk'") != std::string::npos);
+    CHECK(found.find(other + "_") == std::string::npos);
+}
+
 TEST_CASE("nearest-first ordering sees past the shared prefix", "[module-proximity]") {
-    // find_module() answers from the prebuilt by-name table and by_path_proximity()
-    // orders a candidate sequence, and CLAUDE.md is explicit that they must stay
-    // on one scoring function or the features disagree about which project a
-    // name belongs to.  So the term added to one has to reach the other: a
-    // sibling declaration beats one three directories below the same prefix,
-    // whichever entry point is asked.
+    // A sibling declaration beats one three directories below the same prefix.
     TempTree tree("proximity-same-prefix");
     tree.write("chip/lazyverilog.toml", "[design]\n");
     auto near = tree.write("chip/rtl/fifo.sv", "module fifo;\nendmodule\n");
@@ -890,18 +947,11 @@ TEST_CASE("nearest-first ordering sees past the shared prefix", "[module-proximi
     analyzer.set_project_config({}, {}, {near.string(), deep.string(), top.string()});
     analyzer.wait_for_background_index_idle();
 
-    const auto snapshot = analyzer.project_index_snapshot();
-    REQUIRE(snapshot != nullptr);
-    const auto* ref = snapshot->find_module("fifo", normalize_filesystem_path(top).string());
-    REQUIRE(ref != nullptr);
-    CHECK(snapshot->module_path(*ref) == normalize_filesystem_path(near).string());
-
+    CHECK(declaring_file(analyzer, top, "fifo") == uri_from_path(near));
     // And from inside the deep directory the deep one wins, so this is ranking
     // and not a fixed preference for shallow paths.
-    const auto* from_deep =
-        snapshot->find_module("fifo", normalize_filesystem_path(deep).string());
-    REQUIRE(from_deep != nullptr);
-    CHECK(snapshot->module_path(*from_deep) == normalize_filesystem_path(deep).string());
+    CHECK(declaring_file(analyzer, tree.root / "chip/rtl/sub/legacy/top.sv", "fifo") ==
+          uri_from_path(deep));
 }
 
 TEST_CASE("nearest-first ordering ranks without filtering", "[module-proximity]") {
@@ -2635,4 +2685,37 @@ TEST_CASE("references: the override class table does not pin replaced shards",
     CHECK(old_base.expired());
     // And the next request still answers from the new shard.
     CHECK(analyzer.find_references(uri, 1, 33, true, true).size() == 4);
+}
+
+// Hints and lint ask after every edit, so the names of the whole project must not be read
+// again for it.
+TEST_CASE("the module a name means is found at the cost of the files that have the name",
+          "[project-root][design-units][scaling]") {
+    const auto asked = [](int files) {
+        TempTree tree("units-cost-" + std::to_string(files));
+        std::vector<std::string> paths{tree.write("rtl/leaf.sv", "module leaf(input a); endmodule\n").string()};
+        for (int i = 0; i < files; ++i)
+            paths.push_back(tree.write("rtl/m" + std::to_string(i) + ".sv",
+                                       "module m" + std::to_string(i) + "(input a); endmodule\n")
+                                .string());
+        const auto uri = uri_from_path(tree.root / "rtl/top.sv");
+        const std::string text = "module top; leaf u(.a(1'b0)); endmodule\n";
+        Analyzer analyzer;
+        analyzer.set_extra_files(paths);
+        analyzer.open(uri, text);
+        analyzer.wait_for_background_index_idle();
+        double spent = 0;
+        for (int edit = 1; edit <= 20; ++edit) {
+            analyzer.change(uri, text + std::string(edit, '\n'));
+            const auto state = analyzer.get_parsed_state(uri);
+            REQUIRE(state);
+            spent += scaling::cost([&] {
+                DesignUnits units(analyzer, state);
+                CHECK(units.find("leaf"));
+            });
+        }
+        return spent;
+    };
+    scaling::check("design unit after an edit, ten times the files", 3, 1,
+                   [&] { return asked(60); }, [&] { return asked(600); });
 }

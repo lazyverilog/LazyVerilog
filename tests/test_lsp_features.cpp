@@ -1,3 +1,4 @@
+#include "design_units.hpp"
 #include "analyzer.hpp"
 #include "dynamic_file_index.hpp"
 #include "features/autofunc.hpp"
@@ -53,8 +54,8 @@ endmodule
     auto state = analyzer.get_state(uri);
     REQUIRE(state);
 
-    auto result = autoinst_impl(*state, 1, 12, nullptr,
-                                analyzer.project_index_snapshot().get());
+    DesignUnits units(analyzer, state);
+    auto result = autoinst_impl(*state, 1, 12, units);
     REQUIRE(result.has_value());
     CHECK(std::find(result->port_names.begin(), result->port_names.end(), "WIDTH") ==
           result->port_names.end());
@@ -2780,8 +2781,8 @@ endmodule
         analyzer.open(uri, top);
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
-        auto result = autoinst_impl(*state, 1, 12, nullptr,
-                                    analyzer.project_index_snapshot().get());
+        DesignUnits units(analyzer, state);
+        auto result = autoinst_impl(*state, 1, 12, units);
         REQUIRE(result.has_value());
         const auto formatted = format_autoinst(*result, top);
         CHECK(formatted.find("#(.WIDTH(16))") != std::string::npos);
@@ -2797,8 +2798,8 @@ endmodule
         analyzer.open(uri, top);
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
-        auto result = autoinst_impl(*state, 1, 12, nullptr,
-                                    analyzer.project_index_snapshot().get());
+        DesignUnits units(analyzer, state);
+        auto result = autoinst_impl(*state, 1, 12, units);
         REQUIRE(result.has_value());
         const auto formatted = format_autoinst(*result, top);
         CHECK(formatted.find("#(16)") != std::string::npos);
@@ -2814,8 +2815,8 @@ endmodule
         analyzer.open(uri, top);
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
-        auto result = autoinst_impl(*state, 1, 12, nullptr,
-                                    analyzer.project_index_snapshot().get());
+        DesignUnits units(analyzer, state);
+        auto result = autoinst_impl(*state, 1, 12, units);
         REQUIRE(result.has_value());
         const auto formatted = format_autoinst(*result, top);
         CHECK(formatted.find(".WIDTH(16)") != std::string::npos);
@@ -3029,7 +3030,8 @@ TEST_CASE("autowire: insertion anchor ignores declarations nested in a subroutin
     auto state = analyzer.get_state(uri);
     REQUIRE(state);
     AutowireOptions options;
-    const auto applied = autowire_apply(*state, get_structural_index(*state), options, 8);
+    DesignUnits units(analyzer, state);
+    const auto applied = autowire_apply(*state, units, options, 8);
 
     const auto decl = applied.find("net_y;");
     REQUIRE(decl != std::string::npos);

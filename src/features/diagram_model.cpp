@@ -1,5 +1,6 @@
 #include "diagram_model.hpp"
 
+#include "../design_units.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../module_facts.hpp"
 #include "../port_order.hpp"
@@ -151,11 +152,11 @@ struct Child {
 /// then the project's index.
 class Design {
 public:
-    Design(const Analyzer& analyzer, const DocumentState& state)
-        : state_(state), sm_(state.tree->sourceManager()), orders_(*state.tree),
-          path_(state.normalized_path), opened_(analyzer.opened_file_index_shards(state.uri)),
-          project_(analyzer.project_index_snapshot()) {
-        for (const auto* module : modules_of(*state.tree))
+    Design(const Analyzer& analyzer, const std::shared_ptr<const DocumentState>& state)
+        : state_(*state), sm_(state->tree->sourceManager()), orders_(*state->tree),
+          opened_(analyzer.opened_file_index_shards(state->uri)),
+          project_(analyzer.project_index_snapshot()), units_(analyzer, state) {
+        for (const auto* module : modules_of(*state->tree))
             own_.try_emplace(text_of(module->header->name), module);
     }
 
@@ -235,12 +236,8 @@ public:
             look(get_structural_index(state_));
             return it->second;
         }
-        for (const auto& shard : *opened_)
-            if (shard.index && look(*shard.index))
-                return it->second;
-        const auto* ref = project_->find_module(package, path_);
-        if (ref && ref->shard)
-            look(*ref->shard);
+        if (const auto* unit = units_.find(package))
+            look(*unit->index);
         return it->second;
     }
 
@@ -444,22 +441,10 @@ private:
             });
             return child;
         }
-        for (const auto& shard : *opened_) {
-            if (!shard.index)
-                continue;
-            const auto it = shard.index->module_by_name.find(name);
-            if (it != shard.index->module_by_name.end() &&
-                it->second < shard.index->modules.size() &&
-                !shard.index->package_names.contains(name))
-                return from_index(*shard.index, shard.index->modules[it->second], shard.uri);
-        }
-        const auto* ref = project_->find_module(name, path_);
-        if (!ref || !ref->shard || ref->module_index >= ref->shard->modules.size() ||
-            ref->shard->package_names.contains(name))
+        const auto* unit = units_.find(name);
+        if (!unit || unit->index->package_names.contains(name))
             return std::nullopt;
-        const auto& path = project_->module_path(*ref);
-        return from_index(*ref->shard, ref->shard->modules[ref->module_index],
-                          path.empty() ? std::string{} : uri_from_path(path));
+        return from_index(*unit->index, *unit->module, unit->uri);
     }
 
     Child from_index(const SyntaxIndex& index, const ModuleEntry& entry, const std::string& uri) {
@@ -573,11 +558,7 @@ private:
             add(get_structural_index(state_));
             return out;
         }
-        for (const auto& shard : *opened_)
-            if (shard.index && add(*shard.index))
-                return out;
-        const auto* ref = project_->find_module(name, path_);
-        if (ref && ref->shard && add(*ref->shard))
+        if (const auto* unit = units_.find(name); unit && add(*unit->index))
             return out;
         return std::nullopt;
     }
@@ -585,9 +566,9 @@ private:
     const DocumentState& state_;
     const SourceManager& sm_;
     PortOrderReader orders_;
-    std::string path_;
     std::shared_ptr<const std::vector<OpenIndexShard>> opened_;
     std::shared_ptr<const ProjectIndexSnapshot> project_;
+    DesignUnits units_;
     std::unordered_map<std::string, const ModuleDeclarationSyntax*> own_;
     std::map<std::string, std::optional<Child>> children_;
     std::map<std::string, std::unordered_map<std::string, uint8_t>> roles_;
@@ -3401,8 +3382,10 @@ private:
 
 } // namespace
 
-std::vector<Module> read_modules(const Analyzer& analyzer, const DocumentState& state) {
+std::vector<Module> read_modules(const Analyzer& analyzer,
+                                 const std::shared_ptr<const DocumentState>& asked) {
     std::vector<Module> out;
+    const auto& state = *asked;
     if (!state.tree)
         return out;
     const auto& tree = *state.tree;
@@ -3411,7 +3394,7 @@ std::vector<Module> read_modules(const Analyzer& analyzer, const DocumentState& 
     if (buffers.empty())
         return out;
     const auto buffer = buffers.front();
-    Design design(analyzer, state);
+    Design design(analyzer, asked);
     const auto errors = parse_error_locations(tree);
 
     // What the file declares outside its modules: constants, types, functions.

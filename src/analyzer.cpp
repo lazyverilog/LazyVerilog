@@ -1615,7 +1615,7 @@ Analyzer::Analyzer() : includer_walks_(std::make_shared<IncluderWalkCache>()) {}
 constexpr int kIncluderNestingDepth = 3;
 
 /// The macros of the first of @p includers that reaches @p header_path,
-/// nearest first and by path -- the order find_module() ranks same-name
+/// nearest first and by path -- the order the resolver ranks same-name
 /// modules in, so the choice is the same on every run.  A candidate other
 /// files include is a step on their way here, so it is asked through them
 /// first (nearest first too), and on its own only when none of them reaches
@@ -6823,12 +6823,8 @@ Analyzer::ProjectIndexPublishInput Analyzer::project_index_publish_input_locked(
     // "first definition wins" in build_project_index_snapshot() meant
     // "whichever bucket order this rehash produced wins", and SystemVerilog's
     // module namespace is flat and global -- two projects open at once
-    // routinely both declare `fifo`.  find_module() breaks a proximity tie by
-    // taking the candidate recorded first and says the answer is therefore
-    // stable; it was stable only within one snapshot, and a republish (one per
-    // indexing burst, one per edit of a listed file) could pick the other one.
-    // Go-to-definition and AutoInst would answer differently for the same
-    // cursor with nothing having changed.
+    // routinely both declare `fifo`.  The answer to a lookup by name would change
+    // from one republish to the next with nothing having changed.
     //
     // Headers first, then files, each by path.  Path is the one key that is
     // unique per shard, already held, and the same from one launch to the next.
@@ -6896,11 +6892,8 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
         if (!index.macros.empty())
             snapshot->macro_shard_slots.push_back(shard_slot);
 
-        // Lightweight global module lookup.  First definition still wins here,
-        // but it is no longer the whole answer: a name declared in more than
-        // one file also records its other declarations, and the lookup picks
-        // among them per querying file.  See
-        // ProjectIndexSnapshot::find_module().
+        // The first declaration of each name, and all of them of a name that has
+        // more.  Which one a file means is for DesignUnits to say.
         for (size_t i = 0; i < index.modules.size(); ++i) {
             const auto& module = index.modules[i];
             ProjectIndexModuleRef ref{

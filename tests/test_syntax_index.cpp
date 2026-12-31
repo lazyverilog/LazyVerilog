@@ -1031,8 +1031,7 @@ TEST_CASE("syntax_index: a type spelled as an object-like macro resolves to the 
 }
 
 TEST_CASE("project index: the published shard order does not depend on hash order", "[index]") {
-    // `module_by_name` keeps the first declaration it meets, and find_module()
-    // breaks a proximity tie the same way -- both on the promise that "first"
+    // `module_by_name` keeps the first declaration it meets, on the promise that "first"
     // means something fixed.  The snapshot was built by walking two
     // unordered_maps, so "first" meant whichever bucket order the last rehash
     // produced.  SystemVerilog's module namespace is flat and global, so two

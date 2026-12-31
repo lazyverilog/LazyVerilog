@@ -1806,37 +1806,3 @@ ProjectIndexSnapshot::project_macros(
     std::lock_guard<std::mutex> lock(cache.mutex);
     return cache.macros.try_emplace(std::move(key), std::move(answer)).first->second;
 }
-
-const ProjectIndexModuleRef* ProjectIndexSnapshot::find_module(const std::string& name,
-                                                               std::string_view from_path) const {
-    const auto it = module_by_name.find(name);
-    if (it == module_by_name.end())
-        return nullptr;
-
-    // One declaration is the overwhelmingly common case, and it is also the
-    // only case a caller with no path in hand can be answered for.
-    if (from_path.empty() || module_duplicates.empty())
-        return &it->second;
-
-    const auto dup = module_duplicates.find(name);
-    if (dup == module_duplicates.end() || dup->second.empty())
-        return &it->second;
-
-    const ProjectIndexModuleRef* best = nullptr;
-    PathProximityScore best_score;
-    for (const auto& candidate : dup->second) {
-        if (!candidate.shard)
-            continue;
-        // The same scoring function by_path_proximity() uses, so this lookup and
-        // the scans that order their own candidates cannot disagree about which
-        // project a name belongs to.
-        const auto score = path_proximity_score(from_path, module_path(candidate));
-        // Strictly nearer, so an equally near candidate loses to the one indexed
-        // before it and the answer stays stable across requests.
-        if (!best || score > best_score) {
-            best = &candidate;
-            best_score = score;
-        }
-    }
-    return best ? best : &it->second;
-}

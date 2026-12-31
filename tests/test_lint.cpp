@@ -1,3 +1,4 @@
+#include "design_units.hpp"
 #include "analyzer.hpp"
 #include "dynamic_file_index.hpp"
 #include "features/lint.hpp"
@@ -97,13 +98,11 @@ TEST_CASE("lint: stale autoinst uses merged extra-file module ports", "[lint]") 
     auto state = analyzer.get_state(uri);
     REQUIRE(state != nullptr);
 
-    auto project_index = analyzer.project_index_snapshot();
-    REQUIRE(project_index != nullptr);
-
     LintConfig cfg;
     cfg.instance.enable = true;
     cfg.instance.stale_instance_diagnostic = true;
-    auto diags = run_lint(*state, cfg, project_index.get());
+    DesignUnits units(analyzer, state);
+    auto diags = run_lint(*state, cfg, &units);
 
     CHECK(has_message_containing(diags, "unknown port 'old'"));
     CHECK(has_message_containing(diags, "missing port 'b'"));
@@ -127,13 +126,11 @@ TEST_CASE("lint: stale autoinst ignores parameter-only module entries", "[lint]"
     auto state = analyzer.get_state(uri);
     REQUIRE(state != nullptr);
 
-    auto project_index = analyzer.project_index_snapshot();
-    REQUIRE(project_index != nullptr);
-
     LintConfig cfg;
     cfg.instance.enable = true;
     cfg.instance.stale_instance_diagnostic = true;
-    auto diags = run_lint(*state, cfg, project_index.get());
+    DesignUnits units(analyzer, state);
+    auto diags = run_lint(*state, cfg, &units);
 
     CHECK(!has_message_containing(diags, "missing port 'WIDTH'"));
     CHECK(!has_message_containing(diags, "missing port 'a'"));

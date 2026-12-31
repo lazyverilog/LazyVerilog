@@ -540,11 +540,14 @@ corner case, and two checkouts of the same repo collide on every name.
 The disambiguation therefore happens at the **lookup**, not the storage:
 
 ```cpp
-const auto* ref = snapshot->find_module(name, state.normalized_path);
+DesignUnits units(analyzer, state);
+const auto* unit = units.find(name); // null when nothing declares it
 ```
 
 `module_by_name` still holds one declaration per name.  Names with more than one
-also appear in `module_duplicates`, and `find_module()` picks among those by path
+also appear in `module_duplicates`. `DesignUnits` leaves the choice to
+`names::nearest_units()`, as the resolver does for go-to-definition, so every feature means
+the same module: the file's own, then one of its project, then the nearest by path
 proximity to the asking file — the same signal as clangd's
 `FuzzyFindRequest::ProximityPaths`, which `FileDistance.h` defines as an edit
 distance up and down the directory tree.  Comparison is by whole path component,
