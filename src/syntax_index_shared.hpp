@@ -291,12 +291,7 @@ std::string make_subroutine_signature(const slang::syntax::FunctionPrototypeSynt
 /// that no index is keyed by.
 std::string base_class_lookup_name(std::string_view base_class);
 
-/// Fill ClassEntry::params and ::base_args from @p cls.
-void index_class_params(const slang::syntax::ClassDeclarationSyntax& cls,
-                        const slang::SourceManager& sm, ClassEntry& entry);
-
 bool is_module_value_kind(std::string_view kind);
-std::string canonical_type_name_from_text(std::string_view type);
 
 /// Bare type identifier a declared-type text names, e.g.
 ///
@@ -306,9 +301,8 @@ std::string canonical_type_name_from_text(std::string_view type);
 ///   `cfg_pkg::base_cfg #(8)`        -> `base_cfg`
 ///   `logic [7:0]`                   -> `logic`
 ///
-/// Unlike canonical_type_name_from_text(), which recovers the *trailing*
-/// identifier of a declaration, this keeps the leading component, so a modport
-/// suffix does not win over the interface name.
+/// The leading component, so a modport suffix does not win over the interface
+/// name.
 std::string base_type_identifier(std::string_view type);
 
 /// Return the plain identifier name represented by a syntax expression, or an

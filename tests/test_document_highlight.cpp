@@ -205,9 +205,10 @@ struct RegisterFile {
 TEST_CASE("document highlight: cost grows linearly with same-named candidates",
           "[document-highlight][scaling]") {
     // 8x the classes, the file and the candidates.
-    RegisterFile small(200);
-    RegisterFile large(1600);
-    // Resolving each candidate with its own walk of the file is ~8.
+    RegisterFile small(800);
+    RegisterFile large(6400);
+    // Resolving each candidate with its own walk of the file is ~8.  A walk of nothing but
+    // the declarations is cheap enough that a fourth of this size does not show it.
     scaling::check(
         "highlight, same-named candidates", 2.5, 8,
         [&] { return highlight_cost(small.analyzer, at(small.uri, 7, 10), 1, 2); },

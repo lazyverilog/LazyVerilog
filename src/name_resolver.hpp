@@ -354,6 +354,8 @@ class Resolver {
     /// The scopes that are @p scope in another reading of the file or another
     /// branch: `begin : g` after an `if` and after its `else`.
     const std::vector<ScopeRef>& twins(ScopeRef scope);
+    /// The declarations of @p name in @p shard that are written at @p line and @p col.
+    std::span<const Id> declared_at(uint32_t shard, Id name, int line, int col);
     /// Why @p family cannot be told to be all that has to change.
     void incomplete(References& result, std::string_view name);
     /// The classes above @p cls that declare a virtual @p name.
@@ -378,6 +380,10 @@ class Resolver {
     std::map<std::string, Found, std::less<>> packaged_;
     std::map<std::string, Found, std::less<>> upward_;
     std::map<ScopeRef, std::vector<ScopeRef>> twins_;
+    /// For twins(): by shard and scope, the first declaration that opens it.
+    std::map<uint32_t, std::vector<Id>> openers_;
+    /// For declared_at(): the declarations of a name in a shard, by line and column.
+    std::map<std::pair<uint32_t, Id>, std::vector<Id>> by_place_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.

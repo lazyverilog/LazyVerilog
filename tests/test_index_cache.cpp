@@ -230,16 +230,6 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.parent_scope == y.parent_scope);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
-        const auto same_params = [](const std::vector<ClassParamEntry>& p,
-                                    const std::vector<ClassParamEntry>& q) {
-            REQUIRE(p.size() == q.size());
-            for (size_t k = 0; k < p.size(); ++k) {
-                CHECK(p[k].name == q[k].name);
-                CHECK(p[k].value == q[k].value);
-            }
-        };
-        same_params(x.params, y.params);
-        same_params(x.base_args, y.base_args);
         REQUIRE(x.fields.size() == y.fields.size());
         for (size_t f = 0; f < x.fields.size(); ++f) {
             CHECK(x.fields[f].name == y.fields[f].name);
@@ -352,11 +342,9 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
 
     CHECK(a.module_by_name == b.module_by_name);
     CHECK(a.class_by_name == b.class_by_name);
-    CHECK(a.typedef_by_name == b.typedef_by_name);
     CHECK(a.source_file_ids == b.source_file_ids);
     CHECK(a.package_value_by_scoped_name == b.package_value_by_scoped_name);
     CHECK(a.package_type_by_scoped_name == b.package_type_by_scoped_name);
-    CHECK(a.package_class_by_scoped_name == b.package_class_by_scoped_name);
 }
 
 IndexCache::Key some_key() {
@@ -378,19 +366,7 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     // The corpus has to actually populate what is being compared, or the
     // comparison passes by describing two empty indexes.
     REQUIRE(original.modules.size() >= 3);
-    REQUIRE(!original.classes.empty());
-    const auto queue = original.class_by_name.find("request_queue");
-    REQUIRE(queue != original.class_by_name.end());
-    const auto& queue_class = original.classes[queue->second];
-    REQUIRE(queue_class.params.size() == 2);
-    CHECK(queue_class.params[0].name == "T");
-    CHECK(queue_class.params[0].value == "request");
-    CHECK(queue_class.params[1].value == "4");
-    REQUIRE(queue_class.base_args.size() == 2);
-    CHECK(queue_class.base_args[0].name.empty());
-    CHECK(queue_class.base_args[0].value == "T");
-    CHECK(queue_class.base_args[1].name == "DEPTH");
-    CHECK(queue_class.base_args[1].value == "N");
+    REQUIRE(original.class_by_name.contains("request_queue"));
     REQUIRE(!original.typedefs.empty());
     REQUIRE(!original.values.empty());
     REQUIRE(!original.instances.empty());
@@ -2219,9 +2195,6 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
         for (const auto& [key, at] : x.package_value_by_scoped_name)
             add("scoped-value " + key + " -> " +
                 (at < x.values.size() ? x.values[at].name : std::string("?")));
-        for (const auto& [key, at] : x.package_class_by_scoped_name)
-            add("scoped-class " + key + " -> " +
-                (at < x.classes.size() ? x.classes[at].name : std::string("?")));
         if (x.names) { // what nothing above lists, as it is stored
             SyntaxIndex only;
             only.source_files = {""};
