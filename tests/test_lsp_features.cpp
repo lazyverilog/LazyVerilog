@@ -8,6 +8,7 @@
 #include "features/formatter.hpp"
 #include "features/hover.hpp"
 #include "features/lint.hpp"
+#include "features/rtl_tree.hpp"
 #include "features/signature_help.hpp"
 #include "features/workspace_symbols.hpp"
 #include "string_utils.hpp"
@@ -749,7 +750,7 @@ module mid;
 endmodule
 )");
 
-    auto tree = analyzer.rtl_tree(uri);
+    auto tree = provide_rtl_tree(analyzer, uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "top");
     CHECK(tree->file == uri);
@@ -768,12 +769,12 @@ TEST_CASE(
     Analyzer analyzer;
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, "module late;\nendmodule\n");
-    CHECK_FALSE(analyzer.rtl_tree(uri).has_value());
+    CHECK_FALSE(provide_rtl_tree(analyzer, uri).has_value());
     CHECK(analyzer.parse_pending(uri));
     analyzer.set_parse_paused(false);
     REQUIRE(analyzer.wait_until_read());
     CHECK_FALSE(analyzer.parse_pending(uri));
-    CHECK(analyzer.rtl_tree(uri).has_value());
+    CHECK(provide_rtl_tree(analyzer, uri).has_value());
 
     const std::string deep = "file:///tmp/deep.sv";
     analyzer.enqueue_parse(deep, "module deep;\nassign a = " + std::string(20000, '(') +
@@ -782,7 +783,7 @@ TEST_CASE(
     REQUIRE(analyzer.wait_until_read());
     // It ends with the failed parse, not at its limit of 30 s.
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
-    CHECK_FALSE(analyzer.rtl_tree(deep).has_value());
+    CHECK_FALSE(provide_rtl_tree(analyzer, deep).has_value());
     CHECK_FALSE(analyzer.parse_pending(deep));
 }
 
@@ -818,43 +819,47 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
         changed.notify_all();
     };
 
-    Analyzer analyzer;
-    analyzer.set_background_index_hook_for_testing([&](const std::string& path, bool) {
-        if (path.ends_with("mid.sv")) {
-            set(at_file, true);
-            wait_while(file_held);
-        }
-    });
-    analyzer.set_project_index_build_hook_for_testing([&] { wait_while(publish_held); });
-    const auto depth = [&] {
+    const auto hold = [&](Analyzer& analyzer) {
+        analyzer.set_background_index_hook_for_testing([&](const std::string& path, bool) {
+            if (path.ends_with("mid.sv")) {
+                set(at_file, true);
+                wait_while(file_held);
+            }
+        });
+        analyzer.set_project_index_build_hook_for_testing([&] { wait_while(publish_held); });
+    };
+    const auto levels_of = [&](const Analyzer& analyzer) {
         size_t levels = 0;
-        const auto tree = analyzer.rtl_tree(top_uri);
+        const auto tree = provide_rtl_tree(analyzer, top_uri);
         for (const auto* node = tree ? &*tree : nullptr; node;
              node = node->children.empty() ? nullptr : &node->children[0])
             ++levels;
         return levels;
     };
+    Analyzer analyzer;
+    hold(analyzer);
+    const auto depth = [&] { return levels_of(analyzer); };
     analyzer.open(top_uri, top_text);
     analyzer.set_extra_files({top, mid});
-    CHECK(analyzer.files_unread());
+    CHECK(analyzer.files_unpublished());
     CHECK(depth() == 2); // u_mid, not what is in it
     set(file_held, false);
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // After an edit the tree is complete, though the index is not published.
     set(publish_held, true);
     analyzer.change(top_uri, "\n" + top_text);
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // A saved file is read again; until then it is served as it was.
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(mid)});
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
     set(file_held, false);
     set(publish_held, false);
@@ -864,46 +869,51 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(leaf)});
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
     set(file_held, false);
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // Opened while its first read runs, it is read by the parse of the buffer:
     // the shard of that read is dropped.
     set(file_held, true);
     set(at_file, false);
-    analyzer.set_extra_files({top, mid});
+    Analyzer fresh;
+    hold(fresh);
+    fresh.open(top_uri, top_text);
+    fresh.set_extra_files({top, mid});
     {
         std::unique_lock lock(mutex);
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return at_file; }));
     }
-    analyzer.set_parse_paused(true);
-    analyzer.enqueue_parse(uri_from_path(mid), mid_text);
+    fresh.set_parse_paused(true);
+    fresh.enqueue_parse(uri_from_path(mid), mid_text);
     set(file_held, false);
-    analyzer.wait_for_background_index_idle();
-    CHECK(analyzer.files_unread());
-    CHECK(depth() == 2);
-    analyzer.set_parse_paused(false);
-    REQUIRE(analyzer.wait_until_read());
-    CHECK_FALSE(analyzer.files_unread());
-    CHECK(depth() == 5);
+    fresh.wait_for_background_index_idle();
+    CHECK(fresh.files_unpublished());
+    CHECK(levels_of(fresh) == 2);
+    fresh.set_parse_paused(false);
+    REQUIRE(fresh.wait_until_read());
+    CHECK_FALSE(fresh.files_unpublished());
+    CHECK(levels_of(fresh) == 5);
 
     // One the parser gives up on is not waited for,
-    analyzer.enqueue_parse(uri_from_path(mid), "module mid;\nassign a = " +
-                                                   std::string(20000, '(') + "b;\nendmodule\n");
-    analyzer.set_extra_files({top, mid}); // without the shard it had
-    REQUIRE(analyzer.wait_until_read());
-    CHECK(analyzer.parse_failed(uri_from_path(mid)));
-    CHECK_FALSE(analyzer.files_unread());
-    CHECK(depth() == 2);
+    Analyzer without;
+    without.open(top_uri, top_text);
+    without.enqueue_parse(uri_from_path(mid), "module mid;\nassign a = " +
+                                                  std::string(20000, '(') + "b;\nendmodule\n");
+    without.set_extra_files({top, mid});
+    REQUIRE(without.wait_until_read());
+    CHECK(without.parse_failed(uri_from_path(mid)));
+    CHECK_FALSE(without.files_unpublished());
+    CHECK(levels_of(without) == 2);
 
     // nor is a file that is not there.
     analyzer.set_extra_files({top, mid, (dir / "missing.sv").string()});
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     std::filesystem::remove_all(dir);
 }
 
@@ -928,7 +938,7 @@ module wide;
 endmodule
 )");
 
-    auto tree = analyzer.rtl_tree(uri);
+    auto tree = provide_rtl_tree(analyzer, uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "top");
     REQUIRE(tree->children.size() == 2);
@@ -953,7 +963,7 @@ TEST_CASE("rtltree: builds reverse hierarchy through extra files", "[rtltree]") 
     const std::string leaf_uri = "file:///tmp/lazyverilog_rtltree_leaf.sv";
     analyzer.open(leaf_uri, "module leaf;\nendmodule\n");
 
-    auto tree = analyzer.rtl_tree_reverse(leaf_uri);
+    auto tree = provide_rtl_tree_reverse(analyzer, leaf_uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "leaf");
     REQUIRE(tree->children.size() == 1);

@@ -892,6 +892,7 @@ add_library(lazyverilog-core STATIC
     src/features/autoinst_positional.cpp
     src/features/diagram.cpp
     src/features/diagram_model.cpp
+    src/features/rtl_tree.cpp
     src/features/diagram_render.cpp
     src/features/autoarg.cpp
     src/features/autowire.cpp

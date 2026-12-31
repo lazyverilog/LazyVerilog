@@ -20,10 +20,13 @@
 /// here it is of those that list it.
 class DesignUnits {
   public:
-    struct Unit {
+    struct File {
+        std::shared_ptr<const SyntaxIndex> index;
+        std::string uri;       ///< as the editor has it, when it is open
+        std::string canonical; ///< without symlinks: as the index has it
+    };
+    struct Unit : File { ///< of the file that declares it
         const ModuleEntry* module{nullptr};
-        std::shared_ptr<const SyntaxIndex> index; ///< of the file that declares it
-        std::string uri;                          ///< of that file
     };
 
     /// As @p state's file has them.  Costs nothing until the first find().
@@ -32,15 +35,27 @@ class DesignUnits {
     /// Null when nothing the project has declares @p name.  What it points to lives as
     /// long as this does.
     const Unit* find(const std::string& name);
+    /// The same for a name that @p file writes, a part of the design this file is of:
+    /// when that is of several projects, or of none, it is read as one of this file's.
+    const Unit* find(const std::string& name, const File& file);
+
+    /// The files of the design, each once: the open ones, headers, the others, by path.
+    /// All there are but those of other projects only.
+    std::vector<File> files();
 
   private:
+    void gather();
     std::optional<Unit> look_up(const std::string& name);
+    std::optional<Unit> nearest(const std::string& name, const std::string& here);
+    std::vector<std::string_view> projects_of(const std::string& canonical) const;
 
     const Analyzer& analyzer_;
     std::shared_ptr<const DocumentState> state_;
-    /// The other open files by uri, and what is published of the rest.
+    std::string here_; ///< the canonical uri of its file
+    /// The open files by canonical uri, and what is published of the rest.
     std::map<std::string, std::shared_ptr<const DocumentState>> open_;
     std::shared_ptr<const ProjectIndexSnapshot> project_; ///< once one was asked for
     std::shared_ptr<const ProjectParseInputs> inputs_;
     std::unordered_map<std::string, std::optional<Unit>> found_;
+    std::map<std::pair<std::string, std::string>, std::optional<Unit>> found_in_; ///< file, name
 };

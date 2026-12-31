@@ -120,6 +120,20 @@ std::optional<std::string_view> text_in_range(std::string_view text, const lsRan
     return line.substr(start_byte, end_byte - start_byte);
 }
 
+/// How many files of the project the file at @p uri is in declare a module @p name.
+size_t declarations_in_project(const Analyzer& analyzer, const std::string& uri,
+                               const std::string& name) {
+    const auto index = analyzer.project_index_snapshot();
+    const auto found = index->module_duplicates.find(name);
+    if (found == index->module_duplicates.end())
+        return index->module_by_name.count(name);
+    const auto inputs = analyzer.parse_inputs();
+    const auto project = inputs->project_root_for(path_from_file_uri(uri));
+    return static_cast<size_t>(std::ranges::count_if(found->second, [&](const auto& ref) {
+        return inputs->project_root_for(index->module_path(ref)) == project;
+    }));
+}
+
 } // namespace
 
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
@@ -133,13 +147,12 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
     // shortcut: keyed on the name alone, so a signal spelled like a duplicated
     // module is refused too; resolve the declaration kind if users hit it.
     if (implicit_project) {
-        if (auto index = analyzer.project_index_snapshot()) {
-            const auto dup = index->module_duplicates.find(ident->name);
-            if (dup != index->module_duplicates.end() && dup->second.size() > 1)
-                throw RenameRefused(
-                    "`" + ident->name + "` is declared " + std::to_string(dup->second.size()) +
-                    " times in the implicit project; add a lazyverilog.toml to scope rename");
-        }
+        const auto count =
+            declarations_in_project(analyzer, params.textDocument.uri.raw_uri_, ident->name);
+        if (count > 1)
+            throw RenameRefused(
+                "`" + ident->name + "` is declared " + std::to_string(count) +
+                " times in the implicit project; add a lazyverilog.toml to scope rename");
     }
 
     std::string new_name = params.newName;

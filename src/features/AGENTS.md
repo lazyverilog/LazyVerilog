@@ -33,6 +33,7 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `code_action.cpp/.hpp` | `textDocument/codeAction` — quick fixes and refactoring |
 | `macro_role.cpp/.hpp` | Code action that lists an unknown macro under its `[format.macros]` role in `lazyverilog.toml`, from its indexed `` `define `` body |
 | `rename.cpp/.hpp` | `textDocument/rename` — symbol rename across workspace |
+| `rtl_tree.cpp/.hpp` | `:RtlTree` / `:RtlTreeReverse`: the hierarchy below or above a module, each name as `DesignUnits` has it |
 | `folding_range.cpp/.hpp` | `textDocument/foldingRange` — fold regions; re-requested on every edit |
 
 ## For AI Agents

@@ -8,6 +8,7 @@
 #include "features/inlay_hints.hpp"
 #include "features/lint.hpp"
 #include "features/rename.hpp"
+#include "features/rtl_tree.hpp"
 #include "features/signature_help.hpp"
 #include "index_cache.hpp"
 #include "project_root.hpp"
@@ -931,6 +932,70 @@ TEST_CASE("every feature reads the ports of the module go-to-definition goes to"
         found += diag.message + "\n";
     CHECK(found.find("missing port '" + p + "_clk'") != std::string::npos);
     CHECK(found.find(other + "_") == std::string::npos);
+}
+
+TEST_CASE("the RTL tree stays in the project it is asked in",
+          "[project-root][module-proximity][design-units][rtltree]") {
+    // Both chips have `top`, `mid` and `leaf`; the filelist of each names `ip`, which
+    // instantiates `leaf`.
+    TempTree tree("dup-rtl-tree");
+    std::map<std::string, std::string> uris;
+    std::vector<std::string> files;
+    const auto write = [&](const std::string& name, const std::string& text) {
+        const auto path = tree.write(name, text);
+        files.push_back(path.string());
+        uris[name] = uri_from_path(path);
+        return text;
+    };
+    const std::string top = "module top;\n  mid u_mid ();\nendmodule\n";
+    const std::string leaf = "module leaf;\nendmodule\n";
+    const auto ip = "ip/ip.sv";
+    write(ip, "module ip;\n  leaf u_leaf ();\nendmodule\n");
+    std::vector<ProjectCompilationInputs> projects;
+    for (const std::string p : {"a", "b"}) {
+        const auto dir = "chip_" + p;
+        tree.write(dir + "/lazyverilog.toml", "[design]\n");
+        write(dir + "/top.sv", top);
+        write(dir + "/mid.sv", "module mid;\n  ip u_ip ();\nendmodule\n");
+        write(dir + "/leaf.sv", leaf);
+        auto& project = projects.emplace_back();
+        project.root = tree.root / dir;
+        for (const auto* name : {"/top.sv", "/mid.sv", "/leaf.sv"})
+            project.files.push_back((project.root / (name + 1)).string());
+        project.files.push_back((tree.root / ip).string());
+    }
+    const bool open_others = GENERATE(false, true);
+    const std::string p = GENERATE("a", "b");
+    CAPTURE(open_others, p);
+
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs(std::move(projects));
+    analyzer.set_extra_files(files);
+    const auto dir = "chip_" + p;
+    for (const std::string each : {"a", "b"})
+        if (open_others || each == p) {
+            analyzer.open(uris["chip_" + each + "/top.sv"], top);
+            analyzer.open(uris["chip_" + each + "/leaf.sv"], leaf);
+        }
+    analyzer.wait_for_background_index_idle();
+
+    std::vector<std::string> path;
+    const auto walk = [&](std::optional<RtlTreeNode> found) {
+        path.clear();
+        for (const auto* node = found ? &*found : nullptr; node;
+             node = node->children.empty() ? nullptr : &node->children[0]) {
+            path.push_back(node->file);
+            CHECK(node->children.size() < 2);
+        }
+        return path;
+    };
+    using Files = std::vector<std::string>;
+    CHECK(walk(provide_rtl_tree(analyzer, uris[dir + "/top.sv"])) ==
+          Files{uris[dir + "/top.sv"], uris[dir + "/mid.sv"], uris[ip], uris[dir + "/leaf.sv"]});
+    CHECK(walk(provide_rtl_tree_reverse(analyzer, uris[dir + "/leaf.sv"])) ==
+          Files{uris[dir + "/leaf.sv"], uris[ip], uris[dir + "/mid.sv"], uris[dir + "/top.sv"]});
 }
 
 TEST_CASE("nearest-first ordering sees past the shared prefix", "[module-proximity]") {

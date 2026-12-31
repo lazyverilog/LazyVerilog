@@ -70,6 +70,7 @@
 #include "features/lint.hpp"
 #include "features/references.hpp"
 #include "features/rename.hpp"
+#include "features/rtl_tree.hpp"
 #include "features/signature_help.hpp"
 #include "features/workspace_symbols.hpp"
 #include "features/document_symbols.hpp"
@@ -2964,9 +2965,10 @@ void LazyVerilogServer::register_handlers() {
                 // missing from it.  Answered at once, since every request
                 // behind this one would wait too.
                 const bool pending = analyzer_.parse_pending(uri);
-                const bool unread = analyzer_.files_unread();
-                if (auto tree = cmd == "lazyverilog.rtlTree" ? analyzer_.rtl_tree(uri)
-                                                             : analyzer_.rtl_tree_reverse(uri)) {
+                const bool unread = analyzer_.files_unpublished();
+                if (auto tree = cmd == "lazyverilog.rtlTree"
+                                    ? provide_rtl_tree(analyzer_, uri)
+                                    : provide_rtl_tree_reverse(analyzer_, uri)) {
                     const auto file_config = config_for(uri);
                     rsp.result.SetJsonString(
                         rtl_tree_json(*tree, file_config->rtltree.show_file,
