@@ -1,5 +1,6 @@
 #include "banner.hpp"
 #include "cli_project.hpp"
+#include "features/rtl_tree.hpp"
 #include "string_utils.hpp"
 #include "thread.hpp"
 
@@ -87,7 +88,8 @@ static int run(int argc, char* argv[]) {
     analyzer.open(target_uri, ss.str());
     analyzer.wait_for_background_index_idle();
 
-    auto tree = reverse ? analyzer.rtl_tree_reverse(target_uri) : analyzer.rtl_tree(target_uri);
+    auto tree = reverse ? provide_rtl_tree_reverse(analyzer, target_uri)
+                        : provide_rtl_tree(analyzer, target_uri);
     if (!tree) {
         std::cerr << "No module found in " << file_arg << "\n";
         return 1;

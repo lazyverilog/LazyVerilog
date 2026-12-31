@@ -30,7 +30,7 @@ output port, as in [Connect](connect.md#wire-type).
 ### Disconnect
 
 Press `D` and choose a row. The edit clears `.port(signal)` on both instances when they still match
-the row, and deletes the signal's declaration if it is a simple `wire`, `logic`, or `reg`.
+the row, and deletes the signal's declaration if nothing else in the module uses the signal.
 
 ```systemverilog
 logic [5:0] data32;
@@ -45,10 +45,12 @@ memory u_mem2 (.o_data());
 memory u_mem3 (.i_data());
 ```
 
-A declaration with several names, an assignment, or another keyword is left for you to remove.
+A declaration with several names or an initial value is left for you to remove, and so is one in a
+module with `.*`, which may use the signal.
 
 ## Limits
 
-Interface works on syntax, not elaboration. It expects ordinary instances with named connections, and
-does not handle SystemVerilog `interface` or `modport`, complex `generate` hierarchy, macro-generated
-instances, or positional connections.
+Interface works on syntax, not elaboration. Connect and disconnect also work on positional
+connections, but the view shows their ports as unconnected. It does not handle SystemVerilog
+`interface` or `modport`, complex `generate` hierarchy, or macro-generated instances. When an edit
+cannot be made exactly, nothing is changed and the reason is shown.

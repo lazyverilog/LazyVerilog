@@ -1473,7 +1473,7 @@ static std::vector<lsCompletionItem> named_argument_items(DesignUnits& units,
     const bool parameters = ctx.kind == CompletionContextKind::Parameter;
     for (const auto& port : unit->module->ports) {
         // A module's parameters are among its ports.
-        if ((port.direction == "parameter" || port.direction == "localparam") != parameters ||
+        if (port.is_parameter() != parameters ||
             ctx.connected_ports.contains(port.name))
             continue;
         std::string detail = port.direction + (port.type.empty() ? "" : " " + port.type);

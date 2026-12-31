@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -361,6 +362,65 @@ TEST_CASE("foldingRange: keyword regions do not cross preprocessor branch bounda
     CHECK(has_fold(folds, 1, 3));
     CHECK(has_fold(folds, 5, 8));
     CHECK_FALSE(has_fold(folds, 4, 7));
+}
+
+TEST_CASE("foldingRange: a block opened and closed in two conditionals is not its neighbour's",
+          "[folding]") {
+    Analyzer    analyzer;
+    std::string uri = "file:///tmp/fold_split_block.sv";
+    analyzer.open(uri, "module m;\n"          // 0
+                       "  if (S) begin : a\n" // 1
+                       "`ifndef P\n"           // 2
+                       "    if (W) begin\n"   // 3
+                       "`endif\n"              // 4
+                       "      ff u ();\n"      // 5
+                       "`ifndef P\n"           // 6
+                       "    end\n"             // 7
+                       "    else $error;\n"    // 8
+                       "`endif\n"              // 9
+                       "  end\n"               // 10
+                       "`ifdef Q\n"            // 11
+                       "  if (X) begin\n"      // 12
+                       "`else\n"               // 13
+                       "  if (Y) begin\n"      // 14
+                       "    ff v ();\n"        // 15
+                       "`endif\n"              // 16
+                       "  end\n"               // 17
+                       "endmodule\n");         // 18
+    std::set<std::pair<int, int>> folds;
+    for (const auto& fold : provide_folding_range(analyzer, make_params(uri)))
+        folds.emplace(fold.startLine, fold.endLine);
+    CHECK(folds == std::set<std::pair<int, int>>{
+                       {0, 18}, {1, 10}, {2, 4}, {6, 9}, {11, 12}, {13, 16}});
+}
+
+TEST_CASE("foldingRange: a keyword that has no body does not take the end of what is around it",
+          "[folding]") {
+    Analyzer    analyzer;
+    std::string uri = "file:///tmp/fold_prototypes.sv";
+    analyzer.open(uri, "class c extends b;\n"                   // 0
+                       "  extern function void f();\n"          // 1
+                       "  pure virtual task g(int a);\n"        // 2
+                       "endclass\n"                             // 3
+                       "package p;\n"                           // 4
+                       "  typedef class q;\n"                   // 5
+                       "  export \"DPI-C\" function y;\n"       // 6
+                       "endpackage\n"                           // 7
+                       "interface i;\n"                         // 8
+                       "  virtual interface bus vif;\n"         // 9
+                       "  default clocking cb;\n"               // 10
+                       "  initial begin\n"                      // 11
+                       "    fork\n"                             // 12
+                       "      wait fork;\n"                     // 13
+                       "    join_none\n"                        // 14
+                       "    disable fork;\n"                    // 15
+                       "  end\n"                                // 16
+                       "endinterface\n");                       // 17
+    std::set<std::pair<int, int>> folds;
+    for (const auto& fold : provide_folding_range(analyzer, make_params(uri)))
+        folds.emplace(fold.startLine, fold.endLine);
+    CHECK(folds ==
+          std::set<std::pair<int, int>>{{0, 3}, {4, 7}, {8, 17}, {11, 16}, {12, 14}});
 }
 
 TEST_CASE("foldingRange: nested preprocessor conditionals fold independently", "[folding]") {

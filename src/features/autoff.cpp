@@ -1,580 +1,423 @@
 #include "autoff.hpp"
 #include "../lsp_position.hpp"
 #include "../user_pattern.hpp"
+
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxFacts.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/SourceManager.h>
-#include <memory>
-#include <algorithm>
 
 using namespace slang;
 using namespace slang::syntax;
+using syntax_edit::ByteRange;
+using syntax_edit::Document;
+using syntax_edit::Refusal;
 
-static const std::string DEFAULT_REGISTER_PATTERN = "^r_";
+namespace {
 
-// ── Parse declaration signals at a given line ─────────────────────────────────
+constexpr auto kDefaultRegisterPattern = "^r_";
 
-struct DeclAtLineVisitor : public SyntaxVisitor<DeclAtLineVisitor> {
-    const SourceManager& sm;
-    int target_line; // 0-based
-    std::vector<std::string> names;
-    bool matched{false};
+// ── Scopes ───────────────────────────────────────────────────────────────────
 
-    DeclAtLineVisitor(const SourceManager& s, int tl) : sm(s), target_line(tl) {}
+/// What a module, or one generate block of it, declares and drives.  The locals
+/// of functions, classes and procedural blocks are no registers of the design.
+struct Scope {
+    std::vector<const DataDeclarationSyntax*> declarations;
+    std::vector<const ProceduralBlockSyntax*> registers; // its always_ff blocks
+    std::vector<const SyntaxNode*> drivers;              // whatever else assigns signals
+    std::vector<Scope> children;                         // generate blocks
+};
 
-    bool on_target_line(const SyntaxNode& node) {
-        auto tok = node.getFirstToken();
-        if (!tok.valid() || !tok.location().valid()) return false;
-        size_t ln = sm.getFileLineNumber(tok.location());
-        return (int)(ln > 0 ? ln - 1 : 0) == target_line;
+struct ScopeReader {
+    std::vector<Scope>& modules;
+
+    void module(const ModuleDeclarationSyntax& node) {
+        Scope scope;
+        for (const auto* member : node.members)
+            read(scope, *member);
+        modules.push_back(std::move(scope));
     }
 
-    void handle(const DataDeclarationSyntax& node) {
-        if (on_target_line(node)) {
-            matched = true;
-            for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-                if (node.declarators[i]) {
-                    std::string n = std::string(node.declarators[i]->name.valueText());
-                    if (!n.empty()) names.push_back(n);
-                }
+    void block(Scope& parent, const SyntaxNode* node) {
+        if (!node)
+            return;
+        Scope scope;
+        if (const auto* generate = node->as_if<GenerateBlockSyntax>()) {
+            for (const auto* member : generate->members)
+                read(scope, *member);
+        } else {
+            read(scope, *node);
+        }
+        parent.children.push_back(std::move(scope));
+    }
+
+    void read(Scope& scope, const SyntaxNode& node) {
+        if (const auto* declaration = node.as_if<DataDeclarationSyntax>()) {
+            scope.declarations.push_back(declaration);
+        } else if (const auto* procedure = node.as_if<ProceduralBlockSyntax>()) {
+            if (procedure->kind == SyntaxKind::AlwaysFFBlock)
+                scope.registers.push_back(procedure);
+            else if (procedure->kind != SyntaxKind::InitialBlock &&
+                     procedure->kind != SyntaxKind::FinalBlock)
+                scope.drivers.push_back(procedure);
+        } else if (node.as_if<ContinuousAssignSyntax>()) {
+            scope.drivers.push_back(&node);
+        } else if (const auto* region = node.as_if<GenerateRegionSyntax>()) {
+            for (const auto* member : region->members)
+                read(scope, *member);
+        } else if (node.as_if<GenerateBlockSyntax>()) {
+            block(scope, &node);
+        } else if (const auto* loop = node.as_if<LoopGenerateSyntax>()) {
+            block(scope, loop->block);
+        } else if (const auto* conditional = node.as_if<IfGenerateSyntax>()) {
+            block(scope, conditional->block);
+            if (conditional->elseClause)
+                block(scope, conditional->elseClause->clause);
+        } else if (const auto* choice = node.as_if<CaseGenerateSyntax>()) {
+            for (const auto* item : choice->items) {
+                if (const auto* standard = item->as_if<StandardCaseItemSyntax>())
+                    block(scope, standard->clause);
+                else if (const auto* fallback = item->as_if<DefaultCaseItemSyntax>())
+                    block(scope, fallback->clause);
             }
+        } else if (const auto* nested = node.as_if<ModuleDeclarationSyntax>()) {
+            module(*nested);
         }
-        visitDefault(node);
-    }
-    void handle(const NetDeclarationSyntax& node) {
-        if (on_target_line(node)) {
-            matched = true;
-            for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-                if (node.declarators[i]) {
-                    std::string n = std::string(node.declarators[i]->name.valueText());
-                    if (!n.empty()) names.push_back(n);
-                }
-            }
-        }
-        visitDefault(node);
     }
 };
 
-static std::vector<std::string> parse_declaration_signals(const DocumentState& state, int line) {
-    if (!state.tree)
-        throw std::runtime_error("AutoFF: document could not be parsed");
-
-    auto& sm = state.tree->sourceManager();
-    DeclAtLineVisitor v(sm, line);
-    state.tree->root().visit(v);
-
-    if (!v.matched)
-        throw std::runtime_error("AutoFF: cursor line is not a variable declaration");
-    if (v.names.size() != 2)
-        throw std::runtime_error("AutoFF: declaration must have exactly 2 signals, found " +
-                                 std::to_string(v.names.size()));
-    return v.names;
+std::vector<Scope> read_scopes(const SyntaxNode& root) {
+    std::vector<Scope> modules;
+    ScopeReader reader{modules};
+    auto visitor = makeSyntaxVisitor(
+        [&](auto&, const ModuleDeclarationSyntax& node) { reader.module(node); });
+    root.visit(visitor);
+    return modules;
 }
 
-// ── Pair signals using register pattern ──────────────────────────────────────
+// ── Assignments ──────────────────────────────────────────────────────────────
 
-/// The pattern that tells the register of a pair, or null with the error set.
-static std::shared_ptr<const UserPattern> compile_register_pattern(const std::string& option,
-                                                                   AutoffResult& result) {
-    const std::string pattern = option.empty() ? DEFAULT_REGISTER_PATTERN : option;
-    auto compiled = UserPattern::compile(pattern);
-    if (!compiled) {
-        result.has_error = true;
-        result.error = "AutoFF: invalid register_pattern '" + pattern + "'";
-    }
-    return compiled;
+/// Whether the left side @p target assigns @p signal, or a part of it.
+bool is_target(const SyntaxNode& target, std::string_view signal) {
+    if (const auto* name = target.as_if<IdentifierNameSyntax>())
+        return name->identifier.valueText() == signal;
+    if (const auto* select = target.as_if<IdentifierSelectNameSyntax>())
+        return select->identifier.valueText() == signal;
+    if (const auto* scoped = target.as_if<ScopedNameSyntax>())
+        return is_target(*scoped->left, signal);
+    if (const auto* element = target.as_if<ElementSelectExpressionSyntax>())
+        return is_target(*element->left, signal);
+    if (const auto* access = target.as_if<MemberAccessExpressionSyntax>())
+        return is_target(*access->left, signal);
+    if (const auto* nested = target.as_if<ParenthesizedExpressionSyntax>())
+        return is_target(*nested->expression, signal);
+    if (const auto* list = target.as_if<ConcatenationExpressionSyntax>())
+        return std::ranges::any_of(list->expressions, [&](const ExpressionSyntax* expression) {
+            return is_target(*expression, signal);
+        });
+    return false;
 }
 
-// Throws if a name takes the pattern too long: guessing could pair the wrong way.
-static std::optional<std::pair<std::string, std::string>> pair_signals(
-    const std::vector<std::string>& names, const UserPattern& reg_re)
-{
-    std::vector<std::string> regs, srcs;
-    for (const auto& n : names) {
-        const auto found = reg_re.search(n);
-        if (found == UserPattern::Answer::TooExpensive)
-            throw std::runtime_error("AutoFF: register_pattern takes too long to match a name");
-        (found == UserPattern::Answer::Yes ? regs : srcs).push_back(n);
-    }
-
-    // AutoFF intentionally refuses to guess direction from declaration order.
-    // A two-signal declaration is actionable only when the naming rule gives an
-    // unambiguous pair: exactly one register destination and exactly one source.
-    if (regs.size() == 1 && srcs.size() == 1)
-        return std::make_pair(srcs[0], regs[0]);
-    return std::nullopt;
-}
-
-// ── Parse always_ff if/else structure ────────────────────────────────────────
-
-struct FfBlock {
-    int if_begin_line{-1};
-    int if_insert_line{-1};
-    std::string if_indent;
-    int else_begin_line{-1};
-    int else_insert_line{-1};
-    std::string else_indent;
-    const BlockStatementSyntax* if_block{nullptr};
-    const BlockStatementSyntax* else_block{nullptr};
-};
-
-static const StatementSyntax* unwrap_procedural_body(const StatementSyntax* statement) {
-    // A normal sequential block appears in source as:
-    //
-    //     always_ff @(posedge clk or negedge rst_n) begin
-    //         ...
-    //     end
-    //
-    // In slang's concrete syntax tree, the event control is represented as a
-    // TimingControlStatementSyntax whose child statement is the actual body.
-    // AutoFF does not care about the clock/reset names or edge directions; it
-    // only needs to find the outer begin/end block that contains the reset/capture
-    // if/else.  Unwrap timing controls so both of these shapes are accepted:
-    //
-    //     always_ff begin ... end
-    //     always_ff @(...) begin ... end
-    while (statement) {
-        if (const auto* timed = statement->as_if<TimingControlStatementSyntax>()) {
-            statement = timed->statement;
-            continue;
-        }
-        break;
-    }
-    return statement;
-}
-
-// Deliberately a byte column, not a UTF-16 one: the result is used to size an
-// indent string for generated text, never as an LSP Position.character.  Leading
-// whitespace is ASCII, so the two agree here anyway.
-static int token_col(const SourceManager& sm, const slang::parsing::Token& tok) {
-    if (!tok || !tok.location().valid()) return 0;
-    auto col = sm.getColumnNumber(tok.location());
-    return col > 0 ? (int)col - 1 : 0;
-}
-
-struct FfFinder : public SyntaxVisitor<FfFinder> {
-    const SourceManager& sm;
-    std::optional<FfBlock> block;
-    std::string error;
-
-    explicit FfFinder(const SourceManager& sm) : sm(sm) {}
-
-    void handle(const ProceduralBlockSyntax& node) {
-        if (block || node.kind != SyntaxKind::AlwaysFFBlock) {
-            visitDefault(node);
-            return;
-        }
-
-        const auto* body = unwrap_procedural_body(node.statement);
-        const auto* outer = body ? body->as_if<BlockStatementSyntax>() : nullptr;
-        if (!outer) {
-            error = "AutoFF: always_ff block missing 'begin'";
-            visitDefault(node);
-            return;
-        }
-
-        const ConditionalStatementSyntax* conditional = nullptr;
-        for (const auto* item : outer->items) {
-            if (!item) continue;
-            if (const auto* stmt = item->as_if<ConditionalStatementSyntax>()) {
-                conditional = stmt;
-                break;
-            }
-        }
-        if (!conditional) {
-            error = "AutoFF: no 'if' statement found inside always_ff block";
-            visitDefault(node);
-            return;
-        }
-
-        const auto* if_block = conditional->statement->as_if<BlockStatementSyntax>();
-        if (!if_block) {
-            error = "AutoFF: if-block inside always_ff is missing 'begin'";
-            visitDefault(node);
-            return;
-        }
-        if (!conditional->elseClause) {
-            error = "AutoFF: always_ff block has no 'else begin' after the if-block";
-            visitDefault(node);
-            return;
-        }
-        const auto* else_block = conditional->elseClause->clause->as_if<BlockStatementSyntax>();
-        if (!else_block) {
-            error = "AutoFF: always_ff block has no 'else begin' after the if-block";
-            visitDefault(node);
-            return;
-        }
-
-        // Infer one indent level from how deep 'if' is relative to the outer
-        // 'end'.  Example: outer end at col 0, 'if' at col 2 → indent_size 2.
-        const int outer_end_col = token_col(sm, outer->end);
-        const int if_col = token_col(sm, conditional->ifKeyword);
-        const int indent_size = std::max(if_col - outer_end_col, 2);
-
-        FfBlock ff;
-        ff.if_begin_line = token_line(sm, if_block->begin);
-        ff.if_insert_line = token_line(sm, if_block->end);
-        ff.if_indent = std::string((size_t)(token_col(sm, if_block->end) + indent_size), ' ');
-        ff.else_begin_line = token_line(sm, else_block->begin);
-        ff.else_insert_line = token_line(sm, else_block->end);
-        ff.else_indent = std::string((size_t)(token_col(sm, else_block->end) + indent_size), ' ');
-        ff.if_block = if_block;
-        ff.else_block = else_block;
-        block = ff;
-        visitDefault(node);
-    }
-};
-
-static std::pair<FfBlock, bool> find_always_ff_if_else(const DocumentState& state) {
-    if (!state.tree)
-        return {{}, false};
-    FfFinder finder(state.tree->sourceManager());
-    state.tree->root().visit(finder);
-    if (finder.block)
-        return {*finder.block, true};
-    if (!finder.error.empty())
-        throw std::runtime_error(finder.error);
-    return {{}, false};
-}
-
-struct AssignmentFinder : public SyntaxVisitor<AssignmentFinder> {
-    std::string signal;
-    bool found{false};
-
-    explicit AssignmentFinder(std::string signal) : signal(std::move(signal)) {}
-
-    void handle(const BinaryExpressionSyntax& node) {
-        if (found)
-            return;
-        if (node.kind == SyntaxKind::NonblockingAssignmentExpression ||
-            node.kind == SyntaxKind::AssignmentExpression) {
-            if (const auto* id = node.left->as_if<IdentifierNameSyntax>())
-                found = std::string(id->identifier.valueText()) == signal;
-        }
-        visitDefault(node);
-    }
-};
-
-static bool check_assigned_in_block(const BlockStatementSyntax* block, const std::string& signal) {
-    if (!block)
-        return false;
-    AssignmentFinder finder(signal);
-    block->visit(finder);
-    return finder.found;
-}
-
-// ── Find all (src, dst) pairs in AST ─────────────────────────────────────────
-
-struct PairCollector : public SyntaxVisitor<PairCollector> {
-    const SourceManager& sm;
-    const UserPattern& reg_re;
-    std::vector<std::pair<std::string, std::string>> pairs;
-
-    PairCollector(const SourceManager& s, const UserPattern& r) : sm(s), reg_re(r) {}
-
-    template <typename T>
-    void collect(const T& node) {
-        std::vector<std::string> names;
-        for (uint32_t i = 0; i < node.declarators.size(); ++i) {
-            if (node.declarators[i]) {
-                std::string n = std::string(node.declarators[i]->name.valueText());
-                if (!n.empty()) names.push_back(n);
-            }
-        }
-        if (names.size() != 2) return;
-        if (auto pair = pair_signals(names, reg_re))
-            pairs.push_back(std::move(*pair));
-    }
-
-    void handle(const DataDeclarationSyntax& node) {
-        collect(node);
-        visitDefault(node);
-    }
-    void handle(const NetDeclarationSyntax& node) {
-        collect(node);
-        visitDefault(node);
-    }
-};
-
-// ── Build ff edits ────────────────────────────────────────────────────────────
-
-static std::pair<std::vector<AutoffEdit>, int> build_ff_edits(
-    const std::vector<std::pair<std::string, std::string>>& pairs,
-    const FfBlock& ff)
-{
-    std::string reset_text, capture_text;
-    int pending_count = 0;
-
-    for (const auto& [src, dst] : pairs) {
-        bool in_if = check_assigned_in_block(ff.if_block, dst);
-        bool in_else = check_assigned_in_block(ff.else_block, dst);
-        if (in_if && in_else) continue;
-        ++pending_count;
-        if (!in_if)
-            reset_text += ff.if_indent + dst + " <= '0;\n";
-        if (!in_else)
-            capture_text += ff.else_indent + dst + " <= " + src + ";\n";
-    }
-
-    std::vector<AutoffEdit> edits;
-    if (!capture_text.empty())
-        edits.push_back({ff.else_insert_line, 0, capture_text});
-    if (!reset_text.empty())
-        edits.push_back({ff.if_insert_line, 0, reset_text});
-    // Sort in reverse line order
-    std::sort(edits.begin(), edits.end(), [](const AutoffEdit& a, const AutoffEdit& b) {
-        return a.line > b.line;
+bool assigns(const SyntaxNode& node, std::string_view signal) {
+    bool found = false;
+    auto visitor = makeSyntaxVisitor([&](auto& self, const BinaryExpressionSyntax& expression) {
+        found = found || (SyntaxFacts::isAssignmentOperator(expression.kind) &&
+                          is_target(*expression.left, signal));
+        if (!found)
+            self.visitDefault(expression);
     });
-    return {edits, pending_count};
+    node.visit(visitor);
+    return found;
 }
 
-// ── Public API ────────────────────────────────────────────────────────────────
+/// The code that assigns @p signal in @p scope or a generate block of it.
+const SyntaxNode* driver_of(const Scope& scope, std::string_view signal) {
+    for (const auto* node : scope.registers)
+        if (assigns(*node, signal))
+            return node;
+    for (const auto* node : scope.drivers)
+        if (assigns(*node, signal))
+            return node;
+    for (const auto& child : scope.children)
+        if (const auto* found = driver_of(child, signal))
+            return found;
+    return nullptr;
+}
 
-AutoffResult autoff(const DocumentState& state, int cursor_line, const std::string& register_pattern) {
+/// The two branches of `always_ff @(..) begin if (..) begin .. end else begin .. end end`.
+struct Branches {
+    const BlockStatementSyntax* outer;
+    const ConditionalStatementSyntax* conditional;
+    const BlockStatementSyntax* reset;
+    const BlockStatementSyntax* capture;
+};
+
+Branches branches_of(const ProceduralBlockSyntax& always_ff) {
+    const StatementSyntax* body = always_ff.statement;
+    while (const auto* timed = body->as_if<TimingControlStatementSyntax>())
+        body = timed->statement;
+    const auto* outer = body->as_if<BlockStatementSyntax>();
+    if (!outer)
+        throw Refusal{"always_ff block missing 'begin'"};
+
+    const ConditionalStatementSyntax* conditional = nullptr;
+    for (const auto* item : outer->items)
+        if (!conditional)
+            conditional = item->as_if<ConditionalStatementSyntax>();
+    if (!conditional)
+        throw Refusal{"no 'if' statement found inside always_ff block"};
+
+    const auto* reset = conditional->statement->as_if<BlockStatementSyntax>();
+    if (!reset)
+        throw Refusal{"if-block inside always_ff is missing 'begin'"};
+    const auto* capture =
+        conditional->elseClause ? conditional->elseClause->clause->as_if<BlockStatementSyntax>()
+                                : nullptr;
+    if (!capture)
+        throw Refusal{"always_ff block has no 'else begin' after the if-block"};
+    return {outer, conditional, reset, capture};
+}
+
+// ── The plan ─────────────────────────────────────────────────────────────────
+
+struct Pair {
+    std::string src;
+    std::string dst;
+    bool unpacked{false}; // whether dst has unpacked dimensions
+    const DataDeclarationSyntax* declaration{nullptr};
+};
+
+/// The pair @p declaration declares.  AutoFF does not guess a direction from the
+/// order: it takes exactly one register and one source, told by @p pattern.
+std::optional<Pair> pair_of(const DataDeclarationSyntax& declaration, const UserPattern& pattern) {
+    std::vector<const DeclaratorSyntax*> registers, sources;
+    for (const auto* declarator : declaration.declarators) {
+        const auto found = pattern.search(std::string(declarator->name.valueText()));
+        // Guessing could pair them the wrong way.
+        if (found == UserPattern::Answer::TooExpensive)
+            throw Refusal{"register_pattern takes too long to match a name"};
+        (found == UserPattern::Answer::Yes ? registers : sources).push_back(declarator);
+    }
+    if (registers.size() != 1 || sources.size() != 1)
+        return std::nullopt;
+    return Pair{std::string(sources[0]->name.valueText()),
+                std::string(registers[0]->name.valueText()), !registers[0]->dimensions.empty(), &declaration};
+}
+
+class Plan {
+  public:
+    explicit Plan(const Document& doc) : doc_(doc) {}
+
+    /// Adds what @p pair, declared in @p scope, lacks; nothing for a register
+    /// that is assigned already.
+    void add(const Scope& scope, const Pair& pair) {
+        const auto dst = syntax_edit::written_name(pair.dst);
+        AutoffPair missing{pair.src, pair.dst, true, true};
+        const SyntaxNode* driver = driver_of(scope, pair.dst);
+        const auto branches = driver ? branches_with(*driver, missing) : first_usable(scope, *pair.declaration);
+        if (!branches)
+            return;
+        if (missing.missing_if)
+            insert(*branches, *branches->reset,
+                   dst + " <= " + (pair.unpacked ? "'{default: '0}" : "'0") + ";");
+        if (missing.missing_else)
+            insert(*branches, *branches->capture,
+                   dst + " <= " + syntax_edit::written_name(pair.src) + ";");
+        pairs_.push_back(std::move(missing));
+    }
+
+    std::vector<AutoffPair> pairs() const { return pairs_; }
+
+    std::vector<syntax_edit::Edit> edits() const {
+        std::vector<syntax_edit::Edit> out;
+        for (const auto& [end, insertion] : insertions_) {
+            std::string text;
+            if (doc_.starts_line(end)) {
+                for (const auto& line : insertion.lines)
+                    text += insertion.indent + line + "\n";
+                const auto begin = end - doc_.indent_at(end).size();
+                out.push_back({{begin, begin}, text});
+                continue;
+            }
+            // `begin r_a <= '0; end` on one line.
+            size_t begin = end;
+            while (begin > 0 && (doc_.text[begin - 1] == ' ' || doc_.text[begin - 1] == '\t'))
+                --begin;
+            for (const auto& line : insertion.lines)
+                text += "\n" + insertion.indent + line;
+            out.push_back({{begin, end}, text + "\n" + doc_.indent_at(end)});
+        }
+        return out;
+    }
+
+  private:
+    struct Insertion {
+        std::string indent;
+        std::vector<std::string> lines;
+    };
+
+    /// The branches of the always_ff that assigns one of them already, and what
+    /// is missing there.  Nullopt when nothing is, or when the register is
+    /// assigned some other way, which one more assignment would clash with.
+    static std::optional<Branches> branches_with(const SyntaxNode& driver, AutoffPair& missing) {
+        const auto* always_ff = driver.as_if<ProceduralBlockSyntax>();
+        if (!always_ff || always_ff->kind != SyntaxKind::AlwaysFFBlock)
+            return std::nullopt;
+        try {
+            const auto branches = branches_of(*always_ff);
+            missing.missing_if = !assigns(*branches.reset, missing.dst);
+            missing.missing_else = !assigns(*branches.capture, missing.dst);
+            return missing.missing_if != missing.missing_else ? std::optional(branches)
+                                                              : std::nullopt;
+        } catch (const Refusal&) {
+            return std::nullopt;
+        }
+    }
+
+    /// Of an always_ff below the declaration, where the register is known.
+    std::optional<Branches> first_usable(const Scope& scope,
+                                         const DataDeclarationSyntax& declaration) const {
+        const auto declared = doc_.find(declaration);
+        std::optional<Refusal> refusal;
+        for (const auto* always_ff : scope.registers) {
+            const auto range = doc_.find(*always_ff);
+            if (!declared || !range || range->begin < declared->end)
+                continue;
+            try {
+                return branches_of(*always_ff);
+            } catch (const Refusal& reason) {
+                refusal = refusal ? refusal : reason;
+            }
+        }
+        throw refusal ? *refusal : Refusal{"no always_ff block found below the declaration in its module"};
+    }
+
+    void insert(const Branches& in, const BlockStatementSyntax& block, std::string line) {
+        const auto end = doc_.typed(block.end).begin;
+        auto& insertion = insertions_[end];
+        if (insertion.lines.empty())
+            insertion.indent = indent_in(in, block, end);
+        insertion.lines.push_back(std::move(line));
+    }
+
+    /// As the statements of @p block are; one level deeper than its `end` when
+    /// it has none on a line of their own.
+    std::string indent_in(const Branches& in, const BlockStatementSyntax& block, size_t end) const {
+        for (const auto* item : block.items)
+            if (const auto range = doc_.find(*item); range && doc_.starts_line(range->begin))
+                return doc_.indent_at(range->begin);
+        const auto outer = doc_.indent_at(doc_.typed(in.outer->end).begin);
+        const auto inner = doc_.indent_at(doc_.typed(in.conditional->ifKeyword).begin);
+        const bool deeper = inner.size() > outer.size() && inner.starts_with(outer);
+        return doc_.indent_at(end) + (deeper ? inner.substr(outer.size()) : "  ");
+    }
+
+    const Document& doc_;
+    std::vector<AutoffPair> pairs_;
+    std::map<size_t, Insertion> insertions_; // by the offset of the block's `end`
+};
+
+template <typename F>
+void for_each_declaration(const std::vector<Scope>& scopes, F&& on) {
+    for (const auto& scope : scopes) {
+        for (const auto* declaration : scope.declarations)
+            on(scope, *declaration);
+        for_each_declaration(scope.children, on);
+    }
+}
+
+/// Runs @p body with what it needs, and makes a refusal the result's error.
+template <typename F>
+AutoffResult run(const DocumentState& state, const std::string& option, F&& body) {
     AutoffResult result;
-    if (state.text.empty()) {
-        result.has_error = true;
-        result.error = "AutoFF: document is empty";
-        return result;
-    }
-    const auto reg_re = compile_register_pattern(register_pattern, result);
-    if (!reg_re)
-        return result;
-
-    std::optional<std::pair<std::string, std::string>> signal_pair;
     try {
-        signal_pair = pair_signals(parse_declaration_signals(state, cursor_line), *reg_re);
-    } catch (const std::exception& e) {
+        const std::string pattern = option.empty() ? kDefaultRegisterPattern : option;
+        const auto compiled = UserPattern::compile(pattern);
+        if (!compiled)
+            throw Refusal{"invalid register_pattern '" + pattern + "'"};
+        const auto doc = Document::of(state);
+        if (!doc)
+            throw Refusal{"document could not be parsed"};
+        Plan plan(*doc);
+        if (const std::string warning =
+                body(*doc, read_scopes(state.tree->root()), *compiled, plan);
+            !warning.empty()) {
+            result.warn = true;
+            result.error = "AutoFF: " + warning;
+            return result;
+        }
+        result.edits = plan.edits();
+        result.pairs = plan.pairs();
+    } catch (const Refusal& refusal) {
         result.has_error = true;
-        result.error = e.what();
-        return result;
+        result.error = "AutoFF: " + refusal.reason;
     }
-
-    if (!signal_pair) {
-        result.has_error = false;
-        result.warn = true;
-        result.error =
-            "AutoFF: declaration must contain exactly one signal matching register_pattern";
-        return result;
-    }
-    auto [src, dst] = *signal_pair;
-
-    FfBlock ff;
-    bool found;
-    try {
-        auto [block, f] = find_always_ff_if_else(state);
-        ff = block; found = f;
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (!found) {
-        result.has_error = true;
-        result.error = "AutoFF: no always_ff block found in file";
-        return result;
-    }
-
-    auto [edits, _pending] = build_ff_edits({{src, dst}}, ff);
-
-    if (edits.empty()) {
-        result.has_error = false;
-        result.warn = true;
-        result.error = "AutoFF: '" + dst + "' is already assigned in both blocks — skipped";
-        return result;
-    }
-    result.edits = std::move(edits);
     return result;
+}
+
+} // namespace
+
+AutoffResult autoff(const DocumentState& state, int cursor_line,
+                    const std::string& register_pattern) {
+    return run(state, register_pattern,
+               [&](const Document& doc, const std::vector<Scope>& scopes,
+                   const UserPattern& pattern, Plan& plan) -> std::string {
+                   const ByteRange line{lsp_position_to_byte_offset(doc.text, cursor_line, 0),
+                                        lsp_position_to_byte_offset(doc.text, cursor_line + 1, 0)};
+                   const Scope* scope = nullptr;
+                   const DataDeclarationSyntax* declaration = nullptr;
+                   for_each_declaration(scopes, [&](const Scope& in, const auto& node) {
+                       const auto range = doc.find(node);
+                       if (!declaration && range && line.contains(range->begin)) {
+                           scope = &in;
+                           declaration = &node;
+                       }
+                   });
+                   if (!declaration)
+                       throw Refusal{"cursor line is not a variable declaration of a module"};
+                   if (declaration->declarators.size() != 2)
+                       throw Refusal{"declaration must have exactly 2 signals, found " +
+                                     std::to_string(declaration->declarators.size())};
+                   const auto pair = pair_of(*declaration, pattern);
+                   if (!pair)
+                       return "declaration must contain exactly one signal matching "
+                              "register_pattern";
+                   plan.add(*scope, *pair);
+                   return plan.pairs().empty() ? "'" + pair->dst + "' is already assigned" : "";
+               });
 }
 
 AutoffResult autoff_all(const DocumentState& state, const std::string& register_pattern) {
-    AutoffResult result;
-    if (state.text.empty()) {
-        result.has_error = true;
-        result.error = "AutoFF: document is empty";
-        return result;
-    }
-    const auto reg_re = compile_register_pattern(register_pattern, result);
-    if (!reg_re)
-        return result;
-
-    if (!state.tree) {
-        result.has_error = true;
-        result.error = "AutoFF: document could not be parsed";
-        return result;
-    }
-
-    PairCollector pc(state.tree->sourceManager(), *reg_re);
-    try {
-        state.tree->root().visit(pc);
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (pc.pairs.empty()) {
-        result.has_error = false;
-        result.warn = true;
-        result.error = "AutoFF: no two-signal declarations matching register pattern found";
-        return result;
-    }
-
-    FfBlock ff;
-    bool found;
-    try {
-        auto [block, f] = find_always_ff_if_else(state);
-        ff = block; found = f;
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (!found) {
-        result.has_error = true;
-        result.error = "AutoFF: no always_ff block found in file";
-        return result;
-    }
-
-    auto [edits, pending_count] = build_ff_edits(pc.pairs, ff);
-
-    if (edits.empty()) {
-        result.has_error = false;
-        result.warn = true;
-        result.error = "AutoFF: all matching signals already assigned in both blocks";
-        return result;
-    }
-    result.edits = std::move(edits);
-    result.pending_count = pending_count;
-    return result;
-}
-
-AutoffResult preview_autoff(const DocumentState& state, int cursor_line, const std::string& register_pattern) {
-    AutoffResult result;
-    if (state.text.empty()) {
-        result.has_error = true;
-        result.error = "AutoFF: document is empty";
-        return result;
-    }
-    const auto reg_re = compile_register_pattern(register_pattern, result);
-    if (!reg_re)
-        return result;
-
-    std::optional<std::pair<std::string, std::string>> signal_pair;
-    try {
-        signal_pair = pair_signals(parse_declaration_signals(state, cursor_line), *reg_re);
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-
-    if (!signal_pair) {
-        result.has_error = false;
-        result.warn = true;
-        result.error =
-            "AutoFF: declaration must contain exactly one signal matching register_pattern";
-        return result;
-    }
-    auto [src, dst] = *signal_pair;
-
-    FfBlock ff;
-    bool found;
-    try {
-        auto [block, f] = find_always_ff_if_else(state);
-        ff = block; found = f;
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (!found) {
-        result.has_error = true;
-        result.error = "AutoFF: no always_ff block found in file";
-        return result;
-    }
-
-    bool in_if = check_assigned_in_block(ff.if_block, dst);
-    bool in_else = check_assigned_in_block(ff.else_block, dst);
-
-    if (in_if && in_else) {
-        result.warn = true;
-        result.error = "AutoFF: '" + dst + "' already assigned in both blocks";
-        return result;
-    }
-
-    AutoffPair pair;
-    pair.src = src;
-    pair.dst = dst;
-    pair.missing_if = !in_if;
-    pair.missing_else = !in_else;
-    result.pairs.push_back(pair);
-    return result;
-}
-
-AutoffResult preview_autoff_all(const DocumentState& state, const std::string& register_pattern) {
-    AutoffResult result;
-    if (state.text.empty()) {
-        result.has_error = true;
-        result.error = "AutoFF: document is empty";
-        return result;
-    }
-    const auto reg_re = compile_register_pattern(register_pattern, result);
-    if (!reg_re)
-        return result;
-
-    if (!state.tree) {
-        result.has_error = true;
-        result.error = "AutoFF: document could not be parsed";
-        return result;
-    }
-
-    PairCollector pc(state.tree->sourceManager(), *reg_re);
-    try {
-        state.tree->root().visit(pc);
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (pc.pairs.empty()) {
-        result.warn = true;
-        result.error = "AutoFF: no matching two-signal declarations found";
-        return result;
-    }
-
-    FfBlock ff;
-    bool found;
-    try {
-        auto [block, f] = find_always_ff_if_else(state);
-        ff = block; found = f;
-    } catch (const std::exception& e) {
-        result.has_error = true;
-        result.error = e.what();
-        return result;
-    }
-    if (!found) {
-        result.has_error = true;
-        result.error = "AutoFF: no always_ff block found in file";
-        return result;
-    }
-
-    for (const auto& [src, dst] : pc.pairs) {
-        bool in_if = check_assigned_in_block(ff.if_block, dst);
-        bool in_else = check_assigned_in_block(ff.else_block, dst);
-        if (!in_if || !in_else) {
-            AutoffPair pair;
-            pair.src = src;
-            pair.dst = dst;
-            pair.missing_if = !in_if;
-            pair.missing_else = !in_else;
-            result.pairs.push_back(pair);
-        }
-    }
-
-    if (result.pairs.empty()) {
-        result.warn = true;
-        result.error = "AutoFF: all signals already assigned in both blocks";
-    }
-    return result;
+    return run(state, register_pattern,
+               [&](const Document&, const std::vector<Scope>& scopes, const UserPattern& pattern,
+                   Plan& plan) -> std::string {
+                   bool any = false;
+                   std::optional<Refusal> refusal;
+                   for_each_declaration(scopes, [&](const Scope& scope, const auto& declaration) {
+                       if (declaration.declarators.size() != 2)
+                           return;
+                       const auto pair = pair_of(declaration, pattern);
+                       if (!pair)
+                           return;
+                       any = true;
+                       // One register that has no place does not stop the others.
+                       try {
+                           plan.add(scope, *pair);
+                       } catch (const Refusal& reason) {
+                           refusal = refusal ? refusal : reason;
+                       }
+                   });
+                   if (!any)
+                       return "no two-signal declarations matching register pattern found";
+                   if (plan.pairs().empty() && refusal)
+                       throw *refusal;
+                   return plan.pairs().empty() ? "all matching signals are already assigned" : "";
+               });
 }

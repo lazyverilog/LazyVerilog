@@ -420,7 +420,8 @@ class InterfacePanel {
             this._uri, this._inst1, this._inst2,
             rd1.inst1_port, rd2.inst2_port, wire_name, wire_type,
           ],
-        })) as LspWorkspaceEdit | null;
+        })) as (LspWorkspaceEdit & { error?: string }) | null;
+        if (edit?.error) throw new Error(edit.error);
         if (edit) {
           const vsEdit = await this.client.protocol2CodeConverter.asWorkspaceEdit(edit);
           await vscode.workspace.applyEdit(vsEdit);
@@ -448,7 +449,8 @@ class InterfacePanel {
             this._uri, this._inst1, this._inst2,
             rd.inst1_port, rd.inst2_port, rd.signal,
           ],
-        })) as LspWorkspaceEdit | null;
+        })) as (LspWorkspaceEdit & { error?: string }) | null;
+        if (edit?.error) throw new Error(edit.error);
         if (edit) {
           const vsEdit = await this.client.protocol2CodeConverter.asWorkspaceEdit(edit);
           await vscode.workspace.applyEdit(vsEdit);

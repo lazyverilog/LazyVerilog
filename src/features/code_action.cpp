@@ -7,7 +7,6 @@
 #include "autoff.hpp"
 #include "autofunc.hpp"
 #include "autoinst.hpp"
-#include "autoinst_positional.hpp"
 #include "autowire.hpp"
 #include "formatter.hpp"
 #include "lint.hpp"
@@ -136,22 +135,21 @@ static CodeAction refused_action(const std::string& reason) {
     return action;
 }
 
-/// AutoInst with positional connections: the edit, or why there is none.
-static CodeAction positional_autoinst_action(const AutoinstPositional& result,
-                                             const std::string& uri, const std::string& text,
-                                             const FormatOptions& format) {
+/// AutoInst: the edit, or why there is none.
+static CodeAction autoinst_action(const AutoinstEdit& result, const char* refused,
+                                  const std::string& uri, const std::string& text,
+                                  const FormatOptions& format) {
     if (!result.refusal.empty())
-        return refused_action("AutoInst: no positional connections for " + result.module_name +
-                              ": " + result.refusal);
+        return refused_action(refused + result.module_name + ": " + result.refusal);
     CodeAction action;
     action.kind = optional<std::string>(std::string("refactor.rewrite"));
     action.title = "AutoInst: expand " + result.module_name;
-    const auto begin = lsp_position_of(text, result.begin);
-    const auto end = lsp_position_of(text, result.end);
+    const auto begin = lsp_position_of(text, result.edit.range.begin);
+    const auto end = lsp_position_of(text, result.edit.range.end);
     const auto indent = leading_whitespace_of_line(text, begin.line);
     // The first line goes where the statement already starts.
-    const auto formatted =
-        indent_replacement_lines(format_emit_text(result.text, format), indent).substr(indent.size());
+    const auto formatted = indent_replacement_lines(format_emit_text(result.edit.text, format), indent)
+                               .substr(indent.size());
     action.edit = optional<lsWorkspaceEdit>(
         make_range_edit(uri, begin.line, begin.character, end.line, end.character, formatted));
     return action;
@@ -202,7 +200,7 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
         return actions;
 
     // Cross-file fallback for AutoInst.  The current file itself is resolved
-    // AST-first inside autoinst_impl(); other open buffers and project files
+    // AST-first inside autoinst_named(); other open buffers and project files
     // stay as separate index layers so code actions do not materialize a flat
     // all-shard project index on request paths.
     std::shared_ptr<const std::vector<OpenIndexShard>> opened_shards;
@@ -229,25 +227,13 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
                                         : std::string{};
                 });
             if (result)
-                actions.push_back(
-                    positional_autoinst_action(*result, uri, state->text, config.format));
+                actions.push_back(autoinst_action(*result, "AutoInst: no positional connections for ",
+                                                  uri, state->text, config.format));
         } else if (state->tree) {
             DesignUnits units(analyzer, state);
-            auto result = autoinst_impl(*state, line, col, units);
-            if (result) {
-                std::string formatted = indent_replacement_lines(
-                    format_emit_text(format_autoinst(*result, state->text),
-                                     config.format),
-                    leading_whitespace_of_line(state->text, result->line_start));
-                // Replace the instantiation range
-                auto we = make_range_edit(uri, result->line_start, 0, result->line_end + 1, 0,
-                                          formatted + "\n");
-                CodeAction action;
-                action.title = "AutoInst: expand " + result->module_name;
-                action.kind = optional<std::string>(std::string("refactor.rewrite"));
-                action.edit = optional<lsWorkspaceEdit>(we);
-                actions.push_back(std::move(action));
-            }
+            if (const auto result = autoinst_named(*state, line, col, units))
+                actions.push_back(autoinst_action(*result, "AutoInst: cannot expand ", uri,
+                                                  state->text, config.format));
         }
     } catch (const SafeModeError&) {
         throw;
@@ -313,7 +299,7 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 4. AutoFF (single) ───────────────────────────────────────────────────
     try {
-        auto preview = preview_autoff(*state, line, config.autoff.register_pattern);
+        auto preview = autoff(*state, line, config.autoff.register_pattern);
         if (!preview.has_error && !preview.pairs.empty()) {
             CodeAction action;
             action.title = "AutoFF: insert FF assignments";

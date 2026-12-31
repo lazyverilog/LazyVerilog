@@ -387,6 +387,21 @@ endmodule
 )"}});
 }
 
+TEST_CASE("names: the label at the end of a loop's generate block", "[names]") {
+    check_names({{"a.sv", R"(
+module m;
+    genvar i@i;
+    for (genvar g@g = 0; g@g < 2; g@g++) begin : lane@l
+        for (i@i = 0; i@i < 2; i@i++) begin : bit_@b
+            logic q@q;
+        end : bit_@b
+        assign bit_@b[0].q@q = 1;
+    end : lane@l
+    assign lane@l[1].bit_@b[0].q@q = 1;
+endmodule
+)"}});
+}
+
 TEST_CASE("names: generate blocks, by their labels", "[names]") {
     check_names({{"a.sv", R"(
 module m #(parameter P@p = 1);

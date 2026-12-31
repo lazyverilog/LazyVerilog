@@ -462,7 +462,7 @@ private:
                                    hand_over.position < 0 ? hand_over.port : std::string{},
                                    hand_over.position});
         for (const auto& port : entry.ports) {
-            if (port.direction == "parameter" || port.direction == "localparam")
+            if (port.is_parameter())
                 continue;
             PortFact fact;
             fact.name = port.name;
@@ -2277,7 +2277,7 @@ private:
             };
             if (symbol && symbol->kind == Symbol::Kind::Subroutine) {
                 enter(*symbol);
-                pass(formals(*symbol->subroutine));
+                pass(formals(*symbol->subroutine->prototype));
                 return;
             }
             if (symbol && symbol->kind == Symbol::Kind::Foreign) {
@@ -2425,30 +2425,10 @@ private:
     static Formals formals(const FunctionPrototypeSyntax& prototype) {
         Formals out;
         auto dir = PortDir::In;
-        if (prototype.portList) {
-            for (const auto* base : prototype.portList->ports) {
-                const auto* port = base->as_if<FunctionPortSyntax>();
-                if (!port)
-                    continue;
-                if (port->direction)
-                    dir = port_dir(port->direction.valueText());
-                out.emplace_back(port->declarator->name.valueText(), dir);
-            }
-        }
-        return out;
-    }
-
-    static Formals formals(const FunctionDeclarationSyntax& subroutine) {
-        auto out = formals(*subroutine.prototype);
-        auto dir = PortDir::In;
-        for (const auto* item : subroutine.items) {
-            const auto* port = item->as_if<PortDeclarationSyntax>();
-            if (!port)
-                continue;
-            if (const auto* variable = port->header->as_if<VariablePortHeaderSyntax>())
-                dir = port_dir(variable->direction.valueText());
-            for (const auto* declarator : port->declarators)
-                out.emplace_back(declarator->name.valueText(), dir);
+        for (const auto& formal : subroutine_formals(prototype)) {
+            if (formal.direction)
+                dir = port_dir(formal.direction.valueText());
+            out.emplace_back(formal.declarator->name.valueText(), dir);
         }
         return out;
     }
@@ -2488,7 +2468,7 @@ private:
         local.parent = symbol.scope;
         if (const auto name = plain_identifier(subroutine.prototype->name); !name.empty())
             local.names.try_emplace(name);
-        for (const auto& [name, dir] : formals(subroutine))
+        for (const auto& [name, dir] : formals(*subroutine.prototype))
             local.names.try_emplace(name);
         OwnEffects found;
         CodeReader reader(*this, local, found.access);

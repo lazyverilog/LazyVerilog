@@ -8,6 +8,7 @@
 #include "features/formatter.hpp"
 #include "features/hover.hpp"
 #include "features/lint.hpp"
+#include "features/rtl_tree.hpp"
 #include "features/signature_help.hpp"
 #include "features/workspace_symbols.hpp"
 #include "string_utils.hpp"
@@ -55,14 +56,10 @@ endmodule
     REQUIRE(state);
 
     DesignUnits units(analyzer, state);
-    auto result = autoinst_impl(*state, 1, 12, units);
+    auto result = autoinst_named(*state, 1, 12, units);
     REQUIRE(result.has_value());
-    CHECK(std::find(result->port_names.begin(), result->port_names.end(), "WIDTH") ==
-          result->port_names.end());
-    CHECK(std::find(result->port_names.begin(), result->port_names.end(), "i_clk") !=
-          result->port_names.end());
-
-    const auto formatted = format_autoinst(*result, top);
+    CHECK(result->refusal.empty());
+    const auto& formatted = result->edit.text;
     CHECK(formatted.find(".WIDTH") == std::string::npos);
     CHECK(formatted.find(".i_clk") != std::string::npos);
 }
@@ -749,7 +746,7 @@ module mid;
 endmodule
 )");
 
-    auto tree = analyzer.rtl_tree(uri);
+    auto tree = provide_rtl_tree(analyzer, uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "top");
     CHECK(tree->file == uri);
@@ -768,12 +765,12 @@ TEST_CASE(
     Analyzer analyzer;
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, "module late;\nendmodule\n");
-    CHECK_FALSE(analyzer.rtl_tree(uri).has_value());
+    CHECK_FALSE(provide_rtl_tree(analyzer, uri).has_value());
     CHECK(analyzer.parse_pending(uri));
     analyzer.set_parse_paused(false);
     REQUIRE(analyzer.wait_until_read());
     CHECK_FALSE(analyzer.parse_pending(uri));
-    CHECK(analyzer.rtl_tree(uri).has_value());
+    CHECK(provide_rtl_tree(analyzer, uri).has_value());
 
     const std::string deep = "file:///tmp/deep.sv";
     analyzer.enqueue_parse(deep, "module deep;\nassign a = " + std::string(20000, '(') +
@@ -782,7 +779,7 @@ TEST_CASE(
     REQUIRE(analyzer.wait_until_read());
     // It ends with the failed parse, not at its limit of 30 s.
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
-    CHECK_FALSE(analyzer.rtl_tree(deep).has_value());
+    CHECK_FALSE(provide_rtl_tree(analyzer, deep).has_value());
     CHECK_FALSE(analyzer.parse_pending(deep));
 }
 
@@ -818,43 +815,47 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
         changed.notify_all();
     };
 
-    Analyzer analyzer;
-    analyzer.set_background_index_hook_for_testing([&](const std::string& path, bool) {
-        if (path.ends_with("mid.sv")) {
-            set(at_file, true);
-            wait_while(file_held);
-        }
-    });
-    analyzer.set_project_index_build_hook_for_testing([&] { wait_while(publish_held); });
-    const auto depth = [&] {
+    const auto hold = [&](Analyzer& analyzer) {
+        analyzer.set_background_index_hook_for_testing([&](const std::string& path, bool) {
+            if (path.ends_with("mid.sv")) {
+                set(at_file, true);
+                wait_while(file_held);
+            }
+        });
+        analyzer.set_project_index_build_hook_for_testing([&] { wait_while(publish_held); });
+    };
+    const auto levels_of = [&](const Analyzer& analyzer) {
         size_t levels = 0;
-        const auto tree = analyzer.rtl_tree(top_uri);
+        const auto tree = provide_rtl_tree(analyzer, top_uri);
         for (const auto* node = tree ? &*tree : nullptr; node;
              node = node->children.empty() ? nullptr : &node->children[0])
             ++levels;
         return levels;
     };
+    Analyzer analyzer;
+    hold(analyzer);
+    const auto depth = [&] { return levels_of(analyzer); };
     analyzer.open(top_uri, top_text);
     analyzer.set_extra_files({top, mid});
-    CHECK(analyzer.files_unread());
+    CHECK(analyzer.files_unpublished());
     CHECK(depth() == 2); // u_mid, not what is in it
     set(file_held, false);
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // After an edit the tree is complete, though the index is not published.
     set(publish_held, true);
     analyzer.change(top_uri, "\n" + top_text);
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // A saved file is read again; until then it is served as it was.
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(mid)});
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
     set(file_held, false);
     set(publish_held, false);
@@ -864,46 +865,51 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(leaf)});
     CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
     set(file_held, false);
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     CHECK(depth() == 5);
 
     // Opened while its first read runs, it is read by the parse of the buffer:
     // the shard of that read is dropped.
     set(file_held, true);
     set(at_file, false);
-    analyzer.set_extra_files({top, mid});
+    Analyzer fresh;
+    hold(fresh);
+    fresh.open(top_uri, top_text);
+    fresh.set_extra_files({top, mid});
     {
         std::unique_lock lock(mutex);
         REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return at_file; }));
     }
-    analyzer.set_parse_paused(true);
-    analyzer.enqueue_parse(uri_from_path(mid), mid_text);
+    fresh.set_parse_paused(true);
+    fresh.enqueue_parse(uri_from_path(mid), mid_text);
     set(file_held, false);
-    analyzer.wait_for_background_index_idle();
-    CHECK(analyzer.files_unread());
-    CHECK(depth() == 2);
-    analyzer.set_parse_paused(false);
-    REQUIRE(analyzer.wait_until_read());
-    CHECK_FALSE(analyzer.files_unread());
-    CHECK(depth() == 5);
+    fresh.wait_for_background_index_idle();
+    CHECK(fresh.files_unpublished());
+    CHECK(levels_of(fresh) == 2);
+    fresh.set_parse_paused(false);
+    REQUIRE(fresh.wait_until_read());
+    CHECK_FALSE(fresh.files_unpublished());
+    CHECK(levels_of(fresh) == 5);
 
     // One the parser gives up on is not waited for,
-    analyzer.enqueue_parse(uri_from_path(mid), "module mid;\nassign a = " +
-                                                   std::string(20000, '(') + "b;\nendmodule\n");
-    analyzer.set_extra_files({top, mid}); // without the shard it had
-    REQUIRE(analyzer.wait_until_read());
-    CHECK(analyzer.parse_failed(uri_from_path(mid)));
-    CHECK_FALSE(analyzer.files_unread());
-    CHECK(depth() == 2);
+    Analyzer without;
+    without.open(top_uri, top_text);
+    without.enqueue_parse(uri_from_path(mid), "module mid;\nassign a = " +
+                                                  std::string(20000, '(') + "b;\nendmodule\n");
+    without.set_extra_files({top, mid});
+    REQUIRE(without.wait_until_read());
+    CHECK(without.parse_failed(uri_from_path(mid)));
+    CHECK_FALSE(without.files_unpublished());
+    CHECK(levels_of(without) == 2);
 
     // nor is a file that is not there.
     analyzer.set_extra_files({top, mid, (dir / "missing.sv").string()});
     analyzer.wait_for_background_index_idle();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK_FALSE(analyzer.files_unpublished());
     std::filesystem::remove_all(dir);
 }
 
@@ -928,7 +934,7 @@ module wide;
 endmodule
 )");
 
-    auto tree = analyzer.rtl_tree(uri);
+    auto tree = provide_rtl_tree(analyzer, uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "top");
     REQUIRE(tree->children.size() == 2);
@@ -953,7 +959,7 @@ TEST_CASE("rtltree: builds reverse hierarchy through extra files", "[rtltree]") 
     const std::string leaf_uri = "file:///tmp/lazyverilog_rtltree_leaf.sv";
     analyzer.open(leaf_uri, "module leaf;\nendmodule\n");
 
-    auto tree = analyzer.rtl_tree_reverse(leaf_uri);
+    auto tree = provide_rtl_tree_reverse(analyzer, leaf_uri);
     REQUIRE(tree.has_value());
     CHECK(tree->name == "leaf");
     REQUIRE(tree->children.size() == 1);
@@ -2782,9 +2788,9 @@ endmodule
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
         DesignUnits units(analyzer, state);
-        auto result = autoinst_impl(*state, 1, 12, units);
+        auto result = autoinst_named(*state, 1, 12, units);
         REQUIRE(result.has_value());
-        const auto formatted = format_autoinst(*result, top);
+        const auto& formatted = result->edit.text;
         CHECK(formatted.find("#(.WIDTH(16))") != std::string::npos);
         CHECK(formatted.find("u_mem") != std::string::npos);
         CHECK(formatted.find(".i_clk") != std::string::npos);
@@ -2799,9 +2805,9 @@ endmodule
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
         DesignUnits units(analyzer, state);
-        auto result = autoinst_impl(*state, 1, 12, units);
+        auto result = autoinst_named(*state, 1, 12, units);
         REQUIRE(result.has_value());
-        const auto formatted = format_autoinst(*result, top);
+        const auto& formatted = result->edit.text;
         CHECK(formatted.find("#(16)") != std::string::npos);
     }
 
@@ -2816,9 +2822,9 @@ endmodule
         auto state = analyzer.get_state(uri);
         REQUIRE(state);
         DesignUnits units(analyzer, state);
-        auto result = autoinst_impl(*state, 1, 12, units);
+        auto result = autoinst_named(*state, 1, 12, units);
         REQUIRE(result.has_value());
-        const auto formatted = format_autoinst(*result, top);
+        const auto& formatted = result->edit.text;
         CHECK(formatted.find(".WIDTH(16)") != std::string::npos);
     }
 
@@ -3031,7 +3037,9 @@ TEST_CASE("autowire: insertion anchor ignores declarations nested in a subroutin
     REQUIRE(state);
     AutowireOptions options;
     DesignUnits units(analyzer, state);
-    const auto applied = autowire_apply(*state, units, options, 8);
+    const auto edit = autowire_edit(*state, units, options, 8);
+    REQUIRE(edit);
+    const auto applied = syntax_edit::apply(state->text, {*edit});
 
     const auto decl = applied.find("net_y;");
     REQUIRE(decl != std::string::npos);
@@ -3224,7 +3232,102 @@ TEST_CASE("autoinst: expansion keeps the original indentation", "[autoinst]") {
     REQUIRE(autoinst->edit->changes.has_value());
     const auto& edits = autoinst->edit->changes->begin()->second;
     REQUIRE(edits.size() == 1);
-    CHECK(edits[0].newText.rfind("    indent_leaf", 0) == 0);
+    // From the instance on: the indentation before it stays.
+    CHECK(edits[0].range.start.character == 4);
+    CHECK(edits[0].newText.rfind("indent_leaf", 0) == 0);
+    CHECK(edits[0].newText.ends_with("\n    );"));
 
     std::filesystem::remove(path);
+}
+
+/// The statement AutoInst makes of the first `sub` in @p body, before the code
+/// action formats it, or its refusal.
+static std::string named_instance(const std::string& body, const std::string& cursor = "sub",
+                                  const std::string& more_ports = "") {
+    const std::string head = "`define K 1\nmodule top;\n";
+    const std::string text = head + body +
+                             "endmodule\n"
+                             "module sub #(parameter W = 1) (input a, b, output \\c+d , e" +
+                             more_ports + ");\nendmodule\n";
+    const std::string uri = "file:///tmp/lazyverilog_autoinst_named.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    const auto at = text.find(cursor);
+    REQUIRE(at != std::string::npos);
+    const int line = (int)std::count(text.begin(), text.begin() + (long)at, '\n');
+    const int col = (int)(at - text.rfind('\n', at) - 1);
+    DesignUnits units(analyzer, state);
+    const auto result = autoinst_named(*state, line, col, units);
+    REQUIRE(result);
+    if (!result->refusal.empty())
+        return result->refusal;
+    const auto after = syntax_edit::apply(text, {result->edit});
+    return after.substr(head.size(), after.find("endmodule\nmodule sub") - head.size());
+}
+
+TEST_CASE("autoinst: what is connected stays as written", "[autoinst]") {
+    CHECK(named_instance("  sub #(.W(2)) u [1:0] (\n    .a (f(x[1:0], {y, z})), // ); the a\n"
+                         "    .b (),\n    .e (`K)\n  ); wire after;\n") ==
+          "  sub #(.W(2)) u [1:0] (\n"
+          ".a     (f(x[1:0], {y, z})), // ); the a\n"
+          ".b     (),\n"
+          ".\\c+d  (\\c+d ),\n"
+          ".e     (`K)\n"
+          "); wire after;\n");
+}
+
+TEST_CASE("autoinst: `.b`, `.*` and positional connections become named", "[autoinst]") {
+    const auto expected = [](const std::string& a, const std::string& b) {
+        return "  sub u (\n.a     (" + a + "),\n.b     (" + b +
+               "),\n.\\c+d  (\\c+d ),\n.e     (e)\n);\n";
+    };
+    CHECK(named_instance("  sub u (.b, .a(1'b0));\n") == expected("1'b0", "b"));
+    CHECK(named_instance("  sub u (.b(q), .*);\n") == expected("a", "q"));
+    CHECK(named_instance("  sub u (x, y[0]);\n") == expected("x", "y[0]"));
+    CHECK(named_instance("  sub u ();\n") == expected("a", "b"));
+}
+
+TEST_CASE("autoinst: the instance at the cursor, and nothing else", "[autoinst]") {
+    const auto text = named_instance("  sub u (.a(x)), v (.a(y));\n", "v (");
+    CHECK(text.find("  sub u (.a(x)), v (\n.a     (y),") == 0);
+    CHECK(named_instance("  sub u (.a(x)\n`ifdef E\n   , .e(e)\n`endif\n  );\n").find("`ifdef between") !=
+          std::string::npos);
+    CHECK(named_instance("  sub u (.a(x), .a(y));\n").find("connected twice") !=
+          std::string::npos);
+    CHECK(named_instance("  sub u (x, .b(y));\n").find("mixes named and positional") !=
+          std::string::npos);
+}
+
+TEST_CASE("autoinst: a connection goes only with a port that is gone in every build",
+          "[autoinst]") {
+    const std::string body = "  sub u (.a(x), .gone(y));\n";
+    CHECK(named_instance(body).find("gone") == std::string::npos);
+    CHECK(named_instance(body, "sub", "\n`ifdef X\n  , input gone\n`endif\n")
+              .find("the module has no port 'gone' in this build") != std::string::npos);
+}
+
+TEST_CASE("a subroutine that declares its arguments in the body has them", "[signature][hover]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_body_formals.sv";
+    analyzer.open(uri, "module t;\n"
+                       "  function int old; input [3:0] p; input q, r; old = p; endfunction\n"
+                       "  int x;\n"
+                       "  initial x = old();\n"
+                       "endmodule\n");
+    lsTextDocumentPositionParams hover_at;
+    hover_at.textDocument.uri.raw_uri_ = uri;
+    hover_at.position = lsPosition(3, 15);
+    const auto hover = provide_hover(analyzer, hover_at);
+    REQUIRE(hover);
+    REQUIRE(hover->contents.second);
+    CHECK(hover->contents.second->value.find("input [3:0] p,\n    input q,\n    input r\n") !=
+          std::string::npos);
+
+    const auto state = analyzer.get_state(uri);
+    const auto call = autofunc(analyzer, *state, 3, 15, AutoFuncOptions{}, FunctionOptions{});
+    REQUIRE(call);
+    for (const std::string name : {".p(p)", ".q(q)", ".r(r)"})
+        CHECK(call->text.find(name) != std::string::npos);
 }

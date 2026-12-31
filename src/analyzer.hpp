@@ -343,14 +343,17 @@ struct IdentifierAtPosition {
 /// The identifier at a position of this snapshot; see Analyzer::identifier_at().
 std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& state,
                                                         const std::string& uri, int line, int col);
-/// The same, or a name the parse did not look at: switched off by an `ifdef, or an
-/// argument of a macro that was not expanded.
+/// The same, or a name the parse did not look at: switched off by an `ifdef, an
+/// argument of a macro that was not expanded, or in the text of a macro.
 std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
                                                   const std::string& uri, int line, int col);
 /// Whether @p name, written at its place, is a macro's.
 bool is_macro_name(const DocumentState& state, const IdentifierAtPosition& name);
 /// The macro whose `define @p line is a part of, or nothing.
 std::string_view define_around(const DocumentState& state, int line);
+/// The word there in the text of a `define.
+std::optional<IdentifierAtPosition> macro_text_word_at(const DocumentState& state, int line,
+                                                       int col);
 
 struct ExtraFileInfo {
     std::string path;
@@ -455,21 +458,6 @@ struct CompilationSnapshot {
     /// handler contends for.  The compiler runs on its own thread with nothing
     /// waiting on it, and ProjectParseInputs is immutable once published.
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
-};
-
-struct RtlTreeNode {
-    std::string name;
-    std::string inst;
-    std::string file;
-    // Definition location for the displayed module.  `line` follows the
-    // existing SyntaxIndex convention for ModuleEntry: 1-based, with 0 meaning
-    // unknown.  `col` is 0-based.  The Neovim tree client uses these fields to
-    // make <CR> jump to the module definition instead of only opening the file.
-    int line{0};
-    int col{0};
-    std::vector<RtlTreeNode> children;
-    bool recursive{false};
-    bool truncated{false};
 };
 
 struct FormalArgument;
@@ -812,16 +800,10 @@ class Analyzer {
     /// The same for @p state, which the caller took from @p uri before.
     bool parse_pending(const std::string& uri, const DocumentState* state) const;
 
-    /// Whether a file the projects list is still to be read, and until then
-    /// neither a shard nor an open buffer's tree says what is in it.  For what
-    /// reads those directly, such as the RTL tree; a file only read again is
-    /// served by the shard it has.  Never waits.
-    bool files_unread() const;
-
     /// Whether the published project index is still to get a file it has never
     /// had: one the projects list is unread, or one was read and not published
     /// yet.  For what reads that index and tells the user that a name is missing
-    /// from it, such as a diagram; ask before reading it.  A file only read or
+    /// from it, such as a diagram or the RTL tree; ask before reading it.  A file only read or
     /// published again is not one.
     bool files_unpublished() const;
 
@@ -857,6 +839,10 @@ class Analyzer {
     /// project buffers are returned from their live DocumentState snapshots so
     /// unsaved edits participate in the command.
     std::vector<std::shared_ptr<const DocumentState>> project_file_states_sync() const;
+
+    /// One file that is not open, read and parsed now with its project's inputs:
+    /// for a command that edits it.  Null when it cannot be read.
+    std::shared_ptr<const DocumentState> parsed_file_sync(const std::string& path) const;
 
     /// Refresh project-index shards for files that the client reports changed.
     ///
@@ -972,17 +958,7 @@ class Analyzer {
     /// Return URIs that currently have cached semantic diagnostics.
     std::vector<std::string> semantic_diagnostic_uris() const;
 
-    /// Build a forward RTL instantiation tree rooted at the first module in uri.
-    std::optional<RtlTreeNode> rtl_tree(const std::string& uri) const;
-
-    /// Build a reverse RTL instantiation tree: modules that instantiate uri's first module.
-    std::optional<RtlTreeNode> rtl_tree_reverse(const std::string& uri) const;
-
   private:
-    /// Defined and used in analyzer.cpp only; @p View is its RtlIndexView.
-    template <class View>
-    std::optional<std::string> rtl_view_for(const std::string& uri, View& view) const;
-
     std::shared_ptr<DocumentState> make_state(const std::string& uri,
                                               const std::string& text) const;
     /// The same ordering against an explicit snapshot and path.

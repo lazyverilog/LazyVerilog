@@ -10,29 +10,6 @@
 #include <algorithm>
 
 
-static std::string apply_autoff_edits_to_source(std::string source,
-                                                std::vector<AutoffEdit> edits) {
-    // LSP workspace edits are interpreted against the original document, while
-    // this helper mutates a local string.  Apply from bottom to top so inserting
-    // in the capture block cannot shift the reset-block insertion line that was
-    // computed from the original syntax tree.
-    std::sort(edits.begin(), edits.end(), [](const AutoffEdit& a, const AutoffEdit& b) {
-        if (a.line != b.line)
-            return a.line > b.line;
-        return a.character > b.character;
-    });
-
-    for (const auto& edit : edits) {
-        size_t pos = 0;
-        for (int line = 0; line < edit.line; ++line) {
-            const size_t nl = source.find('\n', pos);
-            pos = (nl == std::string::npos) ? source.size() : nl + 1;
-        }
-        pos = std::min(source.size(), pos + static_cast<size_t>(edit.character));
-        source.insert(pos, edit.text);
-    }
-    return source;
-}
 TEST_CASE("autoff accepts unambiguous register-pattern pairs in either declaration order", "[autoff]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/lazyverilog_autoff_pair_order.sv";
@@ -54,14 +31,14 @@ TEST_CASE("autoff accepts unambiguous register-pattern pairs in either declarati
     // Clock/reset names are intentionally arbitrary here. AutoFF should unwrap
     // the event-control syntax and pair only by register_pattern, not by signal
     // order or hard-coded clock/reset names.
-    auto first = preview_autoff(*state, 1, "^r_");
+    auto first = autoff(*state, 1, "^r_");
     REQUIRE_FALSE(first.has_error);
     REQUIRE_FALSE(first.warn);
     REQUIRE(first.pairs.size() == 1);
     CHECK(first.pairs[0].src == "b");
     CHECK(first.pairs[0].dst == "r_a");
 
-    auto second = preview_autoff(*state, 2, "^r_");
+    auto second = autoff(*state, 2, "^r_");
     REQUIRE_FALSE(second.has_error);
     REQUIRE_FALSE(second.warn);
     REQUIRE(second.pairs.size() == 1);
@@ -93,7 +70,7 @@ TEST_CASE("autoff skips ambiguous two-signal declarations", "[autoff]") {
     CHECK(no_match.edits.empty());
     CHECK(no_match.error.find("exactly one signal matching register_pattern") != std::string::npos);
 
-    auto both_match = preview_autoff(*state, 2, "^r_");
+    auto both_match = autoff(*state, 2, "^r_");
     CHECK_FALSE(both_match.has_error);
     CHECK(both_match.warn);
     CHECK(both_match.pairs.empty());
@@ -121,8 +98,9 @@ TEST_CASE("autowire uses cached extra-file modules", "[autowire]") {
     REQUIRE(state);
     REQUIRE(state->tree);
     DesignUnits units(analyzer, state);
-    auto updated = autowire_apply(*state, units, AutowireOptions{});
-    CHECK(updated.find("logic [7:0] child_dout;") != std::string::npos);
+    const auto edit = autowire_edit(*state, units, AutowireOptions{});
+    REQUIRE(edit);
+    CHECK(edit->text.find("logic [7:0] child_dout;") != std::string::npos);
 
     std::filesystem::remove(extra_path);
 }
@@ -142,55 +120,223 @@ TEST_CASE("autowire ignores missing signals in later modules", "[autowire]") {
     REQUIRE(state->tree);
 
     DesignUnits units(analyzer, state);
-    auto updated = autowire_apply(*state, units, AutowireOptions{});
-    CHECK(updated == state->text);
+    CHECK_FALSE(autowire_edit(*state, units, AutowireOptions{}));
 
-    updated = autowire_apply(*state, units, AutowireOptions{}, 4);
+    const auto edit = autowire_edit(*state, units, AutowireOptions{}, 4);
+    REQUIRE(edit);
+    const auto updated = syntax_edit::apply(state->text, {*edit});
     CHECK(updated.find("module inv(input logic i_a);\nlogic i_d;\n") != std::string::npos);
 }
 
-TEST_CASE("autoff apply edits carry the same strings shown by preview", "[autoff]") {
+static bool has(const std::string& text, const std::string& part) {
+    return text.find(part) != std::string::npos;
+}
+
+// ── Edits made from the syntax tree ───────────────────────────────────────────
+
+/// @p text with AutoFF for every declaration, or the reason there is no edit.
+static std::string with_autoff(const std::string& text) {
     Analyzer analyzer;
-    const std::string uri = "file:///tmp/lazyverilog_autoff_preview_apply_contract.sv";
-    const std::string source =
-        "module top;\n"
-        "logic d, r_q;\n"
-        "always_ff @(posedge clk or negedge rst_n) begin\n"
-        "    if (!rst_n) begin\n"
-        "    end else begin\n"
-        "    end\n"
-        "end\n"
-        "endmodule\n";
-    analyzer.open(uri, source);
-
-    auto state = analyzer.get_state(uri);
+    const std::string uri = "file:///tmp/lazyverilog_autoff_edit.sv";
+    analyzer.open(uri, text);
+    const auto state = analyzer.get_state(uri);
     REQUIRE(state);
-    REQUIRE(state->tree);
+    const auto result = autoff_all(*state, "^r_");
+    CHECK(result.edits.empty() == result.pairs.empty());
+    return result.edits.empty() ? result.error : syntax_edit::apply(text, result.edits);
+}
 
-    auto preview = preview_autoff(*state, 1, "^r_");
-    REQUIRE_FALSE(preview.has_error);
-    REQUIRE_FALSE(preview.warn);
-    REQUIRE(preview.pairs.size() == 1);
-    CHECK(preview.pairs[0].dst == "r_q");
-    CHECK(preview.pairs[0].src == "d");
-    CHECK(preview.pairs[0].missing_if);
-    CHECK(preview.pairs[0].missing_else);
+TEST_CASE("autoff: the preview and the edits are one plan", "[autoff]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_autoff_plan.sv";
+    const std::string text = "module top;\n"
+                             "logic d, r_q;\n"
+                             "always_ff @(posedge clk or negedge rst_n) begin\n"
+                             "    if (!rst_n) begin\n"
+                             "    end else begin\n"
+                             "    end\n"
+                             "end\n"
+                             "endmodule\n";
+    analyzer.open(uri, text);
+    const auto result = autoff(*analyzer.get_state(uri), 1, "^r_");
+    REQUIRE(result.pairs.size() == 1);
+    CHECK(result.pairs[0].dst == "r_q");
+    CHECK(result.pairs[0].src == "d");
+    CHECK(result.pairs[0].missing_if);
+    CHECK(result.pairs[0].missing_else);
+    CHECK(syntax_edit::apply(text, result.edits) ==
+          "module top;\n"
+          "logic d, r_q;\n"
+          "always_ff @(posedge clk or negedge rst_n) begin\n"
+          "    if (!rst_n) begin\n"
+          "        r_q <= '0;\n"
+          "    end else begin\n"
+          "        r_q <= d;\n"
+          "    end\n"
+          "end\n"
+          "endmodule\n");
+}
 
-    auto apply = autoff(*state, 1, "^r_");
-    REQUIRE_FALSE(apply.has_error);
-    REQUIRE_FALSE(apply.warn);
-    REQUIRE(apply.edits.size() == 2);
+TEST_CASE("autoff: a register is assigned in the module that declares it", "[autoff]") {
+    const std::string block = "  always_ff @(posedge clk) begin\n"
+                              "    if (rst) begin\n"
+                              "      r_x <= '0;\n"
+                              "    end else begin\n"
+                              "      r_x <= x;\n"
+                              "    end\n"
+                              "  end\n"
+                              "endmodule\n";
+    CHECK(with_autoff("module a;\n  logic x, r_x;\n" + block +
+                      "module b;\n  logic y, r_y;\n  always_ff @(posedge clk) begin\n"
+                      "    if (rst) begin\n    end else begin\n    end\n  end\nendmodule\n") ==
+          "module a;\n  logic x, r_x;\n" + block +
+              "module b;\n  logic y, r_y;\n  always_ff @(posedge clk) begin\n"
+              "    if (rst) begin\n      r_y <= '0;\n    end else begin\n      r_y <= y;\n"
+              "    end\n  end\nendmodule\n");
+    // No block of its own: the one of `a` is none for it.
+    CHECK(has(with_autoff("module a;\n  logic x, r_x;\n" + block +
+                          "module b;\n  logic y, r_y;\nendmodule\n"),
+              "no always_ff block"));
+}
 
-    const std::string updated = apply_autoff_edits_to_source(source, apply.edits);
-    CHECK(updated.find("        r_q <= '0;\n") != std::string::npos);
-    CHECK(updated.find("        r_q <= d;\n") != std::string::npos);
+TEST_CASE("autoff: branches on one line, and an unpacked register", "[autoff]") {
+    CHECK(with_autoff("module m;\n"
+                      "  logic a, r_a;\n"
+                      "  logic [7:0] m[4], r_m[4];\n"
+                      "  always_ff @(posedge clk) begin\n"
+                      "    if (rst) begin r_a <= 1'b1; end\n"
+                      "    else begin end\n"
+                      "  end\n"
+                      "endmodule\n") == "module m;\n"
+                                        "  logic a, r_a;\n"
+                                        "  logic [7:0] m[4], r_m[4];\n"
+                                        "  always_ff @(posedge clk) begin\n"
+                                        "    if (rst) begin r_a <= 1'b1;\n"
+                                        "      r_m <= '{default: '0};\n"
+                                        "    end\n"
+                                        "    else begin\n"
+                                        "      r_a <= a;\n"
+                                        "      r_m <= m;\n"
+                                        "    end\n"
+                                        "  end\n"
+                                        "endmodule\n");
+}
 
-    // Regression guard for the Neovim confirmation path: the floating preview
-    // and the apply WorkspaceEdit are produced by separate commands.  The apply
-    // command must serialize AutoFF's own insertion text, not try to recover it
-    // later by slicing a formatted whole-document copy with potentially shifted
-    // line numbers.
-    const std::string serialized_text = apply.edits[0].text + apply.edits[1].text;
-    CHECK(serialized_text.find("r_q <= d;") != std::string::npos);
-    CHECK(serialized_text.find("r_q <= '0;") != std::string::npos);
+TEST_CASE("autoff: no second driver for a register", "[autoff]") {
+    const std::string first = "  always_ff @(posedge clk) begin\n"
+                              "    if (rst) begin\n    end else begin\n    end\n  end\n";
+    const auto module = [&](const std::string& driver) {
+        return "module m;\n  logic [3:0] a, r_a;\n" + first + driver + "endmodule\n";
+    };
+    for (const std::string driver : {
+             "  always_ff @(posedge clk) r_a <= a;\n",
+             "  always_ff @(posedge clk) begin\n    if (en) r_a[1:0] <= a[1:0];\n  end\n",
+             "  always @(posedge clk) {r_a, x} <= {a, y};\n",
+             "  always_comb r_a = a;\n",
+             "  assign r_a = a;\n",
+         }) {
+        INFO(driver);
+        CHECK(has(with_autoff(module(driver)), "already assigned"));
+    }
+    // One that lacks a branch is completed where it is.
+    CHECK(with_autoff(module("  always_ff @(posedge clk) begin\n"
+                             "    if (rst) begin\n    end else begin\n      r_a <= a;\n"
+                             "    end\n  end\n")) ==
+          module("  always_ff @(posedge clk) begin\n"
+                 "    if (rst) begin\n      r_a <= '0;\n    end else begin\n      r_a <= a;\n"
+                 "    end\n  end\n"));
+}
+
+TEST_CASE("autoff: locals are no registers", "[autoff]") {
+    CHECK(has(with_autoff("module m;\n"
+                      "  function void f();\n    logic t, r_t;\n  endfunction\n"
+                      "  always_ff @(posedge clk) begin\n"
+                      "    logic u, r_u;\n"
+                      "    if (rst) begin\n    end else begin\n    end\n  end\nendmodule\n"),
+              "no two-signal declarations"));
+}
+
+/// @p text with AutoWire for the first module; `sub` drives `q` and `z`.
+static std::string with_autowire(const std::string& text) {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_autowire_edit.sv";
+    analyzer.open(uri, text + "module sub(input logic d, output logic [3:0] q,\n"
+                              "           output pkg::st_t z [2], output wire signed [1:0] s);\n"
+                              "endmodule\n");
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    DesignUnits units(analyzer, state);
+    const auto edit = autowire_edit(*state, units, AutowireOptions{});
+    return edit ? syntax_edit::apply(text, {*edit}) : text;
+}
+
+TEST_CASE("autowire: declares above the first use, below the declarations", "[autowire]") {
+    CHECK(with_autowire("module m\n"
+                        "  import pkg::*;\n"
+                        "  (input logic a);\n"
+                        "  localparam int W = 4;\n"
+                        "  logic [3:0] x, // one\n"
+                        "              y; // two\n"
+                        "  sub u (.d(a), .q(q));\n"
+                        "  logic later;\n"
+                        "endmodule\n") == "module m\n"
+                                          "  import pkg::*;\n"
+                                          "  (input logic a);\n"
+                                          "  localparam int W = 4;\n"
+                                          "  logic [3:0] x, // one\n"
+                                          "              y; // two\n"
+                                          "  logic [3:0] q;\n"
+                                          "\n"
+                                          "  sub u (.d(a), .q(q));\n"
+                                          "  logic later;\n"
+                                          "endmodule\n");
+}
+
+TEST_CASE("autowire: types, `.q`, and a module on one line", "[autowire]") {
+    CHECK(with_autowire("module m; sub u (.d(1'b0), .q, .z(z), .s(s)); endmodule\n") ==
+          "module m;\n"
+          "logic        [3:0] q;\n"
+          "pkg::st_t          z [2];\n"
+          "logic signed [1:0] s;\n"
+          "\n"
+          "sub u (.d(1'b0), .q, .z(z), .s(s)); endmodule\n");
+}
+
+TEST_CASE("autowire: a port that is only a name is as the one before it", "[autowire]") {
+    const std::string sub = "module sub(output logic [1:0] a, b, output [2:0] c, d, input i, j);\n"
+                            "endmodule\n";
+    CHECK(with_autowire("module m;\n  sub u (.a, .b, .c, .d, .i, .j);\nendmodule\n" + sub) ==
+          "module m;\n"
+          "  logic [1:0] a;\n  logic [1:0] b;\n  logic [2:0] c;\n  logic [2:0] d;\n\n"
+          "  sub u (.a, .b, .c, .d, .i, .j);\nendmodule\n" + sub);
+}
+
+TEST_CASE("autowire: a net for an `inout`", "[autowire]") {
+    const std::string pads = "module pads(inout wire [1:0] a, b, inout logic c, inout pkg::t d,\n"
+                             "            output wire e);\nendmodule\n";
+    CHECK(with_autowire("module m;\n  pads u (.a, .b, .c, .d, .e);\nendmodule\n" + pads) ==
+          "module m;\n"
+          "  wire        [1:0] a;\n  wire        [1:0] b;\n  wire logic        c;\n"
+          "  wire pkg::t       d;\n  logic             e;\n\n"
+          "  pads u (.a, .b, .c, .d, .e);\nendmodule\n" + pads);
+}
+
+TEST_CASE("autowire: not inside an `ifdef", "[autowire]") {
+    CHECK(with_autowire("module m;\n"
+                        "`ifdef A\n"
+                        "  logic p;\n"
+                        "`else\n"
+                        "  logic r;\n"
+                        "`endif\n"
+                        "  assign w = 1'b0;\n"
+                        "endmodule\n") == "module m;\n"
+                                          "`ifdef A\n"
+                                          "  logic p;\n"
+                                          "`else\n"
+                                          "  logic r;\n"
+                                          "`endif\n"
+                                          "  logic w;\n"
+                                          "\n"
+                                          "  assign w = 1'b0;\n"
+                                          "endmodule\n");
 }

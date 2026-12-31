@@ -34,12 +34,18 @@ struct PortEntry {
     std::string decl_type;
     // Datatype to use when synthesizing an internal bridge signal. This is
     // derived from slang syntax facts, not from string inspection. Net ports
-    // become variables, for example `output wire [5:0] o` -> `logic [5:0] s`.
+    // become variables, for example `output wire [5:0] o` -> `logic [5:0] s`,
+    // but only a net can be connected to an `inout`: `wire [5:0] s`.
+    // Without the unpacked dimensions, which go behind the name of the signal.
     std::string signal_decl_type;
+    std::string unpacked_dimensions;
     // Default value text for parameter/localparam ports (empty for regular ports).
     std::string default_value;
     int line{0}; // 1-based, 0 if unknown
     int col{0};  // 0-based
+
+    /// Of the `#(...)`, whose entries stand before the ports.
+    bool is_parameter() const { return direction == "parameter" || direction == "localparam"; }
 };
 
 struct ModportEntry {
@@ -137,18 +143,6 @@ struct ModuleEntry {
     SourceFileID file_id{kInvalidSourceFileID};
     int line{0}; // 1-based, 0 if unknown
     int col{0};  // 0-based
-    // Edit-oriented source facts derived from the current-file AST or from a
-    // closed-file SyntaxIndex shard.  These are intentionally small ranges, not
-    // retained AST nodes, so cross-file edit features can follow the project
-    // model: current files use AST snapshots, closed project files use index
-    // facts.  Lines here are 0-based because they feed LSP TextEdit ranges.
-    int header_semi_line{-1};
-    int header_semi_col{-1};
-    bool has_port_list{false};
-    bool ansi_port_list{false};
-    bool port_list_has_ports{false};
-    int port_list_close_line{-1};
-    int port_list_close_col{-1};
     std::vector<PortEntry> ports;
     std::vector<ModportEntry> modports;
     std::unordered_map<std::string, size_t> port_by_name;
@@ -162,7 +156,7 @@ struct NamedPortConn {
     SourceFileID file_id{kInvalidSourceFileID};
     int line{0};
     int col{0};
-    int hint_col{0};
+    bool by_name{false}; ///< `.clk`: connects the signal of that name, which signal_name leaves out
 };
 
 struct InstanceEntry {

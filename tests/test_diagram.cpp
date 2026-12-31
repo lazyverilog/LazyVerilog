@@ -1853,7 +1853,7 @@ TEST_CASE("diagram: says that modules are missing only while some can still arri
     // The file is read, but the index that has it is not published.
     analyzer.set_extra_files({mid});
     wait_for_publish();
-    CHECK_FALSE(analyzer.files_unread());
+    CHECK(analyzer.files_unpublished());
     CHECK(note());
 
     // That one is dropped: the list changed while it was built.

@@ -1,7 +1,10 @@
 #include "connect.hpp"
 #include "../syntax_index_shared.hpp"
 #include "../dynamic_file_index.hpp"
+#include "../port_order.hpp"
 #include "../string_utils.hpp"
+#include "instance_edit.hpp"
+#include "syntax_edit.hpp"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -23,19 +26,11 @@
 
 namespace {
 
-/// One module-item declaration, as an edit-ready source range.
-///
-/// Declared here rather than beside the visitor that fills it because FileView
-/// caches these per module for the life of a request; see `decls_by_module`.
-struct DeclInfo {
-    std::string name;
-    std::string type;
-    int start_line{0};
-    int start_col{0};
-    int end_line{0};
-    int end_col{0};
-    size_t declarator_count{0};
-};
+using instance_edit::Wanted;
+using slang::syntax::MemberSyntax;
+using slang::syntax::ModuleDeclarationSyntax;
+using syntax_edit::Document;
+using syntax_edit::Refusal;
 
 /// One file's structural view for the duration of a single Connect request.
 ///
@@ -48,15 +43,6 @@ struct DeclInfo {
 struct FileView {
     std::string uri;
     std::string path;
-    // Text for a closed project file, read lazily and only when Connect must
-    // compute a TextEdit in that exact file.  This avoids reading every .f
-    // entry on ConnectInfo/preview/apply requests.  Open buffers do not use it:
-    // their text can include unsaved edits and is borrowed below.
-    mutable std::string lazy_text;
-    mutable bool lazy_text_loaded{false};
-    // The open buffer's text, owned by `state`.  Null for closed files.
-    const std::string* buffer_text{nullptr};
-
     // The index this view answers from, borrowed.  For an open buffer it is the
     // structural index cached on `state`; for a closed file it is the shard
     // `index_owner` holds.  Mirrors ExtraFileInfo::index_ref().
@@ -71,15 +57,6 @@ struct FileView {
     // live SyntaxTree snapshots are authoritative for edit-local facts such as
     // declarations in unsaved text.  Closed/filelist files keep only SyntaxIndex.
     std::shared_ptr<const DocumentState> state;
-    // AST-derived declarations, per module, filled on first use.
-    //
-    // Deriving them walks this file's whole SyntaxTree, and a single connect
-    // edit asks for the same module's declarations from four places --
-    // declared_signal(), wire_insert_line(), signal_type_in_file() and
-    // declaration_delete_edit() -- each of which reads one field and throws the
-    // rest away.  A FileView lives exactly as long as one request, so caching
-    // here needs no invalidation, the same way `text` above does not.
-    mutable std::unordered_map<std::string, std::vector<DeclInfo>> decls_by_module;
 };
 
 struct ResolvedInst {
@@ -94,10 +71,8 @@ struct ResolvedInst {
 
 struct TextEdit {
     std::string uri;
-    int sl{0};
-    int sc{0};
-    int el{0};
-    int ec{0};
+    std::pair<int, int> begin; // line and LSP column
+    std::pair<int, int> end;
     std::string text;
 };
 
@@ -119,41 +94,6 @@ static std::string basename_from_uri(const std::string& uri) {
     return pos == std::string::npos ? uri : uri.substr(pos + 1);
 }
 
-static std::vector<std::string> split_lines(const std::string& text) {
-    std::vector<std::string> lines;
-    std::stringstream ss(text);
-    std::string line;
-    while (std::getline(ss, line)) {
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        lines.push_back(line);
-    }
-    if (text.empty() || (!text.empty() && text.back() == '\n'))
-        lines.push_back("");
-    return lines;
-}
-
-static std::string read_file_text_best_effort(const std::string& path) {
-    if (path.empty())
-        return {};
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return {};
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
-static const std::string& file_text(const FileView& file) {
-    if (file.buffer_text)
-        return *file.buffer_text;
-    if (!file.lazy_text_loaded) {
-        file.lazy_text = read_file_text_best_effort(file.path);
-        file.lazy_text_loaded = true;
-    }
-    return file.lazy_text;
-}
-
 /// A view onto an open buffer.  The structural index and the text both live on
 /// the snapshot, which the view holds, so neither is copied.
 static FileView open_buffer_view(std::string uri, std::string path,
@@ -165,7 +105,6 @@ static FileView open_buffer_view(std::string uri, std::string path,
     // every open buffer unrankable -- which did not matter while `files` order
     // was arbitrary, and is the whole answer now that it is not.
     file.path = path.empty() ? state->normalized_path : std::move(path);
-    file.buffer_text = &state->text;
     file.index_ptr = &get_structural_index(*state);
     file.state = std::move(state);
     return file;
@@ -189,10 +128,8 @@ static std::vector<FileView> collect_files(const Analyzer& analyzer, const std::
     });
 
     // Filelist entries fill in library modules / sibling modules. If an extra
-    // file is also open, skip it so the open-buffer version wins.  Closed
-    // project files remain index-authoritative structurally.  Keep only their
-    // path here; edit helpers call file_text() lazily for the small subset of
-    // closed files that actually receive WorkspaceEdits.
+    // file is also open, skip it so the open-buffer version wins.  Closed files
+    // answer from their shard; Editor parses the few that receive edits.
     // Held in a local: a range-for over `*ptr()` drops the temporary shared_ptr
     // before the loop body runs (C++20), leaving the vector owned only by the
     // analyzer's cache, which a parse worker may reset mid-loop.
@@ -534,7 +471,7 @@ static std::optional<PortEntry> port_on_module(const DesignLookup& lookup,
                                                const std::string& port_name) {
     if (const auto* module = find_module(lookup, module_name)) {
         auto it = module->port_by_name.find(port_name);
-        if (it != module->port_by_name.end())
+        if (it != module->port_by_name.end() && !module->ports[it->second].is_parameter())
             return module->ports[it->second];
     }
     return std::nullopt;
@@ -552,69 +489,10 @@ static std::string signal_decl_type_for_port(const PortEntry& port) {
     return port.signal_decl_type.empty() ? decl_type_for_port(port) : port.signal_decl_type;
 }
 
-static std::optional<NamedPortConn> connection_for(const InstanceEntry& inst,
-                                                   const std::string& port_name) {
-    for (const auto& conn : inst.connections) {
-        if (conn.port_name == port_name)
-            return conn;
-    }
-    return std::nullopt;
+/// The signal @p connection names: `.clk(clk)` and `.clk`, but no expression.
+static const std::string& connected_signal(const NamedPortConn& connection) {
+    return connection.by_name ? connection.port_name : connection.signal_name;
 }
-
-// ── the LSP column boundary ───────────────────────────────────────────────────
-//
-// Both directions go through string_utils.hpp rather than counting bytes here.
-// `Position.character` is a count of UTF-16 code units (or of bytes, when the
-// client negotiated `positionEncoding: utf-8`), and every column Connect
-// consumes -- ModuleEntry::col, header_semi_col, port_list_close_col -- is
-// already recorded in that unit by token_pos_line1_col0().  Counting bytes
-// against them agrees only while a line stays ASCII: one CJK comment inside a
-// port list is enough to slice the module header at the wrong offset and write
-// the mangled result back, and every column Connect *emits* lands in a TextEdit
-// range the client resolves the same way.
-//
-// clangd calls the same pair lspLength()/measureUnits(); here they are
-// lsp_column_from_byte_offset() and lsp_position_to_byte_offset(), which is what
-// the rest of this server already routes through.
-
-/// (0-based line, LSP column) -> byte offset, clamped to the end of that line.
-static size_t offset_from_position(std::string_view text, int line, int col) {
-    return lsp_position_to_byte_offset(text, std::max(line, 0), std::max(col, 0));
-}
-
-/// Byte offset -> (0-based line, LSP column), for one buffer, with the line
-/// starts found once.
-///
-/// Walking to a byte offset from the start of the text is O(offset), so asking
-/// for N positions in a file of M bytes costs O(N x M).  A declaration walk over
-/// a generated register block is exactly that shape -- thousands of positions in
-/// one large file -- and it is why this table exists rather than a rescan per
-/// call.  folding_range.cpp's LineTable is the same idea for the same reason.
-class LinePositions {
-  public:
-    LinePositions() = default;
-    explicit LinePositions(std::string_view text) : text_(text) {
-        starts_.push_back(0);
-        for (size_t i = 0; i < text.size(); ++i) {
-            if (text[i] == '\n')
-                starts_.push_back(i + 1);
-        }
-    }
-
-    std::pair<int, int> position_of(size_t offset) const {
-        if (starts_.empty())
-            return {0, 0};
-        offset = std::min(offset, text_.size());
-        const auto after = std::upper_bound(starts_.begin(), starts_.end(), offset);
-        const size_t line = static_cast<size_t>(after - starts_.begin()) - 1;
-        return {static_cast<int>(line),
-                lsp_column_from_byte_offset(text_, starts_[line], offset)};
-    }
-
-  private:
-    std::string_view text_;
-    std::vector<size_t> starts_;
-};
 
 static bool syntax_fragment_edge_is_wordlike(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '`';
@@ -682,563 +560,298 @@ static std::string type_from_net_declaration(const slang::syntax::NetDeclaration
     return append_declarator_dimensions(std::move(type), declarator);
 }
 
-struct ModuleDeclVisitor : public slang::syntax::SyntaxVisitor<ModuleDeclVisitor> {
-    const slang::SourceManager& sm;
-    std::string target_module;
-    std::vector<DeclInfo> decls;
-    // Line tables for the buffers this walk has touched, keyed by buffer id.
-    // A module normally lives in one buffer; an `include`d one adds a second.
-    std::unordered_map<uint32_t, LinePositions> lines_by_buffer;
+// ── The files to edit ─────────────────────────────────────────────────────────
 
-    ModuleDeclVisitor(const slang::SourceManager& sm, std::string target_module)
-        : sm(sm), target_module(std::move(target_module)) {}
-
-    /// The line table for @p buffer, built on first use.
-    ///
-    /// getSourceText() hands back a view into the SourceManager, which outlives
-    /// this walk.  Copying it into a std::string -- which is what the call sites
-    /// below used to do, once per declaration and twice per call -- duplicated
-    /// the whole file for every declaration in it.
-    const LinePositions& lines_for(slang::BufferID buffer) {
-        const auto key = buffer.getId();
-        const auto it = lines_by_buffer.find(key);
-        if (it != lines_by_buffer.end())
-            return it->second;
-        return lines_by_buffer.emplace(key, LinePositions(sm.getSourceText(buffer)))
-            .first->second;
-    }
-
-    void add_decl_at_range_start(const slang::parsing::Token& name_token, const std::string& type,
-                                 slang::SourceRange range, size_t count) {
-        if (!range.start().valid() || range.start().buffer() != range.end().buffer())
-            return;
-        const auto& lines = lines_for(range.start().buffer());
-        auto [start_line, start_col] = lines.position_of(range.start().offset());
-        auto [end_line, end_col] =
-            range.end().valid() ? lines.position_of(range.end().offset()) : std::pair<int, int>{0, 0};
-        decls.push_back(DeclInfo{.name = token_text(name_token),
-                                 .type = type,
-                                 .start_line = start_line,
-                                 .start_col = start_col,
-                                 .end_line = end_line,
-                                 .end_col = end_col,
-                                 .declarator_count = count});
-    }
-
-    void add_data_declaration(const slang::syntax::DataDeclarationSyntax& node) {
-        const size_t count = node.declarators.size();
-        for (const auto* decl : node.declarators) {
-            if (!decl)
-                continue;
-            add_decl_at_range_start(decl->name, type_from_data_declaration(node, *decl),
-                                    node.sourceRange(), count);
-        }
-    }
-
-    void add_net_declaration(const slang::syntax::NetDeclarationSyntax& node) {
-        const size_t count = node.declarators.size();
-        for (const auto* decl : node.declarators) {
-            if (!decl)
-                continue;
-            add_decl_at_range_start(decl->name, type_from_net_declaration(node, *decl),
-                                    node.sourceRange(), count);
-        }
-    }
-
-    void handle(const slang::syntax::ModuleDeclarationSyntax& node) {
-        const std::string module_name = token_text(node.header->name);
-        if (!target_module.empty() && module_name != target_module)
-            return;
-
-        // Only module-scope declarations are relevant for Connect/Interface
-        // bridge wires.  Do not recursively visit procedural blocks, functions,
-        // tasks, classes, or generate bodies: inserting a bridge declaration
-        // after a local variable inside those scopes would be syntactically and
-        // semantically wrong.  Closed-file data uses SyntaxIndex; open buffers
-        // use this direct AST member pass to preserve unsaved declarations.
-        for (const auto* member : node.members) {
-            if (!member)
-                continue;
-            if (const auto* data = member->as_if<slang::syntax::DataDeclarationSyntax>())
-                add_data_declaration(*data);
-            else if (const auto* net = member->as_if<slang::syntax::NetDeclarationSyntax>())
-                add_net_declaration(*net);
-        }
-    }
-};
-
-/// @p module_name's module-item declarations, derived from this file's live AST.
-///
-/// Returned by reference and cached on the FileView: deriving them walks the
-/// whole SyntaxTree, and one connect edit asks four times over for the same
-/// module.  See FileView::decls_by_module.
-static const std::vector<DeclInfo>& ast_declarations_for_module(const FileView& file,
-                                                                const std::string& module_name) {
-    const auto cached = file.decls_by_module.find(module_name);
-    if (cached != file.decls_by_module.end())
-        return cached->second;
-
-    std::vector<DeclInfo> decls;
-    if (file.state && file.state->tree) {
-        ModuleDeclVisitor visitor(file.state->tree->sourceManager(), module_name);
-        file.state->tree->root().visit(visitor);
-        decls = std::move(visitor.decls);
-    }
-    return file.decls_by_module.emplace(module_name, std::move(decls)).first->second;
-}
-
-static bool declared_signal(const FileView& file, const std::string& module_name,
-                            const std::string& name) {
-    if (name.empty())
-        return false;
-
-    if (file.state && file.state->tree) {
-        for (const auto& decl : ast_declarations_for_module(file, module_name)) {
-            if (decl.name == name)
-                return true;
-        }
-    }
-
-    // Closed/project files are represented by SyntaxIndex.  This is also a
-    // conservative fallback if an open buffer temporarily lacks a SyntaxTree.
-    for (const auto& value : file.index_ref().values) {
-        if (value.name == name &&
-            (module_name.empty() || value.parent_scope.empty() || value.parent_scope == module_name))
-            return true;
-    }
-    return false;
-}
-
-static int wire_insert_line(const FileView& file, const std::string& module_name) {
-    int last_decl_line = -1;
-    for (const auto& decl : ast_declarations_for_module(file, module_name))
-        last_decl_line = std::max(last_decl_line, decl.end_line);
-    if (last_decl_line >= 0)
-        return last_decl_line + 1;
-
-    for (const auto& value : file.index_ref().values) {
-        // SyntaxIndex.values also contains ports and parameter-port-list
-        // entries.  Those are not valid anchors for inserting an internal
-        // bridge wire: with an ANSI header they can be physically inside the
-        // module header, causing the wire to be inserted into the port list.
-        // Only real module-item declarations should move the insertion point
-        // past the header fallback.
-        if ((value.kind == "variable" || value.kind == "net") &&
-            (module_name.empty() || value.parent_scope == module_name) && value.line > 0)
-            last_decl_line = std::max(last_decl_line, value.line - 1);
-    }
-    if (last_decl_line >= 0)
-        return last_decl_line + 1;
-
-    // No existing declarations in this module. Insert immediately after this
-    // module's header semicolon using the AST/SyntaxIndex-derived edit range.
-    auto mod_it = file.index_ref().module_by_name.find(module_name);
-    if (mod_it != file.index_ref().module_by_name.end()) {
-        const auto& module = file.index_ref().modules[mod_it->second];
-        if (module.header_semi_line >= 0)
-            return module.header_semi_line + 1;
-    }
-
-    return 0;
-}
-
-static std::string signal_type_in_file(const FileView& file, const std::string& module_name,
-                                       const std::string& sig) {
-    if (sig.empty())
-        return "";
-    for (const auto& decl : ast_declarations_for_module(file, module_name)) {
-        if (decl.name == sig)
-            return decl.type;
-    }
-    for (const auto& value : file.index_ref().values) {
-        if (value.name == sig &&
-            (module_name.empty() || value.parent_scope.empty() || value.parent_scope == module_name))
-            return value.type;
-    }
-    return "";
-}
-
-static std::optional<TextEdit> declaration_delete_edit(const FileView& file,
-                                                       const std::string& module_name,
-                                                       const std::string& signal_name) {
-    for (const auto& decl : ast_declarations_for_module(file, module_name)) {
-        if (decl.name != signal_name || decl.declarator_count != 1)
-            continue;
-
-        // Whether anything but whitespace precedes the declaration on its line,
-        // read out of the text by byte offset.  start_col is an LSP column, so
-        // slicing the line with it directly would cut in the wrong place on any
-        // line carrying non-ASCII -- and would need the whole file split into
-        // owned lines to do it.
-        const std::string& text = file_text(file);
-        if (decl.start_line >= 0) {
-            const size_t line_start = lsp_line_start_offset(text, decl.start_line);
-            const size_t decl_start =
-                offset_from_position(text, decl.start_line, decl.start_col);
-            const auto prefix = text.substr(line_start, decl_start - line_start);
-            if (trim_copy(prefix).empty() && decl.end_line == decl.start_line) {
-                return TextEdit{file.uri, decl.start_line, 0, decl.start_line + 1, 0, ""};
-            }
-        }
-        return TextEdit{file.uri, decl.start_line, decl.start_col, decl.end_line, decl.end_col, ""};
-    }
-    return std::nullopt;
-}
-
-static std::optional<TextEdit> replace_or_add_connection(const FileView& file,
-                                                         const InstanceEntry& inst,
-                                                         const std::string& port,
-                                                         const std::string& signal,
-                                                         const std::string& old_signal = {},
-                                                         bool add_if_missing = true) {
-    auto lines = split_lines(file_text(file));
-    const int start = std::max(inst.start_line, 0);
-    const int end = std::min(inst.end_line, static_cast<int>(lines.size()) - 1);
-
-    for (const auto& conn : inst.connections) {
-        if (conn.port_name != port)
-            continue;
-        if (!old_signal.empty() && conn.signal_name != old_signal)
-            continue;
-        const int line = conn.line > 0 ? conn.line - 1 : start;
-        if (line < 0 || line >= static_cast<int>(lines.size()))
-            continue;
-
-        const std::string& old_line = lines[line];
-        size_t open = old_line.find('(', static_cast<size_t>(std::max(conn.col, 0)));
-        if (open == std::string::npos)
-            open = old_line.find('(', static_cast<size_t>(std::max(conn.hint_col - 1, 0)));
-        if (open == std::string::npos)
-            continue;
-        const size_t close = old_line.find(')', open + 1);
-        if (close == std::string::npos)
-            continue;
-
-        std::string new_line = old_line.substr(0, open + 1) + signal + old_line.substr(close);
-        return TextEdit{file.uri, line, 0, line, static_cast<int>(old_line.size()), new_line};
-    }
-
-    if (!add_if_missing || lines.empty())
-        return std::nullopt;
-
-    // Missing port: insert before the instance-closing ");". This remains a
-    // local textual edit because the AST tells us the instance span, but the
-    // formatter/user owns the preferred trailing-comma layout.
-    int close_line = std::max(0, std::min(end, static_cast<int>(lines.size()) - 1));
-    int close_col = static_cast<int>(lines[close_line].size());
-    for (int i = close_line; i >= start; --i) {
-        auto pos = lines[i].rfind(");");
-        if (pos != std::string::npos) {
-            close_line = i;
-            close_col = static_cast<int>(pos);
-            break;
-        }
-    }
-    std::string indent = "    ";
-    for (const auto& conn : inst.connections) {
-        const int line = conn.line > 0 ? conn.line - 1 : -1;
-        if (line >= start && line <= close_line && line < static_cast<int>(lines.size())) {
-            const auto dot = lines[line].find('.');
-            if (dot != std::string::npos) {
-                indent = lines[line].substr(0, dot);
-                break;
-            }
-        }
-    }
-    return TextEdit{file.uri, close_line, close_col, close_line, close_col,
-                    ",\n" + indent + "." + port + "(" + signal + ")"};
-}
-
-struct PortSignalEdit {
-    std::string port;
-    std::string signal;
-};
-
-static std::string join_lines(const std::vector<std::string>& lines, int start, int end) {
-    std::string out;
-    for (int i = start; i <= end; ++i) {
-        if (i > start)
-            out += '\n';
-        out += lines[i];
-    }
-    out += '\n';
+/// The modules of @p tree called @p name, nested ones included.
+static std::vector<const ModuleDeclarationSyntax*>
+modules_named(const slang::syntax::SyntaxTree& tree, std::string_view name) {
+    std::vector<const ModuleDeclarationSyntax*> out;
+    auto visitor =
+        slang::syntax::makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
+            if (node.header->name.valueText() == name)
+                out.push_back(&node);
+            self.visitDefault(node);
+        });
+    tree.root().visit(visitor);
     return out;
 }
 
-static std::optional<TextEdit> replace_or_add_connections(const FileView& file,
-                                                          const InstanceEntry& inst,
-                                                          const std::vector<PortSignalEdit>& desired) {
-    if (desired.empty())
-        return std::nullopt;
-
-    auto lines = split_lines(file_text(file));
-    if (lines.empty())
-        return std::nullopt;
-    const int start = std::max(inst.start_line, 0);
-    const int end = std::min(inst.end_line, static_cast<int>(lines.size()) - 1);
-    if (start > end)
-        return std::nullopt;
-
-    std::unordered_map<std::string, std::string> desired_by_port;
-    std::vector<std::string> desired_order;
-    for (const auto& item : desired) {
-        if (item.port.empty())
-            continue;
-        if (!desired_by_port.contains(item.port))
-            desired_order.push_back(item.port);
-        desired_by_port[item.port] = item.signal;
-    }
-
-    std::unordered_set<std::string> handled;
-    struct Replacement { size_t begin; size_t end; std::string text; };
-    std::unordered_map<int, std::vector<Replacement>> replacements_by_line;
-
-    for (const auto& conn : inst.connections) {
-        auto want = desired_by_port.find(conn.port_name);
-        if (want == desired_by_port.end())
-            continue;
-
-        const int line = conn.line > 0 ? conn.line - 1 : start;
-        if (line < start || line > end || line >= static_cast<int>(lines.size()))
-            continue;
-
-        const std::string& old_line = lines[line];
-        size_t open = old_line.find('(', static_cast<size_t>(std::max(conn.col, 0)));
-        if (open == std::string::npos)
-            open = old_line.find('(', static_cast<size_t>(std::max(conn.hint_col - 1, 0)));
-        if (open == std::string::npos)
-            continue;
-        const size_t close = old_line.find(')', open + 1);
-        if (close == std::string::npos)
-            continue;
-
-        replacements_by_line[line].push_back(Replacement{open + 1, close, want->second});
-        handled.insert(conn.port_name);
-    }
-
-    for (auto& [line, replacements] : replacements_by_line) {
-        std::sort(replacements.begin(), replacements.end(),
-                  [](const Replacement& a, const Replacement& b) { return a.begin > b.begin; });
-        for (const auto& repl : replacements) {
-            if (repl.begin > repl.end || repl.end > lines[line].size())
-                continue;
-            lines[line].replace(repl.begin, repl.end - repl.begin, repl.text);
+/// Calls @p on with each variable and net a member of @p module declares: the
+/// member, the declarator, how many that member has, and the type.
+template <typename F>
+static void for_each_signal(const ModuleDeclarationSyntax& module, F&& on) {
+    for (const auto* member : module.members) {
+        if (const auto* data = member->as_if<slang::syntax::DataDeclarationSyntax>()) {
+            for (const auto* declarator : data->declarators)
+                on(*member, *declarator, data->declarators.size(),
+                   type_from_data_declaration(*data, *declarator));
+        } else if (const auto* net = member->as_if<slang::syntax::NetDeclarationSyntax>()) {
+            for (const auto* declarator : net->declarators)
+                on(*member, *declarator, net->declarators.size(),
+                   type_from_net_declaration(*net, *declarator));
         }
     }
+}
 
-    std::vector<PortSignalEdit> missing;
-    for (const auto& port : desired_order) {
-        if (!handled.contains(port))
-            missing.push_back(PortSignalEdit{port, desired_by_port[port]});
-    }
-
-    if (!missing.empty()) {
-        int close_line = end;
-        int close_col = static_cast<int>(lines[close_line].size());
-        for (int i = end; i >= start; --i) {
-            auto pos = lines[i].rfind(");");
-            if (pos != std::string::npos) {
-                close_line = i;
-                close_col = static_cast<int>(pos);
-                break;
-            }
-        }
-
-        std::string indent = "    ";
-        for (const auto& conn : inst.connections) {
-            const int line = conn.line > 0 ? conn.line - 1 : -1;
-            if (line >= start && line <= close_line && line < static_cast<int>(lines.size())) {
-                const auto dot = lines[line].find('.');
-                if (dot != std::string::npos) {
-                    indent = lines[line].substr(0, dot);
-                    break;
-                }
-            }
-        }
-        if (inst.connections.empty() && close_line >= 0 && close_line < static_cast<int>(lines.size())) {
-            const auto first_non_ws = lines[close_line].find_first_not_of(" \t");
-            indent = (first_non_ws == std::string::npos ? std::string{} : lines[close_line].substr(0, first_non_ws)) + "    ";
-        }
-        const auto close_non_ws = lines[close_line].find_first_not_of(" \t");
-        const std::string close_indent = close_non_ws == std::string::npos
-            ? std::string{}
-            : lines[close_line].substr(0, close_non_ws);
-
-        std::string insertion;
-        if (!inst.connections.empty())
-            insertion += ",";
-        insertion += "\n";
-        for (size_t i = 0; i < missing.size(); ++i) {
-            insertion += indent + "." + missing[i].port + "(" + missing[i].signal + ")";
-            if (i + 1 < missing.size())
-                insertion += ",";
-            insertion += "\n";
-        }
-        insertion += close_indent;
-
-        if (close_col < 0 || close_col > static_cast<int>(lines[close_line].size()))
-            return std::nullopt;
-        lines[close_line].insert(static_cast<size_t>(close_col), insertion);
-    }
-
-    return TextEdit{file.uri, start, 0, end + 1, 0, join_lines(lines, start, end)};
+/// The types of the signals of a module, by name.
+static std::unordered_map<std::string, std::string> signal_types(const FileView& file,
+                                                                 const std::string& module_name) {
+    std::unordered_map<std::string, std::string> types;
+    if (file.state && file.state->tree)
+        for (const auto* module : modules_named(*file.state->tree, module_name))
+            for_each_signal(*module, [&](const auto&, const auto& declarator, size_t,
+                                         std::string type) {
+                types.emplace(declarator.name.valueText(), std::move(type));
+            });
+    for (const auto& module : file.index_ref().modules)
+        if (module.name == module_name)
+            for (const auto& port : module.ports)
+                types.emplace(port.name, port.decl_type.empty() ? port.type : port.decl_type);
+    // A file with no tree.
+    for (const auto& value : file.index_ref().values)
+        if (value.parent_scope.empty() || value.parent_scope == module_name)
+            types.emplace(value.name, value.type);
+    return types;
 }
 
 static std::string type_for_decl(std::string type) {
     type = trim_copy(type);
     if (type.empty())
         return "logic";
-
-    // Be tolerant of older callers / cached UI rows that carried only a packed
-    // dimension (for example "[5:0]") instead of a complete declaration type.
-    // Emitting the raw dimension before the name is not valid SV: declarations
-    // need a data object kind or datatype first.  Keep arbitrary dimension text
-    // intact so parameterized and macro-based ranges survive:
-    //
-    //     [DEPTH-1:0]     -> logic [DEPTH-1:0]
-    //     [`WIDTH-1:0]    -> logic [`WIDTH-1:0]
-    if (!type.empty() && type.front() == '[')
-        return "logic " + type;
-
-    // Do not split or rewrite user-defined datatypes.  Package scopes and
-    // typedef names (my_pkg::payload_t, payload_t) and syntactic dimensions
-    // must remain exactly as indexed / supplied by the UI.
-    return type;
+    // The UI may know the packed dimensions alone.
+    return type.front() == '[' ? "logic " + type : type;
 }
 
-static std::optional<TextEdit> add_wire_decl(const FileView& file, const std::string& module_name,
-                                             const std::string& name, const std::string& type) {
-    if (declared_signal(file, module_name, name))
-        return std::nullopt;
-    const int line = wire_insert_line(file, module_name);
-    return TextEdit{file.uri, line, 0, line, 0, type_for_decl(type) + " " + name + ";\n"};
+/// The name in a declaration, which its unpacked dimensions follow.
+static std::string with_unpacked(const std::string& name, const std::string& unpacked) {
+    const auto written = syntax_edit::written_name(name);
+    return unpacked.empty() ? written : written + (written.ends_with(' ') ? "" : " ") + unpacked;
 }
 
 struct ModulePortAddition {
     std::string direction;
     std::string type;
     std::string name;
+    std::string unpacked;
+
+    std::string text() const {
+        return direction + " " + type_for_decl(type) + " " + with_unpacked(name, unpacked);
+    }
 };
 
-static std::vector<TextEdit> add_module_ports(const FileView& file, const std::string& module_name,
-                                              const std::vector<ModulePortAddition>& ports) {
-    if (ports.empty())
-        return {};
-    auto mod_it = file.index_ref().module_by_name.find(module_name);
-    if (mod_it == file.index_ref().module_by_name.end())
-        return {};
-    const auto& module = file.index_ref().modules[mod_it->second];
-    if (module.header_semi_line < 0 || module.header_semi_col < 0)
-        return {};
+/// The edits of one request, made on the syntax trees of their files.
+class Editor {
+  public:
+    explicit Editor(const Analyzer& analyzer) : analyzer_(analyzer) {}
 
-    auto lines = split_lines(file_text(file));
-    std::string indent = "    ";
-    const auto& text = file_text(file);
-    const int header_start_line = std::max(module.line - 1, 0);
-    const int header_start_col = std::max(module.col, 0);
-
-    if (!module.has_port_list) {
-        // Module has no port list yet. Replace the complete module header with
-        // a complete generated header instead of inserting a raw fragment.
-        // Keeping the replacement self-contained also avoids overlapping edits
-        // when multiple ports are added to the same module header.
-        const size_t header_start = offset_from_position(text, header_start_line, header_start_col);
-        const size_t header_end = offset_from_position(text, module.header_semi_line,
-                                                       module.header_semi_col + 1);
-        if (header_start > header_end || header_end > text.size())
-            return {};
-        std::string header = text.substr(header_start, header_end - header_start);
-        const auto semi = header.rfind(';');
-        if (semi == std::string::npos)
-            return {};
-        std::string generated = "(\n";
-        for (size_t i = 0; i < ports.size(); ++i) {
-            generated += indent + ports[i].direction + " " + type_for_decl(ports[i].type) +
-                         " " + ports[i].name;
-            if (i + 1 < ports.size())
-                generated += ",";
-            generated += "\n";
-        }
-        generated += ")";
-        header.insert(semi, generated);
-        return {TextEdit{file.uri, header_start_line, header_start_col,
-                         module.header_semi_line, module.header_semi_col + 1,
-                         header}};
-    }
-
-    if (module.port_list_close_line < 0 || module.port_list_close_col < 0)
-        return {};
-
-    const int line = module.port_list_close_line;
-    const int col = module.port_list_close_col;
-    for (int i = line; i >= 0; --i) {
-        if (i >= static_cast<int>(lines.size()))
-            continue;
-        if (lines[i].find("input") != std::string::npos || lines[i].find("output") != std::string::npos ||
-            lines[i].find("inout") != std::string::npos) {
-            indent = lines[i].substr(0, lines[i].find_first_not_of(" \t"));
-            break;
-        }
-    }
-
-    auto replace_complete_header = [&](const std::string& insertion) -> std::vector<TextEdit> {
-        const size_t header_start = offset_from_position(text, header_start_line, header_start_col);
-        const size_t header_end = offset_from_position(text, module.header_semi_line,
-                                                       module.header_semi_col + 1);
-        const size_t close = offset_from_position(text, line, col);
-        if (header_start > header_end || close < header_start || close > header_end ||
-            header_end > text.size())
-            return {};
-        std::string header = text.substr(header_start, header_end - header_start);
-        header.insert(close - header_start, insertion);
-        return {TextEdit{file.uri, header_start_line, header_start_col,
-                         module.header_semi_line, module.header_semi_col + 1,
-                         header}};
+    /// An instance as its file writes it.
+    struct Instance {
+        const FileView* file;
+        const slang::syntax::HierarchicalInstanceSyntax* node;
+        size_t offset; // of its name
     };
 
-    if (module.ansi_port_list || !module.port_list_has_ports) {
-        // Existing ANSI style: keep direction/type in the module header.  The
-        // whole header replacement is still "generated code" for formatting
-        // purposes because Connect constructs this replacement text; unrelated
-        // module body/source remains untouched.
-        const std::string prefix = module.port_list_has_ports ? ",\n" : "\n";
-        std::string generated = prefix;
-        for (size_t i = 0; i < ports.size(); ++i) {
-            generated += indent + ports[i].direction + " " + type_for_decl(ports[i].type) +
-                         " " + ports[i].name;
-            if (i + 1 < ports.size())
-                generated += ",\n";
-        }
-        return replace_complete_header(generated);
+    Instance instance(const FileView& file, const InstanceEntry& entry) {
+        const auto& source = open(file);
+        const slang::syntax::HierarchicalInstanceSyntax* found = nullptr;
+        auto visitor = slang::syntax::makeSyntaxVisitor(
+            [&](auto&, const slang::syntax::HierarchicalInstanceSyntax& node) {
+                if (node.decl && node.decl->name.valueText() == entry.instance_name &&
+                    token_pos_line1_col0(source.doc.sm, node.decl->name).first == entry.line)
+                    found = &node;
+            });
+        source.state->tree->root().visit(visitor);
+        if (!found)
+            throw Refusal{"'" + entry.instance_name + "' is not in " +
+                          basename_from_uri(file.uri) + " any more"};
+        const auto at = source.doc.find(*found);
+        if (!at)
+            throw Refusal{"an include file writes '" + entry.instance_name + "'"};
+        return {&file, found, at->begin};
     }
 
-    // Existing non-ANSI style: add only the bare name to the header list, then
-    // add a separate port declaration after the module header semicolon.
-    std::string name_indent = indent;
-    for (int i = line; i >= 0; --i) {
-        if (i >= static_cast<int>(lines.size()))
-            continue;
-        const auto first = lines[i].find_first_not_of(" \t");
-        if (first != std::string::npos && lines[i].find("module") == std::string::npos) {
-            name_indent = lines[i].substr(0, first);
-            break;
+    std::string connected_to(const Instance& instance, const std::string& port,
+                             std::span<const std::string> ports) {
+        return instance_edit::connected_to(open(*instance.file).doc, *instance.node, port, ports);
+    }
+
+    void connect(const Instance& instance, const std::vector<Wanted>& wanted,
+                 std::span<const std::string> ports) {
+        try {
+            add(*instance.file, instance_edit::set_connections(open(*instance.file).doc,
+                                                               *instance.node, wanted, ports));
+        } catch (const Refusal& refusal) {
+            throw Refusal{"cannot connect " + std::string(instance.node->decl->name.valueText()) +
+                          ": " + refusal.reason};
         }
     }
-    std::string header_names = ",\n";
-    for (size_t i = 0; i < ports.size(); ++i) {
-        header_names += name_indent + ports[i].name;
-        if (i + 1 < ports.size())
-            header_names += ",\n";
+
+    /// Declares @p name in @p module, before the members of @p users.  Returns
+    /// the 1-based line it goes to, or nullopt when the module has the name.
+    std::optional<int> declare(const FileView& file, const ModuleEntry& module,
+                               const std::string& name, const std::string& type,
+                               const std::string& unpacked, const std::vector<Instance>& users) {
+        const auto& source = open(file);
+        const auto& node = declaration_of(source, module);
+        const std::set<std::string> names{std::string(bare_port_name(name))};
+        if (syntax_edit::declared_names(node).contains(*names.begin()))
+            return std::nullopt;
+        const auto uses = [&](const MemberSyntax& member) {
+            const auto range = source.doc.find(member);
+            return syntax_edit::count_uses(member, names) > 0 ||
+                   std::ranges::any_of(users, [&](const Instance& user) {
+                       return user.file == &file && range && range->contains(user.offset);
+                   });
+        };
+        const auto line = type_for_decl(type) + " " + with_unpacked(name, unpacked) + ";";
+        add(file, {syntax_edit::declare(source.doc, node, uses, {line})});
+        return edits_.back().begin.first + 1;
     }
-    auto edits = replace_complete_header(header_names);
-    if (edits.empty())
-        return {};
-    std::string declarations;
-    for (const auto& port : ports)
-        declarations += port.direction + " " + type_for_decl(port.type) + " " + port.name + ";\n";
-    edits.push_back(TextEdit{file.uri, module.header_semi_line + 1, 0,
-                             module.header_semi_line + 1, 0, declarations});
-    return edits;
+
+    void add_ports(const FileView& file, const ModuleEntry& module,
+                   const std::vector<ModulePortAddition>& ports) {
+        using namespace slang::syntax;
+        const auto& [state, doc] = open(file);
+        const auto& header = *declaration_of(open(file), module).header;
+        const auto semi = doc.typed(header.semi);
+        std::vector<std::string> texts, names;
+        for (const auto& port : ports) {
+            texts.push_back(port.text());
+            names.push_back(syntax_edit::written_name(port.name));
+        }
+
+        if (!header.ports) {
+            std::string list = "(";
+            for (size_t i = 0; i < texts.size(); ++i)
+                list += (i > 0 ? ",\n" : "\n") + doc.indent_at(semi.begin) + "    " + texts[i];
+            add(file, {{{semi.begin, semi.begin}, list + "\n" + doc.indent_at(semi.begin) + ")"}});
+            return;
+        }
+        const auto append = [&](const auto& list, const std::vector<std::string>& items) {
+            syntax_edit::List at{.open = doc.typed(list.openParen),
+                                 .close = doc.typed(list.closeParen)};
+            for (size_t i = 0; i < list.ports.getChildCount(); ++i) {
+                const auto child = list.ports.getChild(i);
+                if (child.isToken())
+                    at.comma = true;
+                else if (child.node() && child.node()->kind != SyntaxKind::EmptyNonAnsiPort) {
+                    at.last = doc.spelled(*child.node());
+                    at.comma = false;
+                }
+            }
+            add(file, syntax_edit::append_to_list(doc, at, items));
+            return at.last.has_value();
+        };
+        if (const auto* ansi = header.ports->as_if<AnsiPortListSyntax>()) {
+            append(*ansi, texts);
+        } else if (const auto* plain = header.ports->as_if<NonAnsiPortListSyntax>()) {
+            const bool has_ports = std::ranges::any_of(
+                plain->ports, [](const auto* p) { return p->kind != SyntaxKind::EmptyNonAnsiPort; });
+            append(*plain, has_ports ? names : texts);
+            if (!has_ports)
+                return;
+            for (auto& text : texts)
+                text += ";";
+            const auto& members = declaration_of(open(file), module).members;
+            const auto first = members.empty() ? std::nullopt : doc.find(*members[0]);
+            add(file, {syntax_edit::insert_lines_after(
+                          doc, semi.end, texts,
+                          first && doc.starts_line(first->begin) ? doc.indent_at(first->begin)
+                                                                 : "")});
+        } else {
+            throw Refusal{"the port list of '" + module.name + "' is '(.*)'"};
+        }
+    }
+
+    /// Removes the declaration of @p name from @p module when only the
+    /// @p disconnected connections used it.
+    void remove_unused(const FileView& file, const ModuleEntry& module, const std::string& name,
+                       size_t disconnected) {
+        const auto& source = open(file);
+        const auto& doc = source.doc;
+        const auto& node = declaration_of(source, module);
+        const MemberSyntax* declaration = nullptr;
+        for_each_signal(node, [&](const MemberSyntax& member, const auto& declarator, size_t count,
+                                  const std::string&) {
+            if (count == 1 && !declarator.initializer && declarator.name.valueText() == name)
+                declaration = &member;
+        });
+        if (!declaration || syntax_edit::count_uses(node, {name}) > disconnected)
+            return;
+        // `.*` may use it without a word, and so may another build.
+        bool wildcard = false;
+        auto visitor = slang::syntax::makeSyntaxVisitor(
+            [&](auto&, const slang::syntax::WildcardPortConnectionSyntax&) { wildcard = true; });
+        node.visit(visitor);
+        for (const auto& chain : syntax_edit::conditional_chains(doc, node))
+            wildcard = wildcard || doc.slice(chain).find(name) != std::string::npos;
+        const auto range = doc.find(*declaration);
+        if (wildcard || !range)
+            return;
+        auto [begin, end] = *range;
+        size_t rest = end;
+        while (rest < doc.text.size() && (doc.text[rest] == ' ' || doc.text[rest] == '\t' ||
+                                          doc.text[rest] == '\r'))
+            ++rest;
+        if (doc.starts_line(begin) && rest < doc.text.size() && doc.text[rest] == '\n') {
+            begin -= doc.indent_at(begin).size();
+            end = rest + 1;
+        }
+        add(file, {{{begin, end}, ""}});
+    }
+
+    const std::vector<TextEdit>& edits() const { return edits_; }
+
+  private:
+    struct Source {
+        std::shared_ptr<const DocumentState> state;
+        Document doc;
+    };
+
+    /// The open buffer, or the file on disk read and parsed for this request.
+    const Source& open(const FileView& file) {
+        if (const auto it = sources_.find(file.uri); it != sources_.end())
+            return it->second;
+        auto state = file.state ? file.state : analyzer_.parsed_file_sync(file.path);
+        const auto doc = state ? Document::of(*state) : std::nullopt;
+        if (!doc)
+            throw Refusal{basename_from_uri(file.uri) + " cannot be read"};
+        return sources_.emplace(file.uri, Source{std::move(state), *doc}).first->second;
+    }
+
+    static const ModuleDeclarationSyntax& declaration_of(const Source& source,
+                                                         const ModuleEntry& module) {
+        const auto found = modules_named(*source.state->tree, module.name);
+        for (const auto* node : found)
+            if (token_pos_line1_col0(source.doc.sm, node->header->name).first == module.line)
+                return *node;
+        throw Refusal{"module '" + module.name + "' is not where it was read"};
+    }
+
+    void add(const FileView& file, std::vector<syntax_edit::Edit> edits) {
+        const auto& doc = open(file).doc;
+        for (auto& edit : edits)
+            edits_.push_back({file.uri, doc.position(edit.range.begin),
+                              doc.position(edit.range.end), std::move(edit.text)});
+    }
+
+    const Analyzer& analyzer_;
+    std::unordered_map<std::string, Source> sources_;
+    std::vector<TextEdit> edits_;
+};
+
+/// The ports of @p module in order, empty where that is not certain.
+static std::vector<std::string> ordered_ports(const ModuleEntry* module) {
+    std::vector<std::string> names;
+    if (module && module->port_order.status == PortOrderStatus::Known)
+        for (const auto& slot : module->port_order.slots)
+            names.emplace_back(bare_port_name(slot.name));
+    return names;
+}
+
+static void check_new_name(const std::string& name) {
+    if (!is_free_identifier(name))
+        throw Refusal{"`" + name + "` is not an identifier"};
 }
 
 static std::string workspace_edit_json(const std::vector<TextEdit>& edits) {
@@ -1258,9 +871,9 @@ static std::string workspace_edit_json(const std::vector<TextEdit>& edits) {
             const auto& e = uri_edits[i];
             if (i)
                 out += ",";
-            out += "{\"range\":{\"start\":{\"line\":" + std::to_string(e.sl) +
-                   ",\"character\":" + std::to_string(e.sc) + "},\"end\":{\"line\":" +
-                   std::to_string(e.el) + ",\"character\":" + std::to_string(e.ec) +
+            out += "{\"range\":{\"start\":{\"line\":" + std::to_string(e.begin.first) +
+                   ",\"character\":" + std::to_string(e.begin.second) + "},\"end\":{\"line\":" +
+                   std::to_string(e.end.first) + ",\"character\":" + std::to_string(e.end.second) +
                    "}},\"newText\":" + q(e.text) + "}";
         }
         out += "]";
@@ -1325,6 +938,7 @@ static std::string lca_path(std::string a, std::string b) {
 struct ConnectBuildResult {
     std::string error;
     std::string wire_type;
+    std::string wire_unpacked; // the dimensions behind its name
     std::string lca_module;
     std::vector<TextEdit> edits;
     std::vector<PreviewEdit> preview;
@@ -1340,6 +954,7 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                         const std::vector<std::string>& source_boundary_ports = {},
                                         const std::vector<std::string>& dest_boundary_ports = {}) {
     ConnectBuildResult r;
+    check_new_name(wire_name);
     auto files = collect_files(analyzer, uri);
     const auto lookup = build_design_lookup(files);
 
@@ -1391,12 +1006,17 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     // output type is best; otherwise use an existing destination input type if
     // present, and fall back to a scalar logic declaration for entirely new
     // leaf-to-leaf connections.
+    r.wire_type = "logic";
+    const auto wire_as = [&](const PortEntry& port) {
+        if (auto type = signal_decl_type_for_port(port); !type.empty()) {
+            r.wire_type = std::move(type);
+            r.wire_unpacked = port.unpacked_dimensions;
+        }
+    };
     if (sp)
-        r.wire_type = signal_decl_type_for_port(*sp).empty() ? "logic" : signal_decl_type_for_port(*sp);
+        wire_as(*sp);
     else if (dp)
-        r.wire_type = signal_decl_type_for_port(*dp).empty() ? "logic" : signal_decl_type_for_port(*dp);
-    else
-        r.wire_type = "logic";
+        wire_as(*dp);
 
     if (sp && dp && decl_type_for_port(*sp) != decl_type_for_port(*dp))
         r.warnings.push_back("type mismatch: source port '" + decl_type_for_port(*sp) + "' vs dest port '" + decl_type_for_port(*dp) + "' — using source type");
@@ -1436,20 +1056,14 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     if (!source_boundary_ports.empty()) {
         if (const auto* child = boundary_child(source_steps)) {
             if (auto bp = port_on_module(lookup, child->parent_module,
-                                         source_boundary_ports.front())) {
-                const auto typ = signal_decl_type_for_port(*bp);
-                if (!typ.empty())
-                    r.wire_type = typ;
-            }
+                                         source_boundary_ports.front()))
+                wire_as(*bp);
         }
     } else if (!dest_boundary_ports.empty()) {
         if (const auto* child = boundary_child(dest_steps)) {
             if (auto bp = port_on_module(lookup, child->parent_module,
-                                         dest_boundary_ports.front())) {
-                const auto typ = signal_decl_type_for_port(*bp);
-                if (!typ.empty())
-                    r.wire_type = typ;
-            }
+                                         dest_boundary_ports.front()))
+                wire_as(*bp);
         }
     }
 
@@ -1457,17 +1071,18 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     for (const auto& f : files)
         file_by_uri.emplace(f.uri, &f);
 
+    Editor editor(analyzer);
     struct InstanceEditGroup {
-        const FileView* file{nullptr};
-        InstanceEntry inst;
-        std::vector<PortSignalEdit> desired;
+        Editor::Instance instance;
+        const ModuleEntry* module{nullptr};
+        std::vector<Wanted> wanted;
     };
     std::vector<InstanceEditGroup> instance_edit_groups;
     std::unordered_map<std::string, size_t> instance_group_by_key;
 
     struct PendingModulePortEdits {
         const FileView* file{nullptr};
-        std::string module_name;
+        const ModuleEntry* module{nullptr};
         std::vector<ModulePortAddition> ports;
     };
     std::vector<PendingModulePortEdits> pending_module_ports;
@@ -1481,72 +1096,68 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     auto add_step = [&](const ResolvedInst& inst, const std::string& port,
                         const std::string& signal, bool warn_override) {
         const auto* f = file_by_uri[inst.file_uri];
-        auto old = connection_for(inst.entry, port);
-        if (old && !old->signal_name.empty() && warn_override)
-            r.warnings.push_back(inst.path + "." + port + " was connected to '" + old->signal_name + "' — will override");
-
         const auto key = instance_group_key(inst);
         auto [it, inserted] = instance_group_by_key.emplace(key, instance_edit_groups.size());
         if (inserted)
-            instance_edit_groups.push_back(InstanceEditGroup{.file = f, .inst = inst.entry});
-        instance_edit_groups[it->second].desired.push_back(PortSignalEdit{port, signal});
-
+            instance_edit_groups.push_back({.instance = editor.instance(*f, inst.entry),
+                                            .module = find_module(lookup, inst.module_name)});
+        auto& group = instance_edit_groups[it->second];
+        // A port that is still to be added has nothing connected to it.
+        const auto old = port_on_module(lookup, inst.module_name, port)
+                             ? editor.connected_to(group.instance, port, ordered_ports(group.module))
+                             : std::string{};
+        group.wanted.push_back({port, signal});
+        if (!old.empty() && warn_override)
+            r.warnings.push_back(inst.path + "." + port + " was connected to '" + old +
+                                 "' — will override");
         r.preview.push_back(PreviewEdit{basename_from_uri(f->uri), inst.entry.start_line + 1,
                                         "connect " + inst.path + "." + port + "(" + signal + ")" +
-                                            (old && !old->signal_name.empty() ? " [overrides " + old->signal_name + "]" : ""),
-                                        old && !old->signal_name.empty()});
+                                            (old.empty() ? "" : " [overrides " + old + "]"),
+                                        !old.empty()});
     };
 
-    auto queue_module_port = [&](const FileView* module_file, const std::string& module_name,
-                                 const std::string& direction, const std::string& type,
-                                 const std::string& port_name, const std::string& preview_description) {
-        if (!module_file)
+    // Adds the port to its module, unless that has it.
+    const auto add_port = [&](const std::string& module_name, const std::string& direction,
+                              const std::string& name, const std::string& reason) {
+        const FileView* file = nullptr;
+        const auto* module = find_module(lookup, module_name, &file);
+        if (!module || !file)
+            throw Refusal{"module '" + module_name + "' not found"};
+        if (const auto it = module->port_by_name.find(name); it != module->port_by_name.end()) {
+            const auto& port = module->ports[it->second];
+            if (port.is_parameter())
+                throw Refusal{"'" + name + "' is a parameter of '" + module_name + "'"};
+            if (port.direction != direction && port.direction != "inout")
+                throw Refusal{"port '" + name + "' of '" + module_name + "' is not an " +
+                              direction + " port"};
             return;
-        const std::string key = module_file->uri + "|" + module_name;
-        auto [it, inserted] = pending_module_port_by_key.emplace(key, pending_module_ports.size());
-        if (inserted)
-            pending_module_ports.push_back(PendingModulePortEdits{.file = module_file,
-                                                                  .module_name = module_name});
-        auto& pending = pending_module_ports[it->second];
-        for (const auto& existing : pending.ports) {
-            if (existing.name == port_name)
-                return;
         }
-        pending.ports.push_back(ModulePortAddition{direction, type, port_name});
-        r.preview.push_back(PreviewEdit{basename_from_uri(module_file->uri), 0,
-                                        preview_description, false});
-    };
-
-    auto add_boundary_port = [&](const ResolvedInst& child_inst, const std::string& direction,
-                                 const std::string& port_name) {
-        const FileView* module_file = nullptr;
-        const auto* module = find_module(lookup, child_inst.parent_module, &module_file);
-        if (!module_file)
+        check_new_name(name);
+        const auto [it, inserted] = pending_module_port_by_key.emplace(
+            file->uri + "|" + module_name, pending_module_ports.size());
+        if (inserted)
+            pending_module_ports.push_back({.file = file, .module = module});
+        auto& ports = pending_module_ports[it->second].ports;
+        for (const auto& existing : ports) {
+            if (existing.name != name)
+                continue;
+            if (existing.direction != direction)
+                throw Refusal{"'" + name + "' cannot be an input and an output of '" +
+                              module_name + "'"};
             return;
-        if (module && module->port_by_name.contains(port_name))
-            return;
-        queue_module_port(module_file, child_inst.parent_module, direction, r.wire_type, port_name,
-                          "add " + direction + " " + r.wire_type + " " + port_name +
-                              " to " + child_inst.parent_module);
-    };
-
-    auto add_leaf_port = [&](const ResolvedInst& leaf_inst, const std::string& leaf_module,
-                             const std::string& direction, const std::string& port_name) {
-        const FileView* module_file = nullptr;
-        const auto* module = find_module(lookup, leaf_module, &module_file);
-        if (!module_file)
-            return;
-        if (module && module->port_by_name.contains(port_name))
-            return;
-        queue_module_port(module_file, leaf_module, direction, r.wire_type, port_name,
-                          "add " + direction + " " + r.wire_type + " " + port_name +
-                              " to " + leaf_module + " for " + leaf_inst.path);
+        }
+        ports.push_back({direction, r.wire_type, name, r.wire_unpacked});
+        r.preview.push_back(PreviewEdit{basename_from_uri(file->uri), 0,
+                                        "add " + direction + " " + r.wire_type + " " +
+                                            with_unpacked(name, r.wire_unpacked) + " to " +
+                                            module_name + reason,
+                                        false});
     };
 
     if (!sp)
-        add_leaf_port(src, src.module_name, "output", source_port);
+        add_port(src.module_name, "output", source_port, " for " + src.path);
     if (!dp)
-        add_leaf_port(dst, dst.module_name, "input", dest_port);
+        add_port(dst.module_name, "input", dest_port, " for " + dst.path);
 
     // Source side: export the selected leaf output upward through each ancestor
     // module port chosen by the user.  The final child-of-LCA instance connects
@@ -1558,7 +1169,7 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                                                  : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < source_steps.size())
-            add_boundary_port(inst, "output", source_boundary_ports[i]);
+            add_port(inst.parent_module, "output", source_boundary_ports[i], "");
     }
 
     // Destination side: import the LCA-local bridge wire downward through each
@@ -1570,41 +1181,55 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                                                : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < dest_steps.size())
-            add_boundary_port(inst, "input", dest_boundary_ports[i]);
+            add_port(inst.parent_module, "input", dest_boundary_ports[i], "");
     }
 
-    for (const auto& pending : pending_module_ports) {
-        if (!pending.file)
-            continue;
-        auto edits = add_module_ports(*pending.file, pending.module_name, pending.ports);
-        r.edits.insert(r.edits.end(), edits.begin(), edits.end());
-    }
+    for (const auto& pending : pending_module_ports)
+        editor.add_ports(*pending.file, *pending.module, pending.ports);
 
+    std::vector<Editor::Instance> users;
     for (const auto& group : instance_edit_groups) {
-        if (!group.file)
-            continue;
-        if (auto edit = replace_or_add_connections(*group.file, group.inst, group.desired))
-            r.edits.push_back(*edit);
+        auto ports = ordered_ports(group.module);
+        for (const auto& pending : pending_module_ports)
+            if (pending.module == group.module && !ports.empty())
+                for (const auto& port : pending.ports)
+                    ports.push_back(port.name);
+        editor.connect(group.instance, group.wanted, ports);
+        users.push_back(group.instance);
     }
 
     const FileView* lca_file = nullptr;
-    find_module(lookup, r.lca_module, &lca_file);
-    if (lca_file) {
-        if (auto edit = add_wire_decl(*lca_file, r.lca_module, wire_name, r.wire_type)) {
-            r.preview.push_back(PreviewEdit{basename_from_uri(lca_file->uri), edit->sl + 1,
-                                            "declare " + r.wire_type + " " + wire_name + " in " + r.lca_module, false});
-            r.edits.push_back(*edit);
-        }
+    if (const auto* module = find_module(lookup, r.lca_module, &lca_file)) {
+        if (const auto line = editor.declare(*lca_file, *module, wire_name, r.wire_type,
+                                             r.wire_unpacked, users))
+            r.preview.push_back(PreviewEdit{basename_from_uri(lca_file->uri), *line,
+                                            "declare " + r.wire_type + " " +
+                                                with_unpacked(wire_name, r.wire_unpacked) +
+                                                " in " + r.lca_module,
+                                            false});
     }
+    r.edits = editor.edits();
     return r;
+}
+
+/// The same, with why there is no edit as its error.
+static ConnectBuildResult try_connect(const auto&... args) {
+    try {
+        return build_connect(args...);
+    } catch (const Refusal& refusal) {
+        ConnectBuildResult r;
+        r.error = refusal.reason;
+        return r;
+    }
 }
 
 static std::string module_ports_json(const ModuleEntry& module, bool type_key_str = false) {
     std::string out = "[";
-    for (size_t i = 0; i < module.ports.size(); ++i) {
-        if (i)
+    for (const auto& p : module.ports) {
+        if (p.is_parameter())
+            continue;
+        if (out.size() > 1)
             out += ",";
-        const auto& p = module.ports[i];
         out += "{\"name\":" + q(p.name) + ",\"direction\":" + q(p.direction) +
                (type_key_str ? ",\"type_str\":" : ",\"type\":") + q(decl_type_for_port(p)) + "}";
     }
@@ -1612,26 +1237,50 @@ static std::string module_ports_json(const ModuleEntry& module, bool type_key_st
     return out;
 }
 
-static std::optional<std::pair<const FileView*, const InstanceEntry*>>
-find_current_file_instance(const std::vector<FileView>& files, const std::string& uri,
-                           const std::string& inst_name) {
-    for (const auto& file : files) {
-        if (file.uri != uri)
-            continue;
-        for (const auto& inst : file.index_ref().instances) {
-            if (inst.instance_name == inst_name)
-                return std::make_pair(&file, &inst);
-        }
-    }
-    for (const auto& file : files) {
-        for (const auto& inst : file.index_ref().instances) {
-            if (inst.instance_name == inst_name)
-                return std::make_pair(&file, &inst);
-        }
-    }
-    return std::nullopt;
+struct FoundInstance {
+    const FileView* file;
+    const InstanceEntry* entry;
+};
+
+/// The instances called @p name, those of the file at @p uri first.
+static std::vector<FoundInstance> instances_named(const std::vector<FileView>& files,
+                                                  const std::string& uri,
+                                                  const std::string& name) {
+    std::vector<FoundInstance> out;
+    for (const bool asking : {true, false})
+        for (const auto& file : files)
+            if ((file.uri == uri) == asking)
+                for (const auto& inst : file.index_ref().instances)
+                    if (inst.instance_name == name)
+                        out.push_back({&file, &inst});
+    return out;
 }
 
+/// The module of @p file whose text holds @p inst.
+static const ModuleEntry* module_around(const FileView& file, const InstanceEntry& inst) {
+    const ModuleEntry* found = nullptr;
+    for (const auto& module : file.index_ref().modules)
+        if (module.name == inst.parent_module && (!found || module.line <= inst.line))
+            found = &module;
+    return found;
+}
+
+/// Two instances of one module, which a wire of that module can connect.
+static std::pair<FoundInstance, FoundInstance> instance_pair(const std::vector<FileView>& files,
+                                                             const std::string& uri,
+                                                             const std::string& name1,
+                                                             const std::string& name2) {
+    const auto seconds = instances_named(files, uri, name2);
+    const auto firsts = instances_named(files, uri, name1);
+    for (const auto& first : firsts)
+        for (const auto& second : seconds)
+            if (first.file == second.file && first.entry != second.entry &&
+                first.entry->parent_module == second.entry->parent_module)
+                return {first, second};
+    if (firsts.empty() || seconds.empty())
+        throw Refusal{"instance not found"};
+    throw Refusal{"'" + name1 + "' and '" + name2 + "' are not in one module"};
+}
 
 } // namespace
 
@@ -1715,8 +1364,8 @@ std::string connect_apply_preview_json(const Analyzer& analyzer, const std::stri
                                        const std::string& wire_name,
                                        const std::vector<std::string>& source_boundary_ports,
                                        const std::vector<std::string>& dest_boundary_ports) {
-    auto r = build_connect(analyzer, uri, source_path, source_port, dest_path, dest_port,
-                           wire_name, source_boundary_ports, dest_boundary_ports);
+    auto r = try_connect(analyzer, uri, source_path, source_port, dest_path, dest_port,
+                         wire_name, source_boundary_ports, dest_boundary_ports);
     if (!r.error.empty())
         return error_json(r.error);
     return preview_json(wire_name, r.wire_type, r.lca_module, r.preview, r.warnings);
@@ -1730,70 +1379,66 @@ std::string connect_apply_edit_json(const Analyzer& analyzer, const std::string&
                                     const std::string& wire_name,
                                     const std::vector<std::string>& source_boundary_ports,
                                     const std::vector<std::string>& dest_boundary_ports) {
-    auto r = build_connect(analyzer, uri, source_path, source_port, dest_path, dest_port,
-                           wire_name, source_boundary_ports, dest_boundary_ports);
+    auto r = try_connect(analyzer, uri, source_path, source_port, dest_path, dest_port,
+                         wire_name, source_boundary_ports, dest_boundary_ports);
     if (!r.error.empty())
         return error_json(r.error);
     return workspace_edit_json(r.edits);
 }
 
 std::string interface_json(const Analyzer& analyzer, const std::string& uri,
-                           const std::string& inst1_name, const std::string& inst2_name) {
+                           const std::string& inst1_name, const std::string& inst2_name) try {
     auto files = collect_files(analyzer, uri);
     const auto lookup = build_design_lookup(files);
-    auto a = find_current_file_instance(files, uri, inst1_name);
-    auto b = find_current_file_instance(files, uri, inst2_name);
-    if (!a || !b)
-        return error_json("instance not found");
-    const auto& inst1 = *a->second;
-    const auto& inst2 = *b->second;
+    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
+    const auto& inst1 = *a.entry;
+    const auto& inst2 = *b.entry;
+    auto types = signal_types(*a.file, inst1.parent_module);
     const auto* mod1 = find_module(lookup, inst1.module_name);
     const auto* mod2 = find_module(lookup, inst2.module_name);
     if (!mod1 || !mod2)
         return error_json("module not found");
 
-    std::map<std::string, NamedPortConn> c2;
+    std::map<std::string, std::string> port2_of;
     for (const auto& c : inst2.connections)
-        c2[c.signal_name] = c;
+        port2_of[connected_signal(c)] = c.port_name;
 
     std::string out = "{\"inst1\":{\"name\":" + q(inst1_name) + ",\"ports\":" + module_ports_json(*mod1) +
                       "},\"inst2\":{\"name\":" + q(inst2_name) + ",\"ports\":" + module_ports_json(*mod2) +
                       "},\"connections\":[";
     bool first = true;
     for (const auto& c1 : inst1.connections) {
-        auto it = c2.find(c1.signal_name);
-        if (c1.signal_name.empty() || it == c2.end()) {
-            if (!first) out += ",";
-            first = false;
-            out += "{\"inst1_port\":" + q(c1.port_name) + ",\"inst2_port\":\"\",\"signal\":" + q(c1.signal_name) +
-                   ",\"signal_type\":" + q(signal_type_in_file(*a->first, inst1.parent_module, c1.signal_name)) + "}";
-            continue;
-        }
-        if (!first) out += ",";
+        const auto& signal = connected_signal(c1);
+        if (!first)
+            out += ",";
         first = false;
-        out += "{\"inst1_port\":" + q(c1.port_name) + ",\"inst2_port\":" + q(it->second.port_name) +
-               ",\"signal\":" + q(c1.signal_name) + ",\"signal_type\":" + q(signal_type_in_file(*a->first, inst1.parent_module, c1.signal_name)) + "}";
+        out += "{\"inst1_port\":" + q(c1.port_name) +
+               ",\"inst2_port\":" + q(signal.empty() ? std::string{} : port2_of[signal]) +
+               ",\"signal\":" + q(signal) + ",\"signal_type\":" + q(types[signal]) + "}";
     }
     out += "]}";
     return out;
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
 }
 
 std::string single_interface_json(const Analyzer& analyzer, const std::string& uri,
                                   const std::string& inst_name) {
     auto files = collect_files(analyzer, uri);
     const auto lookup = build_design_lookup(files);
-    auto target = find_current_file_instance(files, uri, inst_name);
-    if (!target)
+    const auto found = instances_named(files, uri, inst_name);
+    if (found.empty())
         return error_json("instance '" + inst_name + "' not found");
-    const auto& file = *target->first;
-    const auto& inst = *target->second;
+    const auto& file = *found.front().file;
+    const auto& inst = *found.front().entry;
+    auto types = signal_types(file, inst.parent_module);
     const auto* mod = find_module(lookup, inst.module_name);
     if (!mod)
         return error_json("module not found");
 
-    std::map<std::string, NamedPortConn> self_conn;
+    std::map<std::string, std::string> signal_of;
     for (const auto& c : inst.connections)
-        self_conn[c.port_name] = c;
+        signal_of[c.port_name] = connected_signal(c);
 
     std::multimap<std::string, std::tuple<std::string, std::string, std::string, std::string>> others;
     for (const auto& other : file.index_ref().instances) {
@@ -1809,27 +1454,29 @@ std::string single_interface_json(const Analyzer& analyzer, const std::string& u
                     typ = decl_type_for_port(omod->ports[pit->second]);
                 }
             }
-            others.emplace(c.signal_name, std::make_tuple(other.instance_name, c.port_name, dir, typ));
+            others.emplace(connected_signal(c), std::make_tuple(other.instance_name, c.port_name, dir, typ));
         }
     }
 
     std::string out = "{\"inst\":{\"name\":" + q(inst_name) + "},\"rows\":[";
     bool first = true;
     for (const auto& p : mod->ports) {
-        const auto sig = self_conn.contains(p.name) ? self_conn[p.name].signal_name : std::string{};
+        if (p.is_parameter())
+            continue;
+        const auto& sig = signal_of[p.name];
         auto range = others.equal_range(sig);
         bool any = sig.empty() ? false : range.first != range.second;
         if (!any) {
             if (!first) out += ","; first = false;
             out += "{\"port_name\":" + q(p.name) + ",\"port_type\":" + q(decl_type_for_port(p)) + ",\"port_dir\":" + q(p.direction) +
-                   ",\"signal\":" + q(sig) + ",\"signal_type\":" + q(signal_type_in_file(file, inst.parent_module, sig)) +
+                   ",\"signal\":" + q(sig) + ",\"signal_type\":" + q(types[sig]) +
                    ",\"other_inst\":\"\",\"other_port\":\"\",\"other_dir\":\"\",\"other_type\":\"\"}";
         } else {
             for (auto it = range.first; it != range.second; ++it) {
                 const auto& [oi, op, od, ot] = it->second;
                 if (!first) out += ","; first = false;
                 out += "{\"port_name\":" + q(p.name) + ",\"port_type\":" + q(decl_type_for_port(p)) + ",\"port_dir\":" + q(p.direction) +
-                       ",\"signal\":" + q(sig) + ",\"signal_type\":" + q(signal_type_in_file(file, inst.parent_module, sig)) +
+                       ",\"signal\":" + q(sig) + ",\"signal_type\":" + q(types[sig]) +
                        ",\"other_inst\":" + q(oi) + ",\"other_port\":" + q(op) + ",\"other_dir\":" + q(od) +
                        ",\"other_type\":" + q(ot) + "}";
             }
@@ -1845,13 +1492,11 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
                                         const std::string& inst1_port,
                                         const std::string& inst2_port,
                                         const std::string& wire_name,
-                                        const std::string& wire_type) {
+                                        const std::string& wire_type) try {
+    check_new_name(wire_name);
     auto files = collect_files(analyzer, uri);
     const auto lookup = build_design_lookup(files);
-    auto a = find_current_file_instance(files, uri, inst1_name);
-    auto b = find_current_file_instance(files, uri, inst2_name);
-    if (!a || !b)
-        return "null";
+    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
 
     // The UI sends a wire_type string from the selected row, but the row can
     // represent either side of the connection.  Declarations must follow the
@@ -1859,8 +1504,9 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
     // port rather than trusting the caller-provided type.  If port metadata is
     // unavailable, keep the caller type as a compatibility fallback.
     std::string declaration_type = wire_type;
-    const auto* mod1 = find_module(lookup, a->second->module_name);
-    const auto* mod2 = find_module(lookup, b->second->module_name);
+    std::string unpacked;
+    const auto* mod1 = find_module(lookup, a.entry->module_name);
+    const auto* mod2 = find_module(lookup, b.entry->module_name);
     auto choose_output_type = [&](const ModuleEntry* module, const std::string& port_name) {
         if (!module)
             return;
@@ -1868,17 +1514,24 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
         if (it == module->port_by_name.end())
             return;
         const auto& port = module->ports[it->second];
-        if (port.direction == "output")
+        if (port.direction == "output") {
             declaration_type = signal_decl_type_for_port(port);
+            unpacked = port.unpacked_dimensions;
+        }
     };
     choose_output_type(mod1, inst1_port);
     choose_output_type(mod2, inst2_port);
 
-    std::vector<TextEdit> edits;
-    if (auto e = replace_or_add_connection(*a->first, *a->second, inst1_port, wire_name)) edits.push_back(*e);
-    if (auto e = replace_or_add_connection(*b->first, *b->second, inst2_port, wire_name)) edits.push_back(*e);
-    if (auto e = add_wire_decl(*a->first, a->second->parent_module, wire_name, declaration_type)) edits.push_back(*e);
-    return workspace_edit_json(edits);
+    Editor editor(analyzer);
+    const auto first = editor.instance(*a.file, *a.entry);
+    const auto second = editor.instance(*b.file, *b.entry);
+    editor.connect(first, {{inst1_port, wire_name}}, ordered_ports(mod1));
+    editor.connect(second, {{inst2_port, wire_name}}, ordered_ports(mod2));
+    if (const auto* parent = module_around(*a.file, *a.entry))
+        editor.declare(*a.file, *parent, wire_name, declaration_type, unpacked, {first, second});
+    return workspace_edit_json(editor.edits());
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
 }
 
 std::string interface_disconnect_edit_json(const Analyzer& analyzer, const std::string& uri,
@@ -1886,17 +1539,27 @@ std::string interface_disconnect_edit_json(const Analyzer& analyzer, const std::
                                            const std::string& inst2_name,
                                            const std::string& inst1_port,
                                            const std::string& inst2_port,
-                                           const std::string& signal_name) {
+                                           const std::string& signal_name) try {
     auto files = collect_files(analyzer, uri);
-    auto a = find_current_file_instance(files, uri, inst1_name);
-    auto b = find_current_file_instance(files, uri, inst2_name);
-    if (!a || !b)
-        return "null";
-    std::vector<TextEdit> edits;
-    if (!inst1_port.empty()) if (auto e = replace_or_add_connection(*a->first, *a->second, inst1_port, "", signal_name, false)) edits.push_back(*e);
-    if (!inst2_port.empty()) if (auto e = replace_or_add_connection(*b->first, *b->second, inst2_port, "", signal_name, false)) edits.push_back(*e);
-
-    if (auto e = declaration_delete_edit(*a->first, a->second->parent_module, signal_name))
-        edits.push_back(*e);
-    return workspace_edit_json(edits);
+    const auto lookup = build_design_lookup(files);
+    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
+    Editor editor(analyzer);
+    size_t disconnected = 0;
+    const auto disconnect = [&](const FoundInstance& found, const std::string& port) {
+        if (port.empty())
+            return;
+        const auto instance = editor.instance(*found.file, *found.entry);
+        const auto ports = ordered_ports(find_module(lookup, found.entry->module_name));
+        if (bare_port_name(editor.connected_to(instance, port, ports)) != signal_name)
+            return;
+        editor.connect(instance, {{port, ""}}, ports);
+        ++disconnected;
+    };
+    disconnect(a, inst1_port);
+    disconnect(b, inst2_port);
+    if (const auto* parent = module_around(*a.file, *a.entry); parent && disconnected > 0)
+        editor.remove_unused(*a.file, *parent, signal_name, disconnected);
+    return workspace_edit_json(editor.edits());
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
 }

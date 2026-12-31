@@ -2,7 +2,7 @@
 
 **Commands:** `lazyverilog.autowire`, `lazyverilog.autowirepreview`
 
-Declares the `logic` signals the module uses but never declares. A signal counts when it is driven
+Declares the signals the module uses but never declares. A signal counts when it is driven
 in this module: connected to an instance **output** or **inout**, or assigned by an `assign` or an
 `always_comb`.
 
@@ -17,6 +17,12 @@ m_fifo u_fifo (
 logic [7:0] s_data_o;
 logic       s_valid;
 ```
+
+- The type is that of the port, `signed`, user-defined types and unpacked dimensions included. A signal
+  on an `inout` is a `wire`, because a variable cannot be connected there.
+- `.o_data` counts as `.o_data(o_data)`. `.*` and positional connections are not read.
+- The declarations go below the ones the module has, but always above the first use.
+- Where that place is inside an `` `ifdef ``, nothing is changed.
 
 A signal that only feeds an input is left alone, because nothing in this module drives it. Declare it
 yourself. The preview command shows the declarations without applying them.

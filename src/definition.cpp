@@ -16,7 +16,10 @@ Location location_of(const names::Project& project, names::DeclRef decl,
             declared.line - 1, declared.col + lsp_column_width(project.name(decl))};
 }
 
-NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
+namespace {
+
+/// Of a name that a graph has at that place.
+NameMeaning written_at(const names::Project& project, names::Resolver& resolver,
                        std::string_view uri, const IdentifierAtPosition& name,
                        std::initializer_list<names::Form> forms) {
     NameMeaning result;
@@ -64,8 +67,6 @@ NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
     return result;
 }
 
-namespace {
-
 /// What @p name means in the text of the macro @p macro: what it does where a call of
 /// that writes it.
 std::vector<names::DeclRef> meaning_in_macro(const names::Project& project,
@@ -94,6 +95,20 @@ std::vector<names::DeclRef> meaning_in_macro(const names::Project& project,
 
 } // namespace
 
+NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
+                       const DocumentState& state, const IdentifierAtPosition& name,
+                       std::initializer_list<names::Form> forms) {
+    const auto uri = uri_from_path(state.normalized_path);
+    auto result = written_at(project, resolver, uri, name, forms);
+    if (result.written)
+        return result;
+    if (const auto macro = define_around(state, name.line); !macro.empty()) {
+        result.decls = meaning_in_macro(project, resolver, uri, macro, name.name);
+        result.written = !result.decls.empty();
+    }
+    return result;
+}
+
 std::optional<Analyzer::Declaration>
 Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
                          const IdentifierAtPosition& name) const {
@@ -108,20 +123,14 @@ Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
     }
     const auto extra = extra_index_snapshot_ptr();
     auto names = project_names(states, extra, inputs, Expand::Known);
-    const auto own = uri_from_path(state->normalized_path);
     const auto look = [&]() -> std::pair<bool, std::optional<Declaration>> {
         const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
         const auto& project = names->project;
         // Of `.clk,` the port of the instance: the signal here is in plain sight.
         auto [decls, written, doubt] =
-            meaning_at(project, names->definition, own, name,
+            meaning_at(project, names->definition, *state, name,
                        {names::Form::Plain, names::Form::ImplicitPortName,
                         names::Form::ImplicitPortValue});
-        if (!written)
-            if (const auto macro = define_around(*state, name.line); !macro.empty()) {
-                decls = meaning_in_macro(project, names->definition, own, macro, name.name);
-                written = !decls.empty();
-            }
         if (decls.empty())
             return {written, std::nullopt};
         auto decl = decls.front();

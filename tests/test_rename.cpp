@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "features/rename.hpp"
+#include "project_root.hpp"
 #include "string_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -473,6 +474,22 @@ TEST_CASE("rename refuses a module declared twice in an implicit project", "[ren
 
     CHECK_THROWS_WITH(provide_rename(analyzer, params, /*implicit_project=*/true),
                       Catch::Matchers::ContainsSubstring("declared 2 times"));
+}
+
+TEST_CASE("rename in an implicit project does not count another project's module", "[rename]") {
+    DuplicateModuleTree tree("implicit-other");
+    tree.write("b/lazyverilog.toml", "[design]\n");
+    auto resolver = std::make_shared<ProjectRootResolver>();
+    resolver->set_implicit_roots({tree.root});
+    Analyzer analyzer;
+    analyzer.set_project_root_resolver(resolver);
+    const auto params = tree.open_and_aim(analyzer);
+
+    const auto edit = provide_rename(analyzer, params, /*implicit_project=*/true);
+    REQUIRE(edit.changes.has_value());
+    CHECK(edit.changes->contains(uri_from_path(tree.top)));
+    CHECK(edit.changes->contains(uri_from_path(tree.dup_a)));
+    CHECK_FALSE(edit.changes->contains(uri_from_path(tree.dup_b)));
 }
 
 TEST_CASE("rename of a module declared twice is allowed in an explicit project", "[rename]") {

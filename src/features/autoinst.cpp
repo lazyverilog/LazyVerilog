@@ -1,189 +1,137 @@
 #include "autoinst.hpp"
 #include "../design_units.hpp"
-#include "../string_utils.hpp"
-#include "../syntax_index_shared.hpp"
+#include "../port_order.hpp"
+#include "instance_edit.hpp"
+
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
-#include <slang/syntax/AllSyntax.h>
-#include <slang/syntax/SyntaxTree.h>
-#include <slang/syntax/SyntaxVisitor.h>
-#include <slang/text/SourceManager.h>
 
-using namespace slang;
-using namespace slang::syntax;
+using namespace instance_edit;
 
-// ── Collect HierarchyInstantiation candidates ─────────────────────────────────
+namespace {
 
-struct InstCandidate {
-    int first_line; // 0-based
-    const HierarchyInstantiationSyntax* node;
-};
-
-struct InstCollector : public SyntaxVisitor<InstCollector> {
-    const SourceManager& sm;
-    std::vector<InstCandidate> candidates;
-
-    explicit InstCollector(const SourceManager& s) : sm(s) {}
-
-    void handle(const HierarchyInstantiationSyntax& node) {
-        auto tok = node.getFirstToken();
-        if (tok.valid() && tok.location().valid()) {
-            size_t ln = sm.getFileLineNumber(tok.location());
-            int line_0 = (int)(ln > 0 ? ln - 1 : 0);
-            candidates.push_back({line_0, &node});
-        }
-        visitDefault(node);
-    }
-};
-
-// ── Find end line of instantiation (scan for ';') ────────────────────────────
-
-static int find_inst_end(const std::vector<std::string>& lines, int start_line) {
-    for (int i = start_line; i < (int)lines.size(); ++i) {
-        if (lines[i].find(';') != std::string::npos)
-            return i;
-    }
-    return (int)lines.size() - 1;
-}
-
-static bool is_instance_port_direction(std::string_view direction) {
-    // Module parameters are stored alongside ports in SyntaxIndex::ModuleEntry
-    // so parameter-completion and signature-help can share the same compact
-    // module facts.  AutoInst, however, emits the instance *port* connection
-    // list and must not turn #(parameter WIDTH=...) into .WIDTH(...).
-    return direction != "parameter" && direction != "localparam";
-}
-
-static void push_unique_port(std::vector<std::string>& ports, std::unordered_set<std::string>& seen,
-                             std::string name) {
-    if (!name.empty() && seen.insert(name).second)
-        ports.push_back(std::move(name));
-}
-
-static std::vector<std::string> port_names_of(const ModuleEntry& module) {
+/// The ports of @p module as the code of another file writes them, in order.
+std::vector<std::string> port_names(const ModuleEntry& module) {
     std::vector<std::string> names;
+    std::unordered_set<std::string_view> seen;
     for (const auto& port : module.ports)
-        if (is_instance_port_direction(port.direction))
+        if (!port.is_parameter() && !port.name.empty() && seen.insert(port.name).second)
             names.push_back(port.name);
     return names;
 }
 
-// ── Main implementation ───────────────────────────────────────────────────────
-
-std::optional<AutoinstResult> autoinst_impl(const DocumentState& state, int line, int /*col*/,
-                                            DesignUnits& units) {
-    if (!state.tree)
-        return std::nullopt;
-
-    auto& sm = state.tree->sourceManager();
-    InstCollector collector(sm);
-    state.tree->root().visit(collector);
-
-    auto& candidates = collector.candidates;
-    if (candidates.empty())
-        return std::nullopt;
-
-    // Sort descending by first_line
-    std::sort(
-        candidates.begin(), candidates.end(),
-        [](const InstCandidate& a, const InstCandidate& b) { return a.first_line > b.first_line; });
-
-    auto lines = split_lines_owned(state.text);
-
-    // Find the first candidate where target line <= end_line
-    for (const auto& cand : candidates) {
-        if (cand.first_line > line)
-            continue;
-        int end_line = find_inst_end(lines, cand.first_line);
-        if (line > end_line)
-            continue;
-
-        // Found the instantiation
-        const auto* node = cand.node;
-        std::string module_type = std::string(node->type.valueText());
-
-        // Get instance name
-        std::string inst_name = module_type;
-        for (uint32_t i = 0; i < node->instances.size(); ++i) {
-            const auto* inst = node->instances[i];
-            if (inst && inst->decl) {
-                inst_name = std::string(inst->decl->name.valueText());
-                break;
-            }
-        }
-
-        const auto* unit = units.find(module_type);
-        auto port_names = unit ? port_names_of(*unit->module) : std::vector<std::string>{};
-        if (port_names.empty())
-            return std::nullopt;
-
-        AutoinstResult result;
-        result.module_name = module_type;
-        if (node->parameters)
-            result.parameter_text = node->parameters->toString();
-        result.instance_name = inst_name;
-        result.port_names = std::move(port_names);
-        result.line_start = cand.first_line;
-        result.line_end = end_line;
-        for (const auto* inst : node->instances) {
-            if (!inst)
-                continue;
-            for (const auto* conn : inst->connections) {
-                if (const auto* named = conn ? conn->as_if<NamedPortConnectionSyntax>() : nullptr) {
-                    std::string signal = simple_identifier_from_expr(named->expr);
-                    if (!signal.empty())
-                        result.existing_connections[std::string(named->name.valueText())] = signal;
-                }
-            }
-            break;
-        }
-        return result;
+/// Names the connections of a positional @p list, whose order has to be known.
+void name_connections(ConnectionList& list, const ModuleEntry& module) {
+    if (module.port_order.status != PortOrderStatus::Known)
+        throw Refusal{"its connections are positional, and the order of the module's ports is not "
+                      "certain"};
+    const auto& slots = module.port_order.slots;
+    while (!list.items.empty() && list.items.back().kind == Connection::Kind::Blank &&
+           list.items.size() > 1) {
+        auto tail = std::move(list.items.back().after);
+        list.items.pop_back();
+        append(list.items.back().after, std::move(tail));
     }
-    return std::nullopt;
+    if (list.items.size() > slots.size())
+        throw Refusal{"it has " + std::to_string(list.items.size()) +
+                      " connections, the module has " + std::to_string(slots.size()) + " ports"};
+    for (size_t i = 0; i < list.items.size(); ++i) {
+        auto& item = list.items[i];
+        const bool blank = item.kind == Connection::Kind::Blank;
+        if (slots[i].name.empty())
+            throw Refusal{"port " + std::to_string(i + 1) + " of the module has no name"};
+        item.name = bare_port_name(slots[i].name);
+        if (blank && slots[i].has_default)
+            throw Refusal{"a blank position gives port '" + item.name + "' its default"};
+        item.kind = blank ? Connection::Kind::NamedOpen : Connection::Kind::Named;
+    }
 }
 
-// ── Format autoinst ───────────────────────────────────────────────────────────
-
-std::string format_autoinst(const AutoinstResult& result, const std::string& source) {
-    auto lines = split_lines_owned(source);
-
-    // Detect base indent from original line
-    std::string base_indent;
-    if (result.line_start < (int)lines.size()) {
-        const std::string& orig = lines[result.line_start];
-        size_t first_non_space = orig.find_first_not_of(" \t");
-        if (first_non_space != std::string::npos)
-            base_indent = orig.substr(0, first_non_space);
+/// Whether the module has the ports read here in every build.
+bool all_ports_read(const ModuleEntry& module) {
+    switch (module.port_order.status) {
+        case PortOrderStatus::Known:
+        case PortOrderStatus::NotListed:
+        case PortOrderStatus::Duplicate:
+            return true;
+        default:
+            return false;
     }
-    std::string port_indent = base_indent + "    ";
+}
 
-    // Parse existing connections
-    auto existing = result.existing_connections;
-
-    // Find longest port name for alignment
-    size_t max_name_len = 0;
-    for (const auto& p : result.port_names)
-        max_name_len = std::max(max_name_len, p.size());
-
-    std::string out;
-    out += base_indent + result.module_name + " ";
-    if (!result.parameter_text.empty())
-        out += result.parameter_text + " ";
-    out += result.instance_name + " (\n";
-
-    for (size_t i = 0; i < result.port_names.size(); ++i) {
-        const auto& name = result.port_names[i];
-        // Pad port name
-        std::string padded = name;
-        while (padded.size() < max_name_len)
-            padded += ' ';
-        std::string comma = (i + 1 < result.port_names.size()) ? "," : "";
-        std::string conn = name; // default: connect to same-name signal
-        auto it = existing.find(name);
-        if (it != existing.end() && !it->second.empty())
-            conn = it->second;
-        out += port_indent + "." + padded + " (" + conn + ")" + comma + "\n";
+std::vector<Item> place(ConnectionList& list, const ModuleEntry& module) {
+    const auto names = port_names(module);
+    std::unordered_map<std::string_view, size_t> index_of;
+    size_t width = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        index_of.emplace(names[i], i);
+        width = std::max(width, syntax_edit::written_name(names[i]).size());
     }
-    out += base_indent + ");";
+
+    std::vector<std::optional<Item>> placed(names.size());
+    bool wildcard = false;
+    auto* loose = &list.head; // where a comment of no connection goes
+    for (auto& item : list.items) {
+        const auto it = item.kind == Connection::Kind::Wildcard ? index_of.end()
+                                                                : index_of.find(item.name);
+        if (it == index_of.end()) {
+            // `.*`, or a port the module does not have any more.
+            if (item.kind == Connection::Kind::Wildcard)
+                wildcard = true;
+            else if (item.kind != Connection::Kind::Blank && !all_ports_read(module))
+                throw Refusal{"the module has no port '" + item.name +
+                              "' in this build, and may have it in another"};
+            append(*loose, std::move(item.before));
+            append(*loose, std::move(item.after));
+            continue;
+        }
+        auto& target = placed[it->second];
+        if (target)
+            throw Refusal{"port '" + item.name + "' is connected twice"};
+        target = Item{std::move(item.value), std::move(item.before), std::move(item.after)};
+        loose = &target->after;
+    }
+    if (wildcard)
+        for (const auto& slot : module.port_order.slots)
+            if (const auto it = index_of.find(bare_port_name(slot.name));
+                slot.has_default && it != index_of.end() && !placed[it->second])
+                throw Refusal{"'.*' may leave port '" + std::string(it->first) +
+                              "' at its default"};
+
+    std::vector<Item> out;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto name = syntax_edit::written_name(names[i]);
+        // A port not mentioned gets the signal of its name.
+        auto item = placed[i] ? std::move(*placed[i]) : Item{.value = name};
+        item.value = "." + name + std::string(width - name.size() + 1, ' ') + "(" + item.value + ")";
+        out.push_back(std::move(item));
+    }
     return out;
+}
+
+} // namespace
+
+std::optional<AutoinstEdit> autoinst_named(const DocumentState& state, int line, int col,
+                                           DesignUnits& units) {
+    const auto doc = Document::of(state);
+    const auto selection = doc ? instance_at(*doc, *state.tree, line, col) : std::nullopt;
+    const auto* unit = selection ? units.find(selection->module_name) : nullptr;
+    if (!unit || port_names(*unit->module).empty())
+        return std::nullopt;
+
+    AutoinstEdit result{.module_name = selection->module_name};
+    try {
+        if (!selection->target)
+            throw Refusal{kSeveralInstances};
+        check_instance(*doc, *state.tree, *selection->target);
+        auto list = read_connections(*doc, *selection->target->instance);
+        if (is_positional(list))
+            name_connections(list, *unit->module);
+        const auto items = place(list, *unit->module);
+        result.edit = replace_connections(*doc, *selection->target, render(list.head, items));
+    } catch (Refusal& refusal) {
+        result.refusal = std::move(refusal.reason);
+    }
+    return result;
 }

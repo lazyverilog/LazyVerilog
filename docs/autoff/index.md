@@ -20,7 +20,9 @@ end
 ```
 
 The first branch is treated as reset and the `else` branch as capture, whatever the clock and reset
-are called. A signal already assigned is skipped. The preview is shown in a confirmation window in
+are called. A register that anything already assigns is skipped. Only an `always_ff` below the
+declaration, in the same module or generate block, is used. An array is reset with
+`'{default: '0}`. The preview is shown in a confirmation window in
 Neovim. The `All` commands do every qualifying declaration in the file at once.
 
 Requirements:

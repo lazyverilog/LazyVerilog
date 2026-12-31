@@ -46,8 +46,6 @@ bool perf_trace_enabled() {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr size_t kMaxRtlTreeDepth = 256;
-
 // How long the parse queue must stay empty before the parse worker rebuilds the
 // live project shard of a buffer it has just reparsed.  Short enough that a user
 // who stops typing sees project-wide features catch up immediately, long enough
@@ -2591,6 +2589,24 @@ std::vector<std::shared_ptr<const DocumentState>> Analyzer::project_file_states_
     return states;
 }
 
+std::shared_ptr<const DocumentState>
+Analyzer::parsed_file_sync(const std::string& raw_path) const {
+    const auto path = normalize_filesystem_path(raw_path).string();
+    std::shared_ptr<const ProjectParseInputs> parse_inputs;
+    std::vector<OpenTextOverlay> open_overlays;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        parse_inputs = parse_inputs_;
+        for (const auto& [open_uri, open_state] : docs_)
+            if (open_state)
+                open_overlays.push_back(OpenTextOverlay{
+                    .uri = open_uri, .path = open_state->normalized_path, .state = open_state});
+    }
+    const auto& inputs = parse_inputs->for_path(path);
+    return make_file_state_with_options(path, inputs.defines, inputs.include_dir_paths,
+                                        open_overlays, true);
+}
+
 std::shared_ptr<const DocumentState> Analyzer::get_state(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
     auto it = docs_.find(uri);
@@ -2806,39 +2822,6 @@ static std::string append_hover_suffix(std::string base, const std::string& suff
         return base;
     base += (base.empty() ? "" : " ") + suffix;
     return base;
-}
-
-static std::string format_ports_doc(const std::string& ports_text) {
-    auto text = trim_copy(ports_text);
-    if (text.size() < 2 || text.front() != '(' || text.back() != ')')
-        return text;
-
-    auto inner = trim_copy(text.substr(1, text.size() - 2));
-    if (inner.empty())
-        return "()";
-
-    std::vector<std::string> ports;
-    size_t start = 0;
-    while (start <= inner.size()) {
-        const size_t comma = inner.find(',', start);
-        if (comma == std::string::npos) {
-            ports.push_back(trim_copy(inner.substr(start)));
-            break;
-        }
-        ports.push_back(trim_copy(inner.substr(start, comma - start)));
-        start = comma + 1;
-    }
-    if (ports.size() <= 1)
-        return "(" + inner + ")";
-
-    std::string out = "(\n";
-    for (size_t i = 0; i < ports.size(); ++i) {
-        out += "    " + ports[i];
-        if (i + 1 != ports.size())
-            out += ",\n";
-    }
-    out += "\n)";
-    return out;
 }
 
 static std::string module_doc_from_entry(const ModuleEntry& module) {
@@ -3314,25 +3297,12 @@ symbol_info_from_definition(const slang::syntax::SyntaxTree& tree, const std::st
                     node.prototype->name->as_if<slang::syntax::IdentifierNameSyntax>()) {
                 auto kind =
                     node.kind == slang::syntax::SyntaxKind::TaskDeclaration ? "task" : "function";
-                std::string doc;
-                std::string detail(kind);
-                if (node.kind == slang::syntax::SyntaxKind::TaskDeclaration) {
-                    auto ports =
-                        node.prototype->portList ? node.prototype->portList->toString() : "";
-                    doc = "```\ntask " + name + format_ports_doc(ports) + "\n```";
-                } else {
-                    auto return_type = render_syntax_node_text(sm, *node.prototype->returnType);
-                    auto ports =
-                        node.prototype->portList ? node.prototype->portList->toString() : "";
-                    doc = "```\nfunction " + return_type + " " + name + format_ports_doc(ports) +
-                          "\n```";
-                }
                 if (identifier->identifier.valueText() == name &&
                     token_at_location(sm, identifier->identifier, definition)) {
                     result = SymbolInfo{.name = name,
                                         .kind = kind,
-                                        .detail = detail,
-                                        .doc = std::move(doc),
+                                        .detail = kind,
+                                        .doc = make_subroutine_signature(*node.prototype, name, sm),
                                         .line = definition.line,
                                         .col = definition.col};
                 }
@@ -3544,6 +3514,15 @@ std::string_view define_around(const DocumentState& state, int line) {
     return text.substr(0, size_t(end - text.begin()));
 }
 
+std::optional<IdentifierAtPosition> macro_text_word_at(const DocumentState& state, int line,
+                                                       int col) {
+    const auto word = extract_ident_span(state.text, line, col);
+    if (!word || std::isdigit((unsigned char)word->text.front()) ||
+        define_around(state, line).empty())
+        return std::nullopt;
+    return IdentifierAtPosition{word->text, line, word->start_col, word->end_col};
+}
+
 static bool index_entry_location_matches(const SyntaxIndex& idx, SourceFileID file_id,
                                          int line_one_based, int col_zero_based,
                                          const Location& definition) {
@@ -3655,7 +3634,7 @@ static std::optional<SymbolInfo> symbol_info_from_index(const SyntaxIndex& idx,
             if (!index_entry_location_matches(idx, port.file_id, port.line, port.col, definition))
                 continue;
             const bool is_parameter =
-                port.direction == "parameter" || port.direction == "localparam";
+                port.is_parameter();
             std::string detail =
                 is_parameter ? port.type : (port.decl_type.empty() ? port.type : port.decl_type);
             if (is_parameter && !port.default_value.empty())
@@ -3846,18 +3825,6 @@ macro_definition(const DocumentState& state, const std::string& uri,
     return std::nullopt;
 }
 
-/// The name written there, or the word there in the text of a `define.
-static std::optional<IdentifierAtPosition> name_or_macro_word(const DocumentState& state,
-                                                              const std::string& uri, int line,
-                                                              int col) {
-    if (auto name = name_in_state(state, uri, line, col))
-        return name;
-    if (const auto word = extract_ident_span(state.text, line, col);
-        word && !define_around(state, line).empty())
-        return IdentifierAtPosition{word->text, line, word->start_col, word->end_col};
-    return std::nullopt;
-}
-
 /// What hover calls a declaration that nothing describes better.
 static std::string_view kind_word(names::DeclKind kind) {
     using enum names::DeclKind;
@@ -3935,7 +3902,7 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
     if (ident.empty())
         return std::nullopt;
 
-    const auto written = name_or_macro_word(*state, uri, line, col);
+    const auto written = name_in_state(*state, uri, line, col);
     const auto extra_files = ranked_extra_files(*state);
     if (written && is_macro_name(*state, *written)) {
         const auto macro = macro_definition(*state, uri, *written, *extra_files);
@@ -4193,7 +4160,7 @@ std::optional<Location> Analyzer::definition_of(const std::string& uri, int line
     if (!state || !state->tree)
         return std::nullopt;
 
-    const auto name = name_or_macro_word(*state, uri, line, col);
+    const auto name = name_in_state(*state, uri, line, col);
     std::optional<Location> result;
     if (name && is_macro_name(*state, *name)) {
         if (auto macro = macro_definition(*state, uri, *name, *ranked_extra_files(*state)))
@@ -5240,16 +5207,6 @@ template <typename Missing> bool Analyzer::any_file_to_read_locked(const Missing
            });
 }
 
-bool Analyzer::files_unread() const {
-    std::lock_guard<std::mutex> lock(map_mutex_);
-    return any_file_to_read_locked([&](const std::string& path) {
-        const auto uri = uri_from_path(path);
-        const auto open = docs_.find(uri);
-        const bool has_tree = open != docs_.end() && open->second && open->second->tree;
-        return !has_tree && !shards_.file(uri);
-    });
-}
-
 bool Analyzer::files_unpublished() const {
     std::lock_guard<std::mutex> lock(map_mutex_);
     return project_index_files_stored_ != project_index_files_published_ ||
@@ -5831,220 +5788,6 @@ std::vector<ParseDiagInfo> Analyzer::semantic_diagnostics(const std::string& uri
 std::vector<std::string> Analyzer::semantic_diagnostic_uris() const {
     std::lock_guard<std::mutex> lock(map_mutex_);
     return docs_.semantic_diagnostic_uris();
-}
-
-namespace {
-
-struct RtlIndexedInstance {
-    InstanceEntry entry;
-    std::string uri;
-};
-
-struct RtlModuleLocation {
-    std::string uri;
-    int line{0};
-    int col{0};
-};
-
-struct RtlIndexView {
-    std::unordered_map<std::string, RtlModuleLocation> modules;
-    std::vector<RtlIndexedInstance> instances;
-    // parent module name -> indexes into `instances`.
-    //
-    // Forward RTL tree construction asks the same question at every hierarchy
-    // node: "which instances are declared directly inside this module?"  The
-    // old implementation answered that by scanning every indexed instance for
-    // every visited module, which made tree building O(visited modules × total
-    // instances).  Keep the instance vector as the canonical per-request
-    // storage (reverse tree construction still benefits from a flat list), and
-    // build this small adjacency table once after all open/project shards have
-    // been merged into the request-local view.
-    std::unordered_map<std::string, std::vector<size_t>> instances_by_parent;
-};
-
-void add_rtl_index_file(RtlIndexView& view, std::unordered_set<std::string>& seen_uris,
-                        const std::string& uri, const SyntaxIndex& index) {
-    if (!seen_uris.insert(uri).second)
-        return;
-
-    for (const auto& module : index.modules) {
-        // First definition wins to preserve the historical RTL tree behavior
-        // where duplicate module names resolve to the first indexed file.  Keep
-        // the source location next to the URI so editor clients can jump to the
-        // definition line without issuing a second definition request.
-        view.modules.try_emplace(module.name, RtlModuleLocation{
-            .uri = uri,
-            .line = module.line,
-            .col = module.col,
-        });
-    }
-
-    for (const auto& instance : index.instances)
-        view.instances.push_back(RtlIndexedInstance{.entry = instance, .uri = uri});
-}
-
-void build_rtl_parent_adjacency(RtlIndexView& view) {
-    view.instances_by_parent.clear();
-
-    for (size_t i = 0; i < view.instances.size(); ++i) {
-        const auto& parent_module = view.instances[i].entry.parent_module;
-        if (parent_module.empty())
-            continue;
-        view.instances_by_parent[parent_module].push_back(i);
-    }
-}
-
-} // namespace
-
-// Shared start of rtl_tree() and rtl_tree_reverse(): fill @p view from every
-// open buffer and project shard, and name the first module declared in @p uri.
-template <class View>
-std::optional<std::string> Analyzer::rtl_view_for(const std::string& uri, View& view) const {
-    auto state = get_state(uri);
-    if (!state || !state->tree)
-        return std::nullopt;
-    // By reference, for the reason above.
-    const auto& state_index = get_structural_index(*state);
-    if (state_index.modules.empty())
-        return std::nullopt;
-
-    std::vector<std::pair<std::string, std::shared_ptr<const DocumentState>>> open_states;
-    std::shared_ptr<const std::vector<ExtraFileInfo>> extra_snapshot;
-    {
-        std::lock_guard<std::mutex> lock(map_mutex_);
-        open_states.reserve(docs_.size());
-        for (const auto& [state_uri, state_snapshot] : docs_)
-            open_states.emplace_back(state_uri, state_snapshot);
-        extra_snapshot = extra_file_snapshot_locked();
-    }
-
-    std::unordered_set<std::string> seen_uris;
-    for (const auto& [state_uri, state_snapshot] : open_states) {
-        if (state_snapshot && state_snapshot->tree)
-            add_rtl_index_file(view, seen_uris, state_uri, get_structural_index(*state_snapshot));
-    }
-    for (const auto& extra : *extra_snapshot)
-        add_rtl_index_file(view, seen_uris, extra.uri, extra.index_ref());
-
-    const auto* root = &state_index.modules.front();
-    for (const auto& module : state_index.modules) {
-        if (module.line > 0 && (root->line <= 0 || module.line < root->line))
-            root = &module;
-    }
-    return root->name;
-}
-
-std::optional<RtlTreeNode> Analyzer::rtl_tree(const std::string& uri) const {
-    RtlIndexView view;
-    const auto root_name = rtl_view_for(uri, view);
-    if (!root_name)
-        return std::nullopt;
-    build_rtl_parent_adjacency(view);
-
-    std::function<RtlTreeNode(const std::string&, size_t, std::unordered_set<std::string>&)> build =
-        [&](const std::string& module_name, size_t depth,
-            std::unordered_set<std::string>& seen) -> RtlTreeNode {
-        auto module_it = view.modules.find(module_name);
-        RtlTreeNode node{
-            .name = module_name,
-            .inst = {},
-            .file = module_it != view.modules.end() ? module_it->second.uri : std::string{},
-            .line = module_it != view.modules.end() ? module_it->second.line : 0,
-            .col = module_it != view.modules.end() ? module_it->second.col : 0,
-            .children = {},
-            .recursive = seen.contains(module_name),
-        };
-        if (node.recursive || module_it == view.modules.end())
-            return node;
-        if (depth >= kMaxRtlTreeDepth) {
-            node.truncated = true;
-            return node;
-        }
-
-        seen.insert(module_name);
-        const auto children = view.instances_by_parent.find(module_name);
-        if (children == view.instances_by_parent.end()) {
-            seen.erase(module_name);
-            return node;
-        }
-        for (const size_t instance_index : children->second) {
-            const auto& inst = view.instances[instance_index];
-            if (inst.entry.module_name == module_name)
-                continue;
-            auto child = build(inst.entry.module_name, depth + 1, seen);
-            child.inst = inst.entry.instance_name;
-            node.children.push_back(std::move(child));
-        }
-        seen.erase(module_name);
-        return node;
-    };
-
-    std::unordered_set<std::string> seen;
-    return build(*root_name, 0, seen);
-}
-
-std::optional<RtlTreeNode> Analyzer::rtl_tree_reverse(const std::string& uri) const {
-    RtlIndexView view;
-    const auto target_name = rtl_view_for(uri, view);
-    if (!target_name)
-        return std::nullopt;
-
-    struct ParentRef {
-        std::string parent_module;
-        std::string inst_name;
-        std::string file_uri;
-    };
-    std::unordered_map<std::string, std::vector<ParentRef>> reverse_map;
-    for (const auto& inst : view.instances) {
-        if (inst.entry.parent_module.empty())
-            continue;
-        reverse_map[inst.entry.module_name].push_back(ParentRef{
-            .parent_module = inst.entry.parent_module,
-            .inst_name = inst.entry.instance_name,
-            .file_uri = inst.uri,
-        });
-    }
-
-    std::function<RtlTreeNode(const std::string&, size_t, std::unordered_set<std::string>&)> build =
-        [&](const std::string& module_name, size_t depth,
-            std::unordered_set<std::string>& seen) -> RtlTreeNode {
-        auto module_it = view.modules.find(module_name);
-        RtlTreeNode node{
-            .name = module_name,
-            .inst = {},
-            .file = module_it != view.modules.end() ? module_it->second.uri : std::string{},
-            .line = module_it != view.modules.end() ? module_it->second.line : 0,
-            .col = module_it != view.modules.end() ? module_it->second.col : 0,
-            .children = {},
-            .recursive = seen.contains(module_name),
-        };
-        if (node.recursive)
-            return node;
-        if (depth >= kMaxRtlTreeDepth) {
-            node.truncated = true;
-            return node;
-        }
-
-        seen.insert(module_name);
-        auto refs = reverse_map.find(module_name);
-        if (refs == reverse_map.end()) {
-            seen.erase(module_name);
-            return node;
-        }
-
-        for (const auto& parent : refs->second) {
-            auto child = build(parent.parent_module, depth + 1, seen);
-            child.inst = parent.inst_name;
-            if (child.file.empty())
-                child.file = parent.file_uri;
-            node.children.push_back(std::move(child));
-        }
-        seen.erase(module_name);
-        return node;
-    };
-
-    std::unordered_set<std::string> seen;
-    return build(*target_name, 0, seen);
 }
 
 bool Analyzer::queue_include_dependents_locked(const std::string& uri) const {

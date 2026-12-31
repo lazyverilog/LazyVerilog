@@ -1351,14 +1351,18 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
         const auto& here = project_.scope(scope);
         if (here.kind == ScopeKind::Subroutine && here.base != kNone)
             return meaning(member(type({scope.shard, here.parent, {}, 0, 0}, here.base), name));
-        auto found = declared(parent(scope), name, false, nullptr);
-        std::erase_if(found.decls, [&](const DeclRef& each) {
-            const auto inner = project_.decl(each).inner;
-            return inner == kNone || opening({each.shard, inner}) != scope;
-        });
-        if (found.decls.empty())
-            found.kind = Meaning::Foreign;
-        return meaning(std::move(found));
+        // Where the name of the scope is declared: not in the scope around it when that is
+        // the header of a loop, which is outside of the block and has no part in its name.
+        for (auto outer = parent(scope); outer; outer = parent(outer)) {
+            auto found = declared(outer, name, false, nullptr);
+            std::erase_if(found.decls, [&](const DeclRef& each) {
+                const auto inner = project_.decl(each).inner;
+                return inner == kNone || opening({each.shard, inner}) != scope;
+            });
+            if (!found.decls.empty())
+                return meaning(std::move(found));
+        }
+        return meaning({Meaning::Foreign, {}, {}, {}});
     }
     case Role::PatternKey: {
         const auto of =

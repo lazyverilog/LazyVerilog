@@ -85,8 +85,8 @@ TEST_CASE("user pattern: a name of any length is paired by AutoFF", "[user-patte
     const auto state = parsed(analyzer, flop_of(name, "r_" + name));
     AutoffResult one, all;
     on_small_stack([&] {
-        one = preview_autoff(*state, 1, "^r_.*$");
-        all = preview_autoff_all(*state, "^r_.*$");
+        one = autoff(*state, 1, "^r_.*$");
+        all = autoff_all(*state, "^r_.*$");
     });
     CHECK(one.pairs.size() == 1);
     CHECK(all.pairs.size() == 1);
@@ -148,8 +148,7 @@ TEST_CASE("user pattern: an invalid one", "[user-pattern]") {
     // and AutoFF says so.
     Analyzer analyzer;
     const auto state = parsed(analyzer, flop_of("a", "r_a"));
-    for (const auto& result : {autoff(*state, 1, "(a"), autoff_all(*state, "(a"),
-                               preview_autoff(*state, 1, "(a"), preview_autoff_all(*state, "(a")}) {
+    for (const auto& result : {autoff(*state, 1, "(a"), autoff_all(*state, "(a")}) {
         CHECK(result.has_error);
         CHECK(result.error == "AutoFF: invalid register_pattern '(a'");
     }
@@ -181,8 +180,7 @@ TEST_CASE("user pattern: one that takes too long", "[user-pattern]") {
     Analyzer analyzer;
     const auto state = parsed(analyzer, flop_of(name, "r_a"));
     for (const auto& result :
-         {autoff(*state, 1, kExpensive), autoff_all(*state, kExpensive),
-          preview_autoff(*state, 1, kExpensive), preview_autoff_all(*state, kExpensive)}) {
+         {autoff(*state, 1, kExpensive), autoff_all(*state, kExpensive)}) {
         CHECK(result.has_error);
         CHECK(result.error == "AutoFF: register_pattern takes too long to match a name");
         CHECK(result.edits.empty());

@@ -20,8 +20,10 @@ A preview shows the edits before anything is applied.
 
 ## What it edits
 
-- Sets `.port(signal)` on both instances, replacing an existing connection (the preview warns).
-- Declares the wire in the common parent if it is not declared yet.
+- Sets `.port(signal)` on both instances, replacing an existing connection (the preview warns). On an
+  instance with positional connections it sets the position of the port. Everything else stays as
+  written.
+- Declares the wire in the common parent if it is not declared yet, above its first use.
 - For instances in different branches of the hierarchy, adds pass-through ports on the modules between.
 - On a type mismatch it warns and continues, using the source port's type.
 
@@ -40,5 +42,7 @@ If neither port exists yet, the wire is `logic`.
 ## Limits
 
 Connect works on syntax, not elaboration, so it does not handle complex `generate` hierarchy,
-macro-generated instances, positional connections, or SystemVerilog `interface`/`modport` ports.
+macro-generated instances, or SystemVerilog `interface`/`modport` ports.
+When an edit cannot be made exactly, for example because of an `` `ifdef `` between the connections,
+Connect changes nothing and says why.
 Check the preview when the code is unusual.
