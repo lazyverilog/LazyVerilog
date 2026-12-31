@@ -62,7 +62,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 49: a macro use whose arguments never end is not expanded (slang patch).
 // 50: ports and parameters have what they take over from the one before.
 // 51: where the text of a declaration is; the arguments of a subroutine as a list.
-constexpr uint32_t kFormatVersion = 52;
+// 53: types are spaced as they are written; no imports, which the name graph has.
+constexpr uint32_t kFormatVersion = 53;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -709,8 +710,6 @@ void write_value(Writer& w, const ValueEntry& v) {
     w.str(v.generate_label);
     w.str(v.default_value);
     w.u32(v.file_id);
-    w.i32(v.scope_start_line);
-    w.i32(v.scope_end_line);
     w.i32(v.line);
     w.i32(v.col);
     w.seq(v.formals, [&](const FormalEntry& f) {
@@ -728,8 +727,6 @@ ValueEntry read_value(Reader& r) {
     v.generate_label = r.str();
     v.default_value = r.str();
     v.file_id = r.file_id();
-    v.scope_start_line = r.i32();
-    v.scope_end_line = r.i32();
     v.line = r.i32();
     v.col = r.i32();
     v.formals = r.seq<FormalEntry>([&] {
@@ -739,32 +736,6 @@ ValueEntry read_value(Reader& r) {
         return f;
     });
     return v;
-}
-
-void write_import(Writer& w, const ImportEntry& i) {
-    w.str(i.package_name);
-    w.str(i.symbol_name);
-    w.boolean(i.wildcard);
-    w.str(i.parent_scope);
-    w.u32(i.file_id);
-    w.i32(i.start_line);
-    w.i32(i.end_line);
-    w.i32(i.start_col);
-    w.i32(i.end_col);
-}
-
-ImportEntry read_import(Reader& r) {
-    ImportEntry i;
-    i.package_name = r.str();
-    i.symbol_name = r.str();
-    i.wildcard = r.boolean();
-    i.parent_scope = r.str();
-    i.file_id = r.file_id();
-    i.start_line = r.i32();
-    i.end_line = r.i32();
-    i.start_col = r.i32();
-    i.end_col = r.i32();
-    return i;
 }
 
 void write_macro_reference(Writer& w, const MacroReference& e) {
@@ -852,8 +823,7 @@ static_assert(sizeof(ClassEntry) == 160, "ClassEntry changed: update codec + kFo
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ValueEntry) == 240, "ValueEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ValueEntry) == 232, "ValueEntry changed: update codec + kFormatVersion");
 // A field added into existing padding leaves sizeof() unchanged: the asserts
 // catch a layout change, not every field change.
 static_assert(sizeof(MacroReference) == 56, "MacroReference changed: update codec + kFormatVersion");
@@ -865,7 +835,7 @@ static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFor
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 800, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1653,7 +1623,6 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.typedefs, [&](const TypedefEntry& t) { write_typedef(w, t); });
     w.seq(index.macros, [&](const MacroEntry& m) { write_macro(w, m); });
     w.seq(index.values, [&](const ValueEntry& v) { write_value(w, v); });
-    w.seq(index.imports, [&](const ImportEntry& i) { write_import(w, i); });
     w.seq(index.macro_references,
           [&](const MacroReference& e) { write_macro_reference(w, e); });
     w.boolean(index.lists_unlisted_names);
@@ -1757,7 +1726,6 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.typedefs = r.seq<TypedefEntry>([&] { return read_typedef(r); });
     index.macros = r.seq<MacroEntry>([&] { return read_macro(r); });
     index.values = r.seq<ValueEntry>([&] { return read_value(r); });
-    index.imports = r.seq<ImportEntry>([&] { return read_import(r); });
     index.macro_references =
         r.seq<MacroReference>([&] { return read_macro_reference(r); });
     index.lists_unlisted_names = r.boolean();

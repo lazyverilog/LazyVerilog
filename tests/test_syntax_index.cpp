@@ -72,7 +72,7 @@ TEST_CASE("syntax_index: finds memory module and its ports", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kMemory);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, kMemory);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto it = std::find_if(idx.modules.begin(), idx.modules.end(),
                            [](const ModuleEntry& m) { return m.name == "memory"; });
@@ -92,7 +92,7 @@ TEST_CASE("syntax_index: finds memory module and its ports", "[index]") {
 
 TEST_CASE("syntax_index: finds top module", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kMemory);
-    auto idx = SyntaxIndex::build(*tree, kMemory);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto it = std::find_if(idx.modules.begin(), idx.modules.end(),
                            [](const ModuleEntry& m) { return m.name == "top"; });
@@ -101,7 +101,7 @@ TEST_CASE("syntax_index: finds top module", "[index]") {
 
 TEST_CASE("syntax_index: finds memory instantiation in top", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kMemory);
-    auto idx = SyntaxIndex::build(*tree, kMemory);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto it = std::find_if(idx.instances.begin(), idx.instances.end(),
                            [](const InstanceEntry& e) { return e.module_name == "memory"; });
@@ -151,7 +151,7 @@ endmodule
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, text);
+    auto idx = SyntaxIndex::build(*tree);
 
     std::set<std::string> names;
     for (const auto& inst : idx.instances) {
@@ -182,7 +182,7 @@ endmodule
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, text);
+    auto idx = SyntaxIndex::build(*tree);
 
     REQUIRE(idx.instances.size() == 1);
     const auto& inst = idx.instances.front();
@@ -206,7 +206,7 @@ TEST_CASE("syntax_index: standalone package root preserves package symbols", "[i
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, text);
+    auto idx = SyntaxIndex::build(*tree);
 
     CHECK(idx.package_names.contains("standalone_pkg"));
     REQUIRE(idx.package_symbols.contains("standalone_pkg"));
@@ -225,7 +225,7 @@ TEST_CASE("syntax_index: standalone interface root preserves interface identity"
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, text);
+    auto idx = SyntaxIndex::build(*tree);
 
     CHECK(idx.interface_names.contains("standalone_if"));
     REQUIRE(idx.module_by_name.contains("standalone_if"));
@@ -244,7 +244,7 @@ TEST_CASE("syntax_index: standalone class and typedef roots are indexed", "[inde
         auto tree = slang::syntax::SyntaxTree::fromText(text);
         REQUIRE(tree != nullptr);
 
-        auto idx = SyntaxIndex::build(*tree, text);
+        auto idx = SyntaxIndex::build(*tree);
         CHECK(idx.class_by_name.contains("standalone_cfg"));
     }
 
@@ -256,7 +256,7 @@ TEST_CASE("syntax_index: standalone class and typedef roots are indexed", "[inde
         auto tree = slang::syntax::SyntaxTree::fromText(text);
         REQUIRE(tree != nullptr);
 
-        auto idx = SyntaxIndex::build(*tree, text);
+        auto idx = SyntaxIndex::build(*tree);
         REQUIRE(idx.typedefs.size() == 1);
         CHECK(idx.typedefs[0].name == "standalone_packet_t");
     }
@@ -278,11 +278,110 @@ module top #(
 endmodule
 )";
 
+TEST_CASE("syntax_index: an open buffer and a closed file have the same declarations",
+          "[index]") {
+    const std::string text = R"(
+`define W 8
+`define T item
+localparam int unsigned TOP = 4'h3;
+class item;
+    `T held [4];
+    function new(int a); endfunction
+    extern function bit [3:0] get();
+endclass
+package p;
+    parameter type kind_t = logic [ `W-1 : 0];
+    function automatic int f(int a); return a; endfunction
+endpackage
+module m #(parameter type data_t = logic, int N = 2 * `W) (input data_t [N - 1:0] d [2]);
+    task t; endtask
+    genvar i;
+    for (i = 0; i < 2; i++) begin : lane
+        logic [ `W - 1:0] acc [N];
+        wire w;
+    end
+endmodule
+)";
+    const std::string uri = "file:///tmp/lazyverilog_same_declarations.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    const auto state = analyzer.get_state(uri);
+    REQUIRE((state && state->tree));
+
+    const auto listed = [](const SyntaxIndex& index) {
+        std::vector<std::string> all;
+        for (const auto& v : index.values)
+            all.push_back(v.kind + " " + v.type + " " + v.parent_scope + "." + v.generate_label +
+                          "." + v.name + " = " + v.default_value);
+        for (const auto& c : index.classes) {
+            for (const auto& f : c.fields)
+                all.push_back("field " + f.type + " " + c.name + "." + f.name);
+            for (const auto& m : c.methods)
+                all.push_back("method " + m.return_type + " " + c.name + "." + m.name);
+        }
+        for (const auto& t : index.typedefs)
+            all.push_back("type " + t.name + " = " + t.resolved);
+        return all;
+    };
+    const auto closed = listed(SyntaxIndex::build(*state->tree, uri));
+    CHECK(listed(get_structural_index(*state)) == closed);
+    CHECK(listed(get_dynamic_index(*state)) == closed);
+    CHECK(closed == std::vector<std::string>{
+                        "localparam int unsigned ..TOP = 4'h3",
+                        "parameter type p..kind_t = logic [ `W-1 : 0]",
+                        "function int p..f = ",
+                        "parameter type m..data_t = logic",
+                        "parameter int m..N = 2 * `W",
+                        "port data_t [N - 1:0] [2] m..d = ",
+                        "task  m..t = ",
+                        "genvar genvar m..i = ",
+                        "variable logic [ `W - 1:0] [N] m.lane.acc = ",
+                        "net  m.lane.w = ",
+                        "field item [4] item.held",
+                        "method  item.new",
+                        "method bit [3:0] item.get",
+                        "type kind_t = logic [ `W-1 : 0]",
+                        "type data_t = logic",
+                    });
+}
+
+TEST_CASE("syntax_index: a type and a value keep the macro calls the source writes", "[index]") {
+    const auto tree = slang::syntax::SyntaxTree::fromText(R"(
+`define NOTHING
+`define ADD(a, b) (a + b)
+`define DECLARE(name, w) logic [w-1:0] name; localparam int name``_w = w * 2;
+module m;
+    logic [`NOT_DEFINED-1:0] a;
+    logic [(`NOT_DEFINED*8)-1:0] b;
+    logic `NOTHING [3:0] c;
+    logic [`ADD(1, `NOT_DEFINED)-1:0] d;
+    logic [`ADD(1, `ADD(2, 3)) : 0] e;
+    `NOTHING logic f;
+    localparam int P = `ADD(1, 2) * `ADD(1, 2);
+    `DECLARE(g, 8)
+endmodule
+)");
+    std::vector<std::string> all;
+    for (const auto& v : SyntaxIndex::build(*tree).values)
+        all.push_back(v.name + ": " + v.type + " = " + v.default_value);
+    CHECK(all == std::vector<std::string>{
+                     "a: logic [`NOT_DEFINED-1:0] = ",
+                     "b: logic [(`NOT_DEFINED*8)-1:0] = ",
+                     "c: logic `NOTHING [3:0] = ",
+                     "d: logic [`ADD(1, `NOT_DEFINED)-1:0] = ",
+                     "e: logic [`ADD(1, `ADD(2, 3)) : 0] = ",
+                     "f: logic = ",
+                     "P: int = `ADD(1, 2) * `ADD(1, 2)",
+                     "g: logic [8-1:0] = ",
+                     "g_w: int = 8 * 2",
+                 });
+}
+
 TEST_CASE("syntax_index: package members get scoped-name lookup keys", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kPackageScoped);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, kPackageScoped);
+    auto idx = SyntaxIndex::build(*tree);
     REQUIRE(idx.package_names.contains("cpu_pkg"));
 
     const auto width_key = package_scoped_key("cpu_pkg", "WIDTH");
@@ -297,7 +396,7 @@ TEST_CASE("syntax_index: package members get scoped-name lookup keys", "[index]"
     auto depth_it = idx.package_value_by_scoped_name.find(depth_key);
     REQUIRE(depth_it != idx.package_value_by_scoped_name.end());
     CHECK(idx.values[depth_it->second].kind == "localparam");
-    CHECK(idx.values[depth_it->second].default_value == "WIDTH*2");
+    CHECK(idx.values[depth_it->second].default_value == "WIDTH * 2");
 
     const auto type_key = package_scoped_key("cpu_pkg", "byte_t");
     auto type_it = idx.package_type_by_scoped_name.find(type_key);
@@ -318,7 +417,7 @@ TEST_CASE("syntax_index: module parameters carry default values", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kPackageScoped);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, kPackageScoped);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto find_value = [&](std::string_view scope, std::string_view name) -> const ValueEntry* {
         for (const auto& v : idx.values) {
@@ -346,7 +445,7 @@ TEST_CASE("syntax_index: package parameters are indexed exactly once", "[index]"
     auto tree = slang::syntax::SyntaxTree::fromText(kPackageScoped);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, kPackageScoped);
+    auto idx = SyntaxIndex::build(*tree);
 
     // process_package() delegates parameter values to process_module(); a
     // duplicate here would double-count in every linear value scan.
@@ -376,7 +475,7 @@ endpackage
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
 
-    auto idx = SyntaxIndex::build(*tree, text);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto count_named = [](const auto& entries, std::string_view name) {
         return std::count_if(entries.begin(), entries.end(),
@@ -1010,7 +1109,7 @@ TEST_CASE("syntax_index: a type spelled as an object-like macro resolves to the 
                                "endclass\n";
     auto tree = slang::syntax::SyntaxTree::fromText(source);
     REQUIRE(tree != nullptr);
-    auto idx = SyntaxIndex::build(*tree, source);
+    auto idx = SyntaxIndex::build(*tree);
 
     auto holder = std::find_if(idx.classes.begin(), idx.classes.end(),
                                [](const ClassEntry& c) { return c.name == "holder"; });
@@ -1435,7 +1534,7 @@ TEST_CASE("project index: indexing a file is linear in its modules", "[index][sc
         CHECK(large_ms / small_ms < 2.5);
     };
     check("shard", [](const DocumentState& state) {
-        return SyntaxIndex::build(*state.tree, state.text);
+        return SyntaxIndex::build(*state.tree);
     });
     check("open buffer", [](const DocumentState& state) { return build_dynamic_file_index(state); });
 }

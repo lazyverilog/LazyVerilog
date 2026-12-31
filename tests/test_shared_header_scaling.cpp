@@ -104,10 +104,7 @@ class SharedHeaderProject {
 };
 
 /// SyntaxIndex::build() alone, on the shard path background project indexing
-/// uses: Declarations depth, restricted to the module's own file.
-/// IndexDepth::Full walks the macro table on purpose — it populates
-/// index.macros for the current file — so it would drown out what is measured
-/// here.
+/// uses: restricted to the module's own file.
 ///
 /// Parsing stays outside the measurement: preprocessing N macros legitimately
 /// costs O(N), and charging that to the index would hide the per-file cost.
@@ -138,7 +135,7 @@ struct ParsedModule {
     double build_cost() {
         return scaling::cost([&] {
             typedefs =
-                SyntaxIndex::build(*tree, source, IndexDepth::Declarations, uri).typedefs.size();
+                SyntaxIndex::build(*tree, uri).typedefs.size();
         });
     }
 };
@@ -154,7 +151,7 @@ TEST_CASE("shared header: a module-scoped typedef adds no scoped-lookup key", "[
         "module blk (input logic clk_i);\n" + typedef_body(8) + "endmodule\n";
     auto module_tree = slang::syntax::SyntaxTree::fromText(module_text);
     REQUIRE(module_tree != nullptr);
-    const auto module_index = SyntaxIndex::build(*module_tree, module_text);
+    const auto module_index = SyntaxIndex::build(*module_tree);
     CHECK(module_index.typedefs.size() == 8);
     CHECK(module_index.package_type_by_scoped_name.empty());
 
@@ -171,7 +168,7 @@ endclass
 )";
     auto scoped_tree = slang::syntax::SyntaxTree::fromText(scoped_text);
     REQUIRE(scoped_tree != nullptr);
-    const auto scoped_index = SyntaxIndex::build(*scoped_tree, scoped_text);
+    const auto scoped_index = SyntaxIndex::build(*scoped_tree);
     CHECK(scoped_index.package_type_by_scoped_name.contains(
         package_scoped_key("cfg_pkg", "byte_t")));
     CHECK(scoped_index.package_type_by_scoped_name.contains(
@@ -193,7 +190,7 @@ endclass
 )";
     auto tree = slang::syntax::SyntaxTree::fromText(text);
     REQUIRE(tree != nullptr);
-    const auto index = SyntaxIndex::build(*tree, text);
+    const auto index = SyntaxIndex::build(*tree);
 
     REQUIRE(index.class_by_name.contains("holder"));
     const auto& holder = index.classes[index.class_by_name.at("holder")];

@@ -3,6 +3,7 @@
 #include "../document_state.hpp"
 #include "LibLsp/lsp/lsTextDocumentPositionParams.h"
 #include "LibLsp/lsp/textDocument/completion.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -53,11 +54,20 @@ struct CompletionContext {
     // Extra-file macros are intentionally not flattened into unrelated files;
     // they appear here only when the current file itself defines/includes them.
     std::unordered_set<std::string> visible_macros;
-    // Package imports visible from the current document only.  Extra-file
+    // What is imported where the cursor is, by this document.  Extra-file
     // imports must not leak into unrelated buffers; otherwise one demo/test
     // file with `import uvm_pkg::*` makes UVM package members appear
     // everywhere in the merged design index.
-    std::vector<ImportEntry> visible_imports;
+    struct Import {
+        std::string package;
+        std::string symbol; ///< empty: `*`
+    };
+    std::vector<Import> imports;
+    bool imported(std::string_view package, std::string_view symbol) const {
+        return std::ranges::any_of(imports, [&](const Import& each) {
+            return each.package == package && (each.symbol.empty() || each.symbol == symbol);
+        });
+    }
 };
 
 // ── Cancellation ─────────────────────────────────────────────────────────────

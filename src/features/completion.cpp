@@ -562,13 +562,52 @@ static void dedupe_completion_items(std::vector<lsCompletionItem>& items) {
     items = std::move(deduped);
 }
 
-// Whether @p imp's design unit holds the cursor.  current_scope_name is the
-// innermost scope (a class, `C` for `C::m`), not the module or package the
-// import sits in; an import that knows its end is placed by its position range,
-// which the callers check next.
-static bool import_scope_reaches(const ImportEntry& imp, const CompletionContext& ctx) {
-    return imp.parent_scope.empty() || imp.end_line > 0 ||
-           imp.parent_scope == ctx.current_scope_name;
+/// What @p state imports at 0-based @p line and @p col: from the `import` on, to the end of
+/// the module, interface or package it is in, or of the file.
+static std::vector<CompletionContext::Import> imports_at(const DocumentState& state, int line,
+                                                         int col) {
+    std::vector<CompletionContext::Import> imports;
+    if (!state.tree)
+        return imports;
+    using namespace slang::syntax;
+    struct Visitor : SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        std::pair<int, int> cursor; ///< 1-based line, 0-based column
+        std::vector<CompletionContext::Import>& imports;
+        slang::BufferID buffer; ///< of what is walked; the unit's own, whatever it `include`s
+
+        Visitor(const slang::SourceManager& sm, std::pair<int, int> cursor,
+                std::vector<CompletionContext::Import>& imports)
+            : sm(sm), cursor(cursor), imports(imports) {}
+
+        void handle(const ModuleDeclarationSyntax& node) {
+            const auto end = syntax_end_pos_line1_col0(sm, node);
+            if (end.first != 0 && cursor >= end)
+                return;
+            const auto outside = std::exchange(
+                buffer, sm.getFullyExpandedLoc(node.sourceRange().start()).buffer());
+            visitDefault(node);
+            buffer = outside;
+        }
+        void handle(const PackageImportDeclarationSyntax& node) {
+            // Where the unit's own file spells it: a macro's usage, not its define.
+            if (cursor < spelled_pos_line1_col0(sm, node.keyword.location(), buffer))
+                return;
+            for (const auto* item : node.items)
+                if (item)
+                    imports.push_back(
+                        {token_value_text(item->package),
+                         item->item.kind == slang::parsing::TokenKind::Star
+                             ? std::string{}
+                             : token_value_text(item->item)});
+        }
+    } visitor(state.tree->sourceManager(), {line + 1, col}, imports);
+    const auto& root = state.tree->root();
+    // End of file is always in the file itself, unlike its first token.
+    if (const auto eof = root.getLastToken())
+        visitor.buffer = visitor.sm.getFullyExpandedLoc(eof.location()).buffer();
+    root.visit(visitor);
+    return imports;
 }
 
 static bool value_visible_in_context(const SyntaxIndex& index, const CompletionContext& ctx,
@@ -578,26 +617,7 @@ static bool value_visible_in_context(const SyntaxIndex& index, const CompletionC
         if (!index.package_names.count(value.parent_scope))
             return false;
 
-        bool imported = false;
-        for (const auto& imp : ctx.visible_imports) {
-            if (imp.package_name != value.parent_scope)
-                continue;
-            if (!import_scope_reaches(imp, ctx))
-                continue;
-            if (!import_in_effect_at(imp, ctx.line + 1, ctx.col))
-                continue;
-            if (imp.wildcard || imp.symbol_name == value.name) {
-                imported = true;
-                break;
-            }
-        }
-        if (!imported)
-            return false;
-    }
-
-    if (value.scope_start_line > 0 && value.scope_end_line > 0) {
-        const int one_based_line = ctx.line + 1;
-        if (one_based_line < value.scope_start_line || one_based_line > value.scope_end_line)
+        if (!ctx.imported(value.parent_scope, value.name))
             return false;
     }
 
@@ -614,17 +634,7 @@ static bool package_symbol_visible_in_identifier_context(const SyntaxIndex& inde
     if (ctx.current_scope_name == package_name)
         return true;
 
-    for (const auto& imp : ctx.visible_imports) {
-        if (imp.package_name != package_name)
-            continue;
-        if (!import_scope_reaches(imp, ctx))
-            continue;
-        if (!import_in_effect_at(imp, ctx.line + 1, ctx.col))
-            continue;
-        if (imp.wildcard || imp.symbol_name == symbol_name)
-            return true;
-    }
-    return false;
+    return ctx.imported(package_name, symbol_name);
 }
 
 static bool module_name_visible_in_identifier_context(const SyntaxIndex& index,
@@ -968,14 +978,12 @@ static void append_current_file_imported_package_items(const DocumentState& stat
     std::unordered_set<std::string> imported_pkgs;
     std::unordered_set<std::string> wildcard_pkgs;
     std::unordered_set<std::string> explicit_symbols;
-    for (const auto& import : ctx.visible_imports) {
-        if (!import_in_effect_at(import, ctx.line + 1, ctx.col))
-            continue;
-        imported_pkgs.insert(import.package_name);
-        if (import.wildcard)
-            wildcard_pkgs.insert(import.package_name);
+    for (const auto& import : ctx.imports) {
+        imported_pkgs.insert(import.package);
+        if (import.symbol.empty())
+            wildcard_pkgs.insert(import.package);
         else
-            explicit_symbols.insert(import.symbol_name);
+            explicit_symbols.insert(import.symbol);
     }
     using namespace slang::syntax;
     if (imported_pkgs.empty())
@@ -2295,15 +2303,12 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         result.items = include_file_items(state, ctx, analyzer, design, tok);
         return result;
     }
-    // Imports and macros do come from the current file's cached dynamic index:
-    // they gate which package members are offered, and reading them costs one
-    // vector copy rather than a scan.  They describe the current file only --
-    // an import written in another buffer must not make its package visible
-    // here -- while the values they gate come from the other buffers' shards.
-    const SyntaxIndex& current_file_index = get_dynamic_index(state);
-    for (const auto& mac : current_file_index.macros)
+    // Imports and macros are the current file's only: an import written in another
+    // buffer must not make its package visible here, while the values the imports
+    // gate come from the other buffers' shards.
+    for (const auto& mac : get_dynamic_index(state).macros)
         ctx.visible_macros.insert(mac.name);
-    ctx.visible_imports = current_file_index.imports;
+    ctx.imports = imports_at(state, line, col);
 
     // clangd-style index layering:
     //

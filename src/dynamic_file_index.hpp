@@ -21,14 +21,10 @@
 /// features that still consume SyntaxIndex-shaped shards.
 SyntaxIndex build_dynamic_file_index(const DocumentState& state);
 
-/// Build a current-file structural view by walking the live SyntaxTree.
-///
-/// This is for broad command-style features that genuinely need the current
-/// file's module/interface/package declarations and hierarchy instances
-/// (AutoWire, Connect, InlayHints, RTL tree, stale-autoinst lint).  Unlike the
-/// dynamic/opened-file shard, it intentionally skips imports/macros because
-/// those point-query/completion concerns should query the current SyntaxTree
-/// directly.
+/// The same for the features that look at the file's own modules, interfaces, packages and
+/// instances (AutoWire, Connect, InlayHints, RTL tree, stale-autoinst lint): with every
+/// declaration of what the file `include`s, and without macros.
+/// Both are SyntaxIndex::build(), as the shard of the closed file is.
 SyntaxIndex build_current_ast_structural_index(const DocumentState& state);
 
 /// Cached variant of build_current_ast_structural_index.

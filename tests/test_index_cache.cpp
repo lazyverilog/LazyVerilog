@@ -138,7 +138,7 @@ SyntaxIndex build_index(const std::filesystem::path& file) {
     const auto source = sm->getSourceText(buffers.front());
     const auto uri = uri_from_source_buffer(*sm, buffers.front());
     REQUIRE(!uri.empty());
-    return SyntaxIndex::build(*tree, source, IndexDepth::Declarations, uri);
+    return SyntaxIndex::build(*tree, uri);
 }
 
 /// Field-by-field equality over every table the cache stores.  Written out
@@ -296,25 +296,11 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.generate_label == y.generate_label);
         CHECK(x.default_value == y.default_value);
         CHECK(x.file_id == y.file_id);
-        CHECK(x.scope_start_line == y.scope_start_line);
-        CHECK(x.scope_end_line == y.scope_end_line);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
         CHECK(x.formals == y.formals);
     }
 
-    REQUIRE(a.imports.size() == b.imports.size());
-    for (size_t i = 0; i < a.imports.size(); ++i) {
-        CHECK(a.imports[i].package_name == b.imports[i].package_name);
-        CHECK(a.imports[i].symbol_name == b.imports[i].symbol_name);
-        CHECK(a.imports[i].wildcard == b.imports[i].wildcard);
-        CHECK(a.imports[i].parent_scope == b.imports[i].parent_scope);
-        CHECK(a.imports[i].file_id == b.imports[i].file_id);
-        CHECK(a.imports[i].start_line == b.imports[i].start_line);
-        CHECK(a.imports[i].end_line == b.imports[i].end_line);
-        CHECK(a.imports[i].start_col == b.imports[i].start_col);
-        CHECK(a.imports[i].end_col == b.imports[i].end_col);
-    }
 
     REQUIRE(a.macro_references.size() == b.macro_references.size());
     for (size_t i = 0; i < a.macro_references.size(); ++i) {
@@ -664,9 +650,6 @@ TEST_CASE("index cache: an out-of-range file id is rejected, whichever entry hol
     // user's editor.
     TempDir dir("file-id-range");
     const auto file = dir.write("design.sv", kSource);
-    // Full depth, unlike the shard the background indexer stores: it is the only
-    // one that collects macros, and this test is about covering every entry kind
-    // the codec can write.  The codec does not vary with depth.
     auto sm = make_lsp_source_manager();
     auto tree_or_error = slang::syntax::SyntaxTree::fromFile(file.string(), *sm);
     REQUIRE(tree_or_error);
@@ -675,8 +658,7 @@ TEST_CASE("index cache: an out-of-range file id is rejected, whichever entry hol
     const auto buffers = tree->getSourceBufferIds();
     REQUIRE(!buffers.empty());
     const auto original =
-        SyntaxIndex::build(*tree, sm->getSourceText(buffers.front()), IndexDepth::Full,
-                           uri_from_source_buffer(*sm, buffers.front()));
+        SyntaxIndex::build(*tree, uri_from_source_buffer(*sm, buffers.front()));
     const auto out_of_range = static_cast<SourceFileID>(original.source_files.size());
     REQUIRE(out_of_range != kInvalidSourceFileID);
 
@@ -719,7 +701,6 @@ TEST_CASE("index cache: an out-of-range file id is rejected, whichever entry hol
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& t : i.typedefs) for (auto& e : t.fields) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macros) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.values) mark(e); }));
-    CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.imports) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macro_references) mark(e); }));
 
     // kInvalidSourceFileID is not out of range -- it is how an entry says it has
@@ -2179,10 +2160,6 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
                 v.generate_label + " : " + v.type + " " + file(v.file_id) + ":" +
                 std::to_string(v.line) + ":" + std::to_string(v.col) + formals);
         }
-        for (const auto& i : x.imports)
-            add("import " + i.package_name + "::" + (i.wildcard ? "*" : i.symbol_name) + " in " +
-                i.parent_scope + " " + std::to_string(i.start_line) + "-" +
-                std::to_string(i.end_line));
         for (const auto& r : x.macro_references)
             add("macro use " + r.name + " " + file(r.file_id) + ":" +
                 std::to_string(r.line) + ":" + std::to_string(r.col));

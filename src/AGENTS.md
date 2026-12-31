@@ -73,6 +73,8 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 - A feature that writes code edits through `features/syntax_edit.hpp` (ranges of syntax nodes, where a
   declaration goes) and, for an instance, `features/instance_edit.hpp`.  Never search the text for a
   name, `(` or `;`.  An edit is exact or refused with a reason (`syntax_edit::Refusal`).
+- An index is built in one place, `SyntaxIndex::build()`, for an open buffer
+  (`dynamic_file_index.cpp`) and a closed file alike. Never walk a tree into a second one.
 - What a port or a subroutine's argument declares is read once, in `syntax_index_shared.cpp`
   (`port_header_facts()`, `subroutine_formals()`); features read those facts.
 - How a declaration is written, to show it: `DeclarationTexts` (`src/declaration_text.hpp`),

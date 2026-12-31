@@ -254,37 +254,10 @@ struct ValueEntry {
     // Mirrors PortEntry::default_value so hover can render `int = 8`.
     std::string default_value;
     SourceFileID file_id{kInvalidSourceFileID};
-    // 1-based lexical visibility range for block-local declarations.  A zero
-    // range means the symbol is visible throughout parent_scope.
-    int scope_start_line{0};
-    int scope_end_line{0};
     int line{0};
     int col{0};
     std::vector<FormalEntry> formals; ///< of a function or a task
 };
-
-struct ImportEntry {
-    std::string package_name;
-    std::string symbol_name; // empty when wildcard == true
-    bool wildcard{false};
-    std::string parent_scope; // empty means compilation-unit import
-    SourceFileID file_id{kInvalidSourceFileID};
-    // Visibility range: 1-based lines, 0-based UTF-16 columns, end exclusive.
-    // end_line == 0 means visible to end of file.  Columns tell apart design
-    // units that share a line.
-    // shortcut: positions are in the spelling (asking) file's coordinates and may not match file_id in a fragment header's shard (split_by_source_file()); upgrade if a request path ever reads shard import positions.
-    int start_line{0};
-    int end_line{0};
-    int start_col{0};
-    int end_col{0};
-};
-
-/// Whether @p imp is in effect at 1-based @p line, 0-based @p col.
-inline bool import_in_effect_at(const ImportEntry& imp, int line, int col) {
-    if (imp.start_line > 0 && std::pair{line, col} < std::pair{imp.start_line, imp.start_col})
-        return false;
-    return imp.end_line == 0 || std::pair{line, col} < std::pair{imp.end_line, imp.end_col};
-}
 
 /// Which half of an implicit `.p,` port connection a use stands for.
 /// Plain covers every ordinary identifier, including the explicit `.p(expr)`
@@ -308,16 +281,11 @@ struct MacroReference {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-enum class IndexDepth {
-    Full,         ///< Everything — used for explicit full-index builds.
-    Declarations, ///< Skips two expensive full-tree walks:
-                  ///<   - LocalVariableVisitor (block-local vars inside
-                  ///<     always/initial/function bodies)
-                  ///<   - collect_imports (package import declarations)
-                  ///< Still collects: modules, ports, instances, modports,
-                  ///< module-level data/function members, classes, typedefs,
-                  ///< package symbols, and macros.
-                  ///< Used for .f extra-file states.
+/// The macros an index lists; its declarations are the same with each.
+enum class IndexMacros {
+    None,
+    Own,     ///< those of the files it is of
+    Visible, ///< those of what they `include` too, but these without a body
 };
 
 /// Key for the package-scoped lookup maps below.
@@ -386,12 +354,6 @@ struct SyntaxIndex {
     // scope/type facts for common RTL editing.
     std::vector<ValueEntry> values;
 
-    // Package imports visible to identifier completion.  These are syntactic
-    // facts from PackageImportDeclarationSyntax, not preprocessor-expanded
-    // semantic imports.  Completion uses them to avoid flattening package
-    // libraries such as UVM into files that did not import them.
-    std::vector<ImportEntry> imports;
-
     // Package-scoped lookup for qualified names (`pkg::WIDTH`, `pkg::byte_t`).
     // Keyed by package_scoped_key(); values are indices into `values` / `typedefs`.
     std::unordered_map<std::string, size_t> package_value_by_scoped_name;
@@ -419,18 +381,15 @@ struct SyntaxIndex {
     /// still has it.  Set with `lists_unlisted_names`.
     std::pair<uint64_t, uint64_t> text_digest{};
 
-    /// Build index from a parsed SyntaxTree.
-    /// @param source  the text of the file @p tree was parsed from: with @p restrict_to_uri,
-    ///        its words bound which declarations of other files are kept.
+    /// The declarations of a parsed file, open or closed.
     /// @param restrict_to_uri  when non-empty, index only entries originating in
-    ///        that file.  The project indexer uses this to give each `include`d
-    ///        header one shard of its own instead of rebuilding the header's
-    ///        declarations inside every file that includes it.
-    ///        Empty (the default) indexes every buffer the tree covers, which is
-    ///        what live current-file builds want.
-    static SyntaxIndex build(const slang::syntax::SyntaxTree& tree, std::string_view source = {},
-                             IndexDepth depth = IndexDepth::Full,
-                             std::string_view restrict_to_uri = {});
+    ///        that file, and of what it `include`s what it mentions.  The project
+    ///        indexer uses this to give each `include`d header one shard of its own
+    ///        instead of rebuilding the header's declarations inside every file
+    ///        that includes it.  Empty indexes every buffer the tree covers.
+    static SyntaxIndex build(const slang::syntax::SyntaxTree& tree,
+                             std::string_view restrict_to_uri = {},
+                             IndexMacros macros = IndexMacros::Own);
 
     /// Split this index into one shard per URI in @p uris, keeping each entry
     /// with the file it originated in and dropping entries from files not
