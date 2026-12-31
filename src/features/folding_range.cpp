@@ -8,6 +8,7 @@
 #include <cctype>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -316,11 +317,38 @@ std::vector<FoldToken> lex_fold_tokens(std::string_view src) {
 // Folding uses that subtype so directive-specific behavior does not depend on
 // raw spelling/string matching.
 
+/// What closes the region that @p keyword opens, a `join` standing for all three.
+static TokenKind closer_of(TokenKind keyword) {
+    using TK = TokenKind;
+    switch (keyword) {
+    case TK::ForkKeyword: return TK::JoinKeyword;
+    case TK::GenerateKeyword: return TK::EndGenerateKeyword;
+    case TK::FunctionKeyword: return TK::EndFunctionKeyword;
+    case TK::TaskKeyword: return TK::EndTaskKeyword;
+    case TK::ClassKeyword: return TK::EndClassKeyword;
+    case TK::CoverGroupKeyword: return TK::EndGroupKeyword;
+    case TK::PropertyKeyword: return TK::EndPropertyKeyword;
+    case TK::SequenceKeyword: return TK::EndSequenceKeyword;
+    case TK::CheckerKeyword: return TK::EndCheckerKeyword;
+    case TK::PrimitiveKeyword: return TK::EndPrimitiveKeyword;
+    case TK::ConfigKeyword: return TK::EndConfigKeyword;
+    case TK::SpecifyKeyword: return TK::EndSpecifyKeyword;
+    case TK::PackageKeyword: return TK::EndPackageKeyword;
+    case TK::InterfaceKeyword: return TK::EndInterfaceKeyword;
+    case TK::ProgramKeyword: return TK::EndProgramKeyword;
+    case TK::ModuleKeyword:
+    case TK::MacromoduleKeyword: return TK::EndModuleKeyword;
+    case TK::ClockingKeyword: return TK::EndClockingKeyword;
+    default: return TK::Unknown;
+    }
+}
+
 static void collect_token_folds(const std::vector<FoldToken>& tokens,
                                 const LineTable& lt,
                                 std::vector<FoldingRange>& out) {
     using TK = TokenKind;
 
+    struct KeywordRegion { int start_line{-1}; TK closer{TK::Unknown}; };
     struct BraceRegion { int start_line{-1}; int outer_depth{0}; };
     struct ParenRegion  {
         int  start_line{-1};
@@ -339,24 +367,41 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         bool hash_from_header{false};
     };
 
-    std::vector<int>         block_stack;
-    std::vector<int>         case_stack;
-    std::vector<int>         keyword_region_stack;
-    std::vector<BraceRegion> brace_region_stack;
-    std::vector<ParenRegion> paren_region_stack;
-    struct PreprocessorFrame {
-        int    branch_start_line{-1};
-        size_t block_stack_size{0};
-        size_t case_stack_size{0};
-        size_t keyword_region_stack_size{0};
-        size_t brace_region_stack_size{0};
-        size_t paren_region_stack_size{0};
-        int    brace_depth{0};
-        int    paren_depth{0};
+    // What is open at a token.
+    struct OpenRegions {
+        std::vector<int>         blocks;
+        std::vector<int>         cases;
+        std::vector<KeywordRegion> keywords;
+        std::vector<BraceRegion> braces;
+        std::vector<ParenRegion> parens;
+        int                      brace_depth{0};
+        int                      paren_depth{0};
     };
+    OpenRegions open;
 
+    struct PreprocessorFrame {
+        int                        branch_start_line{-1};
+        int                        outer_branch{0};
+        OpenRegions                before; // the conditional: what each branch starts from
+        std::optional<OpenRegions> after;  // its first branch: what the code behind it goes on from
+    };
     std::vector<PreprocessorFrame> pp_stack;
-    std::vector<int>         cell_stack;
+    std::vector<int>               cell_stack;
+
+    // The branch of a conditional that each line from there on is in, 0 for none.
+    std::vector<std::pair<int, int>> branches{{0, 0}};
+    int                              branch_count{0};
+    const auto branch_of = [&](int line) {
+        return std::prev(std::ranges::upper_bound(branches, line, {},
+                                                  &std::pair<int, int>::first))
+            ->second;
+    };
+    // A region that starts in one branch and ends in another place would cross the
+    // fold of that branch, and folds have to nest.
+    const auto close_region = [&](int start_line, int end_line) {
+        if (branch_of(start_line) == branch_of(end_line))
+            emit(out, lt, start_line, end_line);
+    };
 
     int  pending_control_start{-1};
     int  pending_brace_region_start{-1};
@@ -364,8 +409,6 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
     bool pending_bins_equals{false};
     bool pending_paren_region{false};
     bool pending_hash_paren_from_header{false};
-    int  brace_depth{0};
-    int  paren_depth{0};
 
     int comment_run_start{-1};
     int comment_run_last{-1};
@@ -383,46 +426,38 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
     // branches where AST nodes may be unavailable.
     bool at_statement_start{true};
 
-    auto make_pp_frame = [&](int branch_start_line) {
-        return PreprocessorFrame{
-            .branch_start_line = branch_start_line,
-            .block_stack_size = block_stack.size(),
-            .case_stack_size = case_stack.size(),
-            .keyword_region_stack_size = keyword_region_stack.size(),
-            .brace_region_stack_size = brace_region_stack.size(),
-            .paren_region_stack_size = paren_region_stack.size(),
-            .brace_depth = brace_depth,
-            .paren_depth = paren_depth,
-        };
+    // Each branch of a conditional starts from what was open before it: a region
+    // opened in one is not closed by a token of its sibling, which is never there
+    // together with it.  The code behind the conditional follows the first branch,
+    // as the formatter does, so that these two pair, and not the inner `end` with
+    // what is around it:
+    //
+    //   `ifdef FOO
+    //     if (a) begin
+    //   `endif
+    //       ...
+    //   `ifdef FOO
+    //     end
+    //   `endif
+    const auto start_branch = [&](int line) {
+        branches.emplace_back(line, ++branch_count);
+        pp_stack.back().branch_start_line = line;
     };
-
-    auto restore_to_pp_frame = [&](const PreprocessorFrame& frame) {
-        // A structural region opened inside one preprocessor branch must not be
-        // matched by a close token from a sibling branch.  Example:
-        //
-        //   `ifdef FOO
-        //     task req_data();
-        //   `elsif BAR
-        //     endtask
-        //   `endif
-        //
-        // The task header and endtask are mutually exclusive after
-        // preprocessing.  On every branch boundary, discard only the structural
-        // state created since the matching `ifdef/`ifndef.  Outer regions that
-        // existed before the conditional, such as a surrounding module or task,
-        // remain on their stacks so they can still fold across the whole
-        // conditional.
-        block_stack.resize(std::min(block_stack.size(), frame.block_stack_size));
-        case_stack.resize(std::min(case_stack.size(), frame.case_stack_size));
-        keyword_region_stack.resize(std::min(keyword_region_stack.size(),
-                                             frame.keyword_region_stack_size));
-        brace_region_stack.resize(std::min(brace_region_stack.size(),
-                                           frame.brace_region_stack_size));
-        paren_region_stack.resize(std::min(paren_region_stack.size(),
-                                           frame.paren_region_stack_size));
-        brace_depth = frame.brace_depth;
-        paren_depth = frame.paren_depth;
-
+    const auto next_branch = [&](int line) {
+        auto& frame = pp_stack.back();
+        if (!frame.after)
+            frame.after = std::move(open);
+        open = frame.before;
+        start_branch(line);
+    };
+    const auto end_branches = [&](int line) {
+        auto& frame = pp_stack.back();
+        if (frame.after)
+            open = std::move(*frame.after);
+        branches.emplace_back(line + 1, frame.outer_branch);
+        pp_stack.pop_back();
+    };
+    const auto forget_pending = [&] {
         pending_control_start = -1;
         pending_brace_region_start = -1;
         pending_bins_start = -1;
@@ -532,23 +567,26 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         active_decl_start = -1;
     };
 
-    auto follows_assertion_keyword = [&](size_t i) {
-        for (size_t j = i; j-- > 0;) {
-            const auto& p = tokens[j];
-            if (p.comment_kind != CommentKind::None || p.kind == TK::Directive)
-                continue;
-            switch (p.kind) {
-            case TK::AssertKeyword:
-            case TK::AssumeKeyword:
-            case TK::CoverKeyword:
-            case TK::RestrictKeyword:
-            case TK::ExpectKeyword:
-                return true;
-            default:
-                return false;
-            }
+    // `assert property (...)`, `wait fork;`, `virtual interface bus v;`, `typedef
+    // class c;`: a use of the keyword, which opens nothing.
+    const auto only_uses_keyword = [&](size_t i) {
+        size_t j = i;
+        while (j > 0 && (tokens[j - 1].comment_kind != CommentKind::None ||
+                         tokens[j - 1].kind == TK::Directive))
+            --j;
+        const auto before = j > 0 ? tokens[j - 1].kind : TK::Unknown;
+        switch (tokens[i].kind) {
+        case TK::PropertyKeyword:
+        case TK::SequenceKeyword:
+            return before == TK::AssertKeyword || before == TK::AssumeKeyword ||
+                   before == TK::CoverKeyword || before == TK::RestrictKeyword ||
+                   before == TK::ExpectKeyword;
+        case TK::ForkKeyword:
+            return before == TK::WaitKeyword || before == TK::DisableKeyword;
+        case TK::InterfaceKeyword: return before == TK::VirtualKeyword;
+        case TK::ClassKeyword: return before == TK::TypedefKeyword;
+        default: return false;
         }
-        return false;
     };
 
     for (size_t i = 0; i < tokens.size(); ++i) {
@@ -600,24 +638,25 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
 
             if (t.directive_kind == slang::syntax::SyntaxKind::IfDefDirective ||
                 t.directive_kind == slang::syntax::SyntaxKind::IfNDefDirective) {
-                pp_stack.push_back(make_pp_frame(dir_line));
+                pp_stack.push_back({.outer_branch = branches.back().second, .before = open, .after = {}});
+                start_branch(dir_line);
             } else if (t.directive_kind == slang::syntax::SyntaxKind::ElsIfDirective) {
                 if (!pp_stack.empty()) {
                     emit(out, lt, pp_stack.back().branch_start_line, dir_line - 1);
-                    restore_to_pp_frame(pp_stack.back());
-                    pp_stack.back().branch_start_line = dir_line;
+                    forget_pending();
+                    next_branch(dir_line);
                 }
             } else if (t.directive_kind == slang::syntax::SyntaxKind::ElseDirective) {
                 if (!pp_stack.empty()) {
                     emit(out, lt, pp_stack.back().branch_start_line, dir_line - 1);
-                    restore_to_pp_frame(pp_stack.back());
-                    pp_stack.back().branch_start_line = dir_line;
+                    forget_pending();
+                    next_branch(dir_line);
                 }
             } else if (t.directive_kind == slang::syntax::SyntaxKind::EndIfDirective) {
                 if (!pp_stack.empty()) {
                     emit(out, lt, pp_stack.back().branch_start_line, dir_line);
-                    restore_to_pp_frame(pp_stack.back());
-                    pp_stack.pop_back();
+                    forget_pending();
+                    end_branches(dir_line);
                 }
             } else if (t.directive_kind == slang::syntax::SyntaxKind::CellDefineDirective) {
                 cell_stack.push_back(dir_line);
@@ -644,7 +683,7 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
 
         const int token_line_number = lt.line_of(t.start);
         if (active_decl_start < 0 && at_statement_start &&
-            paren_depth == 0 && brace_depth == 0 &&
+            open.paren_depth == 0 && open.brace_depth == 0 &&
             is_decl_start_keyword(t.kind)) {
             active_decl_start = token_line_number;
         } else if (active_decl_start < 0 && at_statement_start &&
@@ -696,13 +735,10 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         case TK::ModuleKeyword:
         case TK::MacromoduleKeyword:
         case TK::ClockingKeyword: {
-            // `assert property (...)`, `cover sequence (...)`: a statement, not a
-            // declaration, so no `endproperty` / `endsequence` ever closes it.
-            if ((t.kind == TK::PropertyKeyword || t.kind == TK::SequenceKeyword) &&
-                follows_assertion_keyword(i))
+            if (only_uses_keyword(i))
                 break;
             int line = lt.line_of(t.start);
-            if (line >= 0) keyword_region_stack.push_back(line);
+            if (line >= 0) open.keywords.push_back({line, closer_of(t.kind)});
             pending_control_start = -1;
             pending_paren_region  = true;
             break;
@@ -730,9 +766,16 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         case TK::EndModuleKeyword:
         case TK::EndClockingKeyword: {
             int end_line = lt.line_of(t.start);
-            if (!keyword_region_stack.empty()) {
-                emit(out, lt, keyword_region_stack.back(), end_line);
-                keyword_region_stack.pop_back();
+            const auto closer = t.kind == TK::JoinAnyKeyword || t.kind == TK::JoinNoneKeyword
+                                    ? TK::JoinKeyword
+                                    : t.kind;
+            // What is still open inside it has no body (`extern function void f();`)
+            // or is not finished.
+            const auto opened = std::ranges::find(open.keywords.rbegin(), open.keywords.rend(),
+                                                  closer, &KeywordRegion::closer);
+            if (opened != open.keywords.rend()) {
+                close_region(opened->start_line, end_line);
+                open.keywords.erase(std::prev(opened.base()), open.keywords.end());
             }
             pending_control_start = -1;
             pending_paren_region  = false;
@@ -790,24 +833,24 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
 
         case TK::OpenBrace:
             if (pending_brace_region_start >= 0) {
-                brace_region_stack.push_back({pending_brace_region_start, brace_depth});
+                open.braces.push_back({pending_brace_region_start, open.brace_depth});
                 pending_brace_region_start = -1;
             } else if (pending_bins_start >= 0 && pending_bins_equals) {
-                brace_region_stack.push_back({pending_bins_start, brace_depth});
+                open.braces.push_back({pending_bins_start, open.brace_depth});
                 pending_bins_start  = -1;
                 pending_bins_equals = false;
             }
-            ++brace_depth;
+            ++open.brace_depth;
             pending_control_start = -1;
             break;
 
         case TK::CloseBrace: {
             int close_line = lt.line_of(t.start);
-            if (brace_depth > 0) --brace_depth;
-            if (!brace_region_stack.empty() &&
-                brace_region_stack.back().outer_depth == brace_depth) {
-                emit(out, lt, brace_region_stack.back().start_line, close_line);
-                brace_region_stack.pop_back();
+            if (open.brace_depth > 0) --open.brace_depth;
+            if (!open.braces.empty() &&
+                open.braces.back().outer_depth == open.brace_depth) {
+                close_region(open.braces.back().start_line, close_line);
+                open.braces.pop_back();
             }
             pending_control_start = -1;
             break;
@@ -818,7 +861,7 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         // constraint { } block would miscount depth and emit folds at wrong
         // boundaries.
         case TK::ApostropheOpenBrace:
-            ++brace_depth;
+            ++open.brace_depth;
             pending_control_start = -1;
             break;
 
@@ -827,16 +870,16 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         case TK::CaseZKeyword:
         case TK::RandCaseKeyword: {
             int case_line = lt.line_of(t.start);
-            if (case_line >= 0) case_stack.push_back(case_line);
+            if (case_line >= 0) open.cases.push_back(case_line);
             pending_control_start = -1;
             break;
         }
 
         case TK::EndCaseKeyword: {
             int endcase_line = lt.line_of(t.start);
-            if (!case_stack.empty()) {
-                emit(out, lt, case_stack.back(), endcase_line);
-                case_stack.pop_back();
+            if (!open.cases.empty()) {
+                close_region(open.cases.back(), endcase_line);
+                open.cases.pop_back();
             }
             pending_control_start = -1;
             break;
@@ -844,7 +887,7 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
 
         case TK::BeginKeyword: {
             int begin_line = lt.line_of(t.start);
-            block_stack.push_back(
+            open.blocks.push_back(
                 pending_control_start >= 0 ? pending_control_start : begin_line);
             pending_control_start = -1;
             break;
@@ -852,9 +895,9 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
 
         case TK::EndKeyword: {
             int end_line = lt.line_of(t.start);
-            if (!block_stack.empty()) {
-                emit(out, lt, block_stack.back(), end_line);
-                block_stack.pop_back();
+            if (!open.blocks.empty()) {
+                close_region(open.blocks.back(), end_line);
+                open.blocks.pop_back();
             }
             pending_control_start = -1;
             break;
@@ -884,25 +927,25 @@ static void collect_token_folds(const std::vector<FoldToken>& tokens,
         case TK::OpenParenthesis: {
             int open_line = lt.line_of(t.start);
             if (pending_paren_region) {
-                paren_region_stack.push_back(
-                    {open_line, paren_depth, pending_hash_paren_from_header});
+                open.parens.push_back(
+                    {open_line, open.paren_depth, pending_hash_paren_from_header});
                 pending_paren_region = false;
                 pending_hash_paren_from_header = false;
             }
-            ++paren_depth;
+            ++open.paren_depth;
             pending_control_start = -1;
             at_statement_start = false;
             break;
         }
 
         case TK::CloseParenthesis: {
-            if (paren_depth > 0) --paren_depth;
+            if (open.paren_depth > 0) --open.paren_depth;
             int close_line = lt.line_of(t.start);
-            if (!paren_region_stack.empty() &&
-                paren_region_stack.back().outer_depth == paren_depth) {
-                bool hash_from_header = paren_region_stack.back().hash_from_header;
-                emit(out, lt, paren_region_stack.back().start_line, close_line);
-                paren_region_stack.pop_back();
+            if (!open.parens.empty() &&
+                open.parens.back().outer_depth == open.paren_depth) {
+                bool hash_from_header = open.parens.back().hash_from_header;
+                close_region(open.parens.back().start_line, close_line);
+                open.parens.pop_back();
 
                 // Parameterized module/interface/program/checker/primitive
                 // headers have two adjacent parenthesized regions:
