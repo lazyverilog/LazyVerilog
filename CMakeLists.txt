@@ -222,6 +222,28 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: a macro use whose arguments never end (`A(x[` with no `]`, or no `)`)
+# is not expanded.  It has taken in the rest of the file, and slang copied and
+# stringified all of that once for each place the macro writes the argument:
+# an 80 KB file took 65 times as long to parse, and gigabytes under ASan (found
+# by the nightly fuzz).  The arguments stay in the tree, as those of an unknown
+# macro do.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" _pm_source)
+string(FIND "${_pm_source}" "lazyverilog patch: arguments that never end" _pm_done)
+if(_pm_done EQUAL -1)
+    set(_pm_old "        actualArgs = MacroParser(*this).parseActualArgumentList(directive);\n        if (!actualArgs)\n            return {nullptr, Trivia()};\n")
+    string(FIND "${_pm_source}" "${_pm_old}" _pm_at)
+    if(_pm_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's unterminated macro arguments; re-derive the patch.")
+    endif()
+    string(REPLACE "${_pm_old}"
+           "${_pm_old}\n        // lazyverilog patch: arguments that never end took in the rest of the file.\n        if (actualArgs->closeParen.isMissing())\n            return {actualArgs, Trivia()};\n"
+           _pm_source "${_pm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" "${_pm_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: tell which tokens became a part of another one, and where that one stands.
 # In `define M(E) int get_``E; the argument of `M(a) is no use of a, and get_a is
 # written by the macro; so is one that a number takes for its digits, `define H(N)

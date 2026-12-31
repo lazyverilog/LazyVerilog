@@ -13,8 +13,7 @@
 /// How long an offer to rename waits for the project to be read.
 constexpr std::chrono::milliseconds kOfferWait{300};
 
-/// A rename before every file is read would miss the uses in the others.
-static void require_everything_read(const Analyzer& analyzer) {
+void require_everything_read(const Analyzer& analyzer) {
     if (!analyzer.wait_until_read())
         throw RenameRefused(Analyzer::kStillReading);
 }

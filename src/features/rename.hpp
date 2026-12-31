@@ -10,6 +10,10 @@ struct RenameRefused : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// Wait until every file is read, and throw RenameRefused when that takes too
+/// long: a rename before that would miss the uses in the others.
+void require_everything_read(const Analyzer& analyzer);
+
 /// A symbol whose declaration cannot be found (a library member the server
 /// never indexed) throws RenameRefused: its rename could only be partial.  So
 /// does whatever provide_rename() refuses.
