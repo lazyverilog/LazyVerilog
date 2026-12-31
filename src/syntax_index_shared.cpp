@@ -196,50 +196,15 @@ std::vector<SubroutineFormal> subroutine_formals(const FunctionPrototypeSyntax& 
     return out;
 }
 
-std::string subroutine_ports_text(const FunctionPrototypeSyntax& proto) {
-    if (proto.portList)
-        return trim_copy(proto.portList->toString());
-    std::string out;
+std::vector<FormalEntry> formal_entries(const FunctionPrototypeSyntax& proto) {
+    std::vector<FormalEntry> out;
+    std::string direction = "input";
     for (const auto& formal : subroutine_formals(proto)) {
-        out += (out.empty() ? "(" : ", ") + std::string(formal.direction.valueText());
-        for (const auto& part : {trim_copy(formal.type->toString()),
-                                 trim_copy(formal.declarator->toString())})
-            out += part.empty() ? "" : " " + part;
+        if (formal.direction)
+            direction = std::string(formal.direction.valueText());
+        out.push_back({std::string(formal.declarator->name.valueText()), direction});
     }
-    return out.empty() ? out : out + ")";
-}
-
-std::string make_subroutine_signature(const FunctionPrototypeSyntax& proto,
-                                      const std::string& name,
-                                      const slang::SourceManager& sm) {
-    const bool is_task =
-        proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword;
-    const std::string ports = subroutine_ports_text(proto);
-
-    std::vector<std::string> formals;
-    if (ports.size() >= 2 && ports.front() == '(' && ports.back() == ')') {
-        const auto inner = trim_copy(ports.substr(1, ports.size() - 2));
-        for (size_t start = 0; !inner.empty() && start <= inner.size();) {
-            const auto comma = std::min(inner.find(',', start), inner.size());
-            formals.push_back(trim_copy(inner.substr(start, comma - start)));
-            start = comma + 1;
-        }
-    }
-
-    std::string formatted_ports = ports.empty() ? "" : "()";
-    if (formals.size() == 1) {
-        formatted_ports = "(" + formals.front() + ")";
-    } else if (!formals.empty()) {
-        formatted_ports = "(\n";
-        for (size_t i = 0; i < formals.size(); ++i)
-            formatted_ports += "    " + formals[i] + (i + 1 < formals.size() ? ",\n" : "\n");
-        formatted_ports += ")";
-    }
-
-    if (is_task)
-        return "```\ntask " + name + formatted_ports + "\n```";
-    const std::string ret = render_syntax_node_text(sm, *proto.returnType);
-    return "```\nfunction " + ret + " " + name + formatted_ports + "\n```";
+    return out;
 }
 
 std::string uri_from_file_name(std::string_view file_name) {

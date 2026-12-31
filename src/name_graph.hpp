@@ -119,8 +119,23 @@ enum class DeclKind : uint8_t {
     Iterator,   ///< `x` of `find(x) with (...)`
 };
 
+/// What the source calls a declaration where its kind does not tell.
+enum class Word : uint8_t { None, Function, Task, Localparam, Net, Program };
+
+/// A part of a declaration.  Where it is, is said from the name on, so that an edit
+/// elsewhere in the file leaves it.  Of a name that a macro's text writes or takes as an
+/// argument it is what the macro makes of it, a string.
+struct Text {
+    Id at{0};         ///< bytes from the start of the name, modulo 2^32: `from()`
+    uint32_t size{0}; ///< kNone: `at` is a string
+    bool made() const { return size == kNone; }
+    int32_t from() const { return int32_t(at); }
+    bool operator==(const Text&) const = default;
+};
+
 struct Decl {
     DeclKind kind{DeclKind::Variable};
+    Word word{Word::None};
     bool has_default{false}; ///< of a formal: a call may leave it out
     Id name{kNone};
     Id scope{kNone};
@@ -142,6 +157,11 @@ struct Decl {
     /// The macro call that wrote the name or put it together; 0 of another name.
     int call_line{0}, call_col{0};
     std::pair<int, int> call() const { return {call_line, call_col}; }
+    /// What says what it is: `input logic [3:0]` of each of `input logic [3:0] a, b`,
+    /// what a function returns, the name of the type of an enum member.
+    Text head;
+    Text dimensions; ///< behind the name
+    Text value;      ///< its default, without the `=`
     bool operator==(const Decl&) const = default;
 };
 

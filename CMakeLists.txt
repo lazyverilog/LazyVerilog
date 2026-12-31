@@ -858,7 +858,7 @@ add_library(lazyverilog-core STATIC
     src/design_units.cpp
     src/members.cpp
     src/port_order.cpp
-    src/formal_arguments.cpp
+    src/declaration_text.cpp
     src/module_facts.cpp
     src/index_cache.cpp
     src/include_search.cpp
@@ -978,6 +978,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_name_resolution.cpp
     tests/test_thread.cpp
     tests/test_rename_complete.cpp
+    tests/test_declaration_text.cpp
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp

@@ -1254,6 +1254,20 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
             for (auto& decl : graph->decls) {
                 move_back(decl.line, decl.col);
                 move_back(decl.call_line, decl.call_col);
+                if (reading.inserted.empty())
+                    continue;
+                // The distances are those of the other text: take what the first
+                // reading has of the same declaration.
+                const auto [first, last] =
+                    each.graph->declared(each.graph->find(graph->text(decl.name)));
+                const auto same = std::find_if(first, last, [&](const names::Decl& other) {
+                    return other.line == decl.line && other.col == decl.col;
+                });
+                for (const auto part :
+                     {&names::Decl::head, &names::Decl::dimensions, &names::Decl::value})
+                    if (!(decl.*part).made())
+                        decl.*part = same != last && !(same->*part).made() ? same->*part
+                                                                           : names::Text{};
             }
             std::erase_if(each.left,
                           [&, still = names::unread_names(text, *graph, name,

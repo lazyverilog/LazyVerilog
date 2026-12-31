@@ -1,6 +1,8 @@
 // What a name at a place is declared as, for go-to-definition and hover.
 // The resolver decides; see docs/dev/name-resolution.md.
 
+#include "declaration_text.hpp"
+#include "dynamic_file_index.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
 
@@ -109,9 +111,16 @@ NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
     return result;
 }
 
-std::optional<Analyzer::Declaration>
-Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
-                         const IdentifierAtPosition& name) const {
+struct Analyzer::Declared {
+    std::vector<std::shared_ptr<const DocumentState>> states;
+    std::shared_ptr<const std::vector<ExtraIndexInfo>> extra;
+    std::shared_ptr<const ProjectNames> names;
+    names::DeclRef decl;
+};
+
+std::optional<Analyzer::Declared>
+Analyzer::declared_by(const std::shared_ptr<const DocumentState>& state,
+                      const IdentifierAtPosition& name) const {
     std::vector<std::shared_ptr<const DocumentState>> states{state};
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
@@ -123,7 +132,7 @@ Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
     }
     const auto extra = extra_index_snapshot_ptr();
     auto names = project_names(states, extra, inputs, Expand::Known);
-    const auto look = [&]() -> std::pair<bool, std::optional<Declaration>> {
+    const auto look = [&]() -> std::pair<bool, std::optional<names::DeclRef>> {
         const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
         const auto& project = names->project;
         // Of `.clk,` the port of the instance: the signal here is in plain sight.
@@ -139,18 +148,108 @@ Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
             location.line == name.line && location.col == name.col)
             if (const auto unit = names->definition.unit_of(decl); !unit.decls.empty())
                 decl = unit.decls.front();
-        Declaration result{location_of(project, decl, states), std::string(project.name(decl)),
-                           project.decl(decl).kind, {}};
-        if (project.decl(decl).macro != names::kNone) {
-            const auto scope = project.whole({decl.shard, project.decl(decl).scope});
-            result.owner = project.graph(scope.shard).text(project.scope(scope).name);
-        }
-        return {true, std::move(result)};
+        return {true, decl};
     };
-    auto [written, declaration] = look();
+    auto [written, decl] = look();
     if (!written) {
         names = read_unread(names, state, name.name, states, *extra);
-        declaration = look().second;
+        decl = look().second;
     }
-    return declaration;
+    if (!decl)
+        return std::nullopt;
+    return Declared{std::move(states), extra, std::move(names), *decl};
+}
+
+std::optional<Location>
+Analyzer::declaration_of(const std::shared_ptr<const DocumentState>& state,
+                         const IdentifierAtPosition& name) const {
+    const auto found = declared_by(state, name);
+    if (!found)
+        return std::nullopt;
+    return location_of(found->names->project, found->decl, found->states);
+}
+
+namespace {
+
+/// The ports of the @p word at @p at in @p index, which is of @p uri.
+std::string ports_of_unit(const SyntaxIndex& index, const std::string& uri,
+                          const names::Decl& at, const std::string& word) {
+    const auto module = std::ranges::find_if(index.modules, [&](const ModuleEntry& each) {
+        const auto in = index.source_uri(each.file_id);
+        return each.line == at.line && each.col == at.col && (in.empty() || in == uri);
+    });
+    if (module == index.modules.end() || module->ports.empty())
+        return {};
+    size_t directions = 0;
+    size_t types = 0;
+    for (const auto& port : module->ports) {
+        directions = std::max(directions, port.direction.size());
+        types = std::max(types, port.type.size());
+    }
+    std::string result = "```\n" + word + " " + module->name;
+    for (const auto& port : module->ports)
+        result += "\n  " + port.direction + std::string(directions - port.direction.size(), ' ') +
+                  "  " + port.type + std::string(types - port.type.size(), ' ') + "  " + port.name;
+    return result + "\n```";
+}
+
+std::string subroutine_text(const names::Project& project, names::DeclRef decl,
+                            DeclarationTexts& texts) {
+    auto result = std::string(word_for(project, decl)) + ' ';
+    if (const auto returned = texts.type(decl); !returned.empty())
+        result += returned + ' ';
+    result += std::string(project.name(decl)) + '(';
+    const auto formals = texts.formals(decl);
+    if (formals.size() == 1)
+        result += formals.front();
+    else
+        for (size_t i = 0; i < formals.size(); ++i)
+            result += (i == 0 ? "\n    " : ",\n    ") + formals[i] +
+                      (i + 1 == formals.size() ? "\n" : "");
+    return "```\n" + result + ")\n```";
+}
+
+} // namespace
+
+std::optional<SymbolInfo> Analyzer::described(const std::shared_ptr<const DocumentState>& state,
+                                              const IdentifierAtPosition& name) const {
+    const auto found = declared_by(state, name);
+    if (!found)
+        return std::nullopt;
+    const auto& project = found->names->project;
+    const auto& decl = project.decl(found->decl);
+    DeclarationTexts texts(project, found->states);
+    SymbolInfo info{.name = std::string(project.name(found->decl)),
+                    .kind = std::string(word_for(project, found->decl)),
+                    .line = decl.line - 1,
+                    .col = decl.col};
+    switch (decl.kind) {
+    case names::DeclKind::Module:
+    case names::DeclKind::Interface: {
+        const std::string uri(project.uri(found->decl));
+        const auto open = std::ranges::find(found->states, uri, [](const auto& each) {
+            return uri_from_path(each->normalized_path);
+        });
+        if (open != found->states.end())
+            info.doc = ports_of_unit(get_structural_index(**open), uri, decl, info.kind);
+        else if (const auto shard = found->names->place->find(uri);
+                 shard != found->names->place->end())
+            info.doc = ports_of_unit((*found->extra)[shard->second].index_ref(), uri, decl,
+                                     info.kind);
+        break;
+    }
+    case names::DeclKind::Genvar: info.detail = "genvar"; break;
+    default:
+        if (decl.word == names::Word::Function || decl.word == names::Word::Task) {
+            info.doc = subroutine_text(project, found->decl, texts);
+            break;
+        }
+        info.detail = decl.kind == names::DeclKind::TypeParameter ? "type"
+                                                                  : texts.type(found->decl);
+        if (decl.kind == names::DeclKind::Parameter ||
+            decl.kind == names::DeclKind::TypeParameter)
+            if (const auto given = texts.value(found->decl); !given.empty())
+                info.detail += (info.detail.empty() ? "= " : " = ") + given;
+    }
+    return info;
 }

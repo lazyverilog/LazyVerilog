@@ -342,7 +342,6 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                                     ? std::string("new")
                                                     : node_text_raw(sm, *proto.name),
                                                 .return_type = node_text_raw(sm, *proto.returnType),
-                                                .params = subroutine_ports_text(proto),
                                                 .is_task = method->declaration->kind ==
                                                            SyntaxKind::TaskDeclaration,
                                                 .file_id = resolver.for_declaration_token(index, sm, name_tok),
@@ -362,7 +361,6 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                     : is_constructor(proto) ? std::string("new")
                                                             : node_text_raw(sm, *proto.name),
                             .return_type = node_text_raw(sm, *proto.returnType),
-                            .params = subroutine_ports_text(proto),
                             .is_task = proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword,
                             .file_id = resolver.for_declaration_token(index, sm, name_tok),
                             .line = ml,
@@ -663,7 +661,7 @@ void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& index,
                            .file_id = resolver.for_declaration_token(index, sm, name_tok),
                            .line = nl,
                            .col = nc,
-                           .signature = make_subroutine_signature(proto, name, sm)});
+                           .formals = formal_entries(proto)});
             index.package_symbols[module.name].push_back(name);
         } else if (const auto* cls = member->as_if<ClassDeclarationSyntax>()) {
             process_class(*cls, index, resolver, sm, module.name);

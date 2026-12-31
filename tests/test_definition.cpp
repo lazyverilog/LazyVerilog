@@ -2023,8 +2023,8 @@ TEST_CASE("definition: a hierarchical path is read from the request's own snapsh
     REQUIRE(name.has_value());
     const auto declaration = analyzer.declaration_of(before, *name);
     REQUIRE(declaration.has_value());
-    CHECK(declaration->at.uri == uri_from_path(dut));
-    CHECK(declaration->at.line == 1);
+    CHECK(declaration->uri == uri_from_path(dut));
+    CHECK(declaration->line == 1);
 
     // Past the end of the snapshot's line, on `plain` in the latest document.
     CHECK_FALSE(name_in_state(*before, uri, 1, 122).has_value());

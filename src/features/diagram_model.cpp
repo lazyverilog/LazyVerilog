@@ -213,7 +213,7 @@ public:
     /// What a package declares under a name.
     struct PackageValue {
         std::string kind;      ///< of ValueEntry: variable, function, ..
-        std::string signature; ///< of a subroutine
+        std::vector<FormalEntry> formals; ///< of a subroutine
     };
     std::optional<PackageValue> package_value(const std::string& package,
                                               const std::string& name) {
@@ -228,7 +228,7 @@ public:
             if (found != index.package_value_by_scoped_name.end() &&
                 found->second < index.values.size()) {
                 const auto& value = index.values[found->second];
-                it->second = PackageValue{value.kind, value.signature};
+                it->second = PackageValue{value.kind, value.formals};
             }
             return true;
         };
@@ -2302,8 +2302,8 @@ private:
                 const auto value = package.empty()
                                        ? std::nullopt
                                        : owner.design_.package_value(package, std::string(name));
-                if (value && !value->signature.empty())
-                    pass(owner.keep(parse_formals(value->signature)));
+                if (value && (value->kind == "function" || value->kind == "task"))
+                    pass(owner.keep(value->formals));
                 else
                     unresolved(std::string(name));
                 return;
@@ -2316,8 +2316,8 @@ private:
                     package.empty() || member.empty()
                         ? std::nullopt
                         : owner.design_.package_value(std::string(package), std::string(member));
-                if (value && !value->signature.empty())
-                    pass(owner.keep(parse_formals(value->signature)));
+                if (value && (value->kind == "function" || value->kind == "task"))
+                    pass(owner.keep(value->formals));
                 else
                     unresolved(compact_text(*node.left));
                 return;
@@ -2369,56 +2369,10 @@ private:
 
     using Formals = std::vector<std::pair<std::string_view, PortDir>>;
 
-    /// The arguments in the text of `task t(input a, output [3:0] b = 1)`.
-    static std::vector<std::pair<std::string, PortDir>> parse_formals(std::string_view text) {
-        std::vector<std::pair<std::string, PortDir>> out;
-        const auto open = text.find('(');
-        if (open == std::string_view::npos)
-            return out;
-        auto dir = PortDir::In;
-        std::vector<std::string> words{{}}; // of one argument, up to its default
-        int depth = 0;
-        bool named = false;
-        for (size_t i = open + 1; i < text.size(); ++i) {
-            const char c = text[i];
-            const bool ends = depth == 0 && (c == ',' || c == ')');
-            if (ends) {
-                std::erase(words, "");
-                if (!words.empty()) {
-                    if (const auto own = port_dir(words[0]); own != PortDir::Unknown)
-                        dir = own;
-                    else if (words.size() > 1 && words[0] == "const")
-                        dir = PortDir::In; // const ref
-                    out.emplace_back(words.back(), dir);
-                }
-                words = {{}};
-                named = false;
-                if (c == ')')
-                    break;
-                continue;
-            }
-            if (c == '(' || c == '[' || c == '{')
-                ++depth;
-            if (depth == 0 && c == '=')
-                named = true;
-            const bool word = c == '_' || c == '$' || c == ':' ||
-                              std::isalnum(static_cast<unsigned char>(c));
-            if (depth == 0 && !named) {
-                if (word)
-                    words.back() += c;
-                else if (!words.back().empty())
-                    words.emplace_back();
-            }
-            if (c == ')' || c == ']' || c == '}')
-                --depth;
-        }
-        return out;
-    }
-
-    Formals keep(const std::vector<std::pair<std::string, PortDir>>& formals) {
+    Formals keep(const std::vector<FormalEntry>& formals) {
         Formals out;
-        for (const auto& [name, dir] : formals)
-            out.emplace_back(names_.emplace_back(name), dir);
+        for (const auto& [name, direction] : formals)
+            out.emplace_back(names_.emplace_back(name), port_dir(direction));
         return out;
     }
 

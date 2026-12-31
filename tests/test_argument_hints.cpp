@@ -7,7 +7,6 @@
 #include "analyzer.hpp"
 #include "features/inlay_hints.hpp"
 #include "features/signature_help.hpp"
-#include "formal_arguments.hpp"
 #include "scaling.hpp"
 #include "string_utils.hpp"
 #include <atomic>
@@ -2392,43 +2391,4 @@ TEST_CASE("argument hints: a register model costs what its length does",
     scaling::check(
         "argument hints", 3.0, 8, [&] { return small.hints_cost(); },
         [&] { return large.hints_cost(); });
-}
-
-// ── Reading a port list ──────────────────────────────────────────────────────
-
-TEST_CASE("formal arguments: names and defaults of a port list", "[arguments]") {
-    const auto read = [](std::string_view ports) {
-        std::string out;
-        const auto formals = formal_arguments(ports);
-        if (!formals)
-            return std::string("unknown");
-        for (const auto& formal : *formals)
-            out += formal.name + (formal.has_default ? "= " : " ");
-        return out;
-    };
-    CHECK(read("") == "");
-    CHECK(read("()") == "");
-    CHECK(read("( )") == "");
-    CHECK(read("(int a, b)") == "a b ");
-    CHECK(read("(const ref bit [7:0] data[$], input my_c #(int, 3) h = null)") == "data h= ");
-    CHECK(read("(string s = \"a, b) = \\\" c\", int n = f(1, 2))") == "s= n= ");
-    CHECK(read("(int a, // first, or not\n int b /* , c */)") == "a b ");
-    CHECK(read("(int q[string][3:0])") == "q ");
-    CHECK(read("(int a, \\odd-name )") == "unknown");
-    CHECK(read("(int a, )") == "unknown");
-    CHECK(read("(int a") == "unknown");
-    CHECK(read("(int a /* open)") == "unknown");
-    CHECK(read("(string s = \"open)") == "unknown");
-    CHECK(read("(int a])") == "unknown");
-    CHECK(read("(int a[(])") == "unknown");
-
-    const auto of_signature = [](std::string_view signature) {
-        const auto formals = formal_arguments_of_signature(signature, "f");
-        return formals ? (int)formals->size() : -1;
-    };
-    CHECK(of_signature("```\nfunction int f(\n    int a,\n    int b\n)\n```") == 2);
-    CHECK(of_signature("```\ntask f()\n```") == 0);
-    CHECK(of_signature("```\ntask f\n```") == 0);
-    CHECK(of_signature("```\ntask g(int a)\n```") == -1);
-    CHECK(of_signature("```\ntask f(\n    int a, // x,\n    y\n)\n```") == -1);
 }

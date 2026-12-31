@@ -34,6 +34,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_lsp_features.cpp` | General LSP feature integration tests |
 | `test_macro_role.cpp` | Macro role code action: body -> role mapping, the `lazyverilog.toml` edit, when it is offered |
 | `test_inlay_hints.cpp` | Inlay hints tests |
+| `test_declaration_text.cpp` | How hover and signature help write a declaration, the same for an open and a closed file |
 | `test_argument_hints.cpp` | Argument names on calls in class code; fixtures show each hint in place as `«name:»` |
 | `test_signature_help.cpp` | Signature help for `new(`, `super.new(` and method calls; cursors are `/*@...*/` markers, shared with `tools/signature_help_smoke.py` |
 | `test_opentitan_benchmark.cpp` | OpenTitan corpus parse/index benchmark (hidden `[.benchmark]` tag) |

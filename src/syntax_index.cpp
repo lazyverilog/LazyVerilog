@@ -556,7 +556,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                 .file_id = resolver.for_declaration_token(index, sm, name_tok),
                 .line = nl,
                 .col = nc,
-                .signature = make_subroutine_signature(proto, fn_name, sm),
+                .formals = formal_entries(proto),
             });
         } else if (const auto* ps = member->as_if<ParameterDeclarationStatementSyntax>()) {
             // Body parameters (`localparam DEPTH = 1;`) as opposed to header
@@ -879,7 +879,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                              : render_syntax_node_text(sm, *proto.name);
             if (!is_constructor(proto))
                 m.return_type = render_declaration_type_text(sm, *proto.returnType);
-            m.params = subroutine_ports_text(proto);
             m.is_task = (meth->declaration->kind == SyntaxKind::TaskDeclaration);
             m.file_id = resolver.for_declaration_token(index, sm, name_tok);
             auto [ml, mc] = token_pos_line1_col0(sm, name_tok);
@@ -900,7 +899,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
                                              : render_syntax_node_text(sm, *proto.name);
             if (!is_constructor(proto))
                 m.return_type = render_declaration_type_text(sm, *proto.returnType);
-            m.params = subroutine_ports_text(proto);
             m.is_task = (proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword);
             m.file_id = resolver.for_declaration_token(index, sm, name_tok);
             auto [ml, mc] = token_pos_line1_col0(sm, name_tok);

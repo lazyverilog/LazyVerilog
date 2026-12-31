@@ -183,15 +183,6 @@ struct FieldEntry {
 struct MethodEntry {
     std::string name;
     std::string return_type;
-    // Declared formals exactly as written, parentheses included ("(int a, ref b)"),
-    // empty when the declaration has no port list.
-    //
-    // A closed project file keeps no AST, so a call into another file has no
-    // parameter list to read anywhere else.  ValueEntry::signature already
-    // carries the same fact for module- and package-level subroutines; this is
-    // the class-method half of it, kept as the raw text so indexing pays one
-    // render and the request path only formats it.
-    std::string params;
     bool is_task{false};
     SourceFileID file_id{kInvalidSourceFileID};
     int line{0};
@@ -243,6 +234,12 @@ struct MacroEntry {
     bool operator==(const MacroEntry&) const = default;
 };
 
+struct FormalEntry {
+    std::string name;
+    std::string direction;
+    bool operator==(const FormalEntry&) const = default;
+};
+
 struct ValueEntry {
     std::string name;
     std::string type;
@@ -263,9 +260,7 @@ struct ValueEntry {
     int scope_end_line{0};
     int line{0};
     int col{0};
-    // Pre-formatted doc for function/task hover (empty for other kinds).
-    // Format: "```\n[function|task] [return_type] name(params)\n```"
-    std::string signature;
+    std::vector<FormalEntry> formals; ///< of a function or a task
 };
 
 struct ImportEntry {

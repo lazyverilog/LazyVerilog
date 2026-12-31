@@ -191,7 +191,7 @@ endmodule
     REQUIRE(ansi_net_hover.has_value());
     REQUIRE(ansi_net_hover->contents.second.has_value());
     CHECK(ansi_net_hover->contents.second->value ==
-          "**ansi_net** — *port*\n\n---\n\n```\noutput [3:0] [2]\n```");
+          "**ansi_net** — *port*\n\n---\n\n```\noutput wire [3:0] [2]\n```");
 
     auto non_ansi_data_hover = hover_on("non_ansi_data [7:0]");
     REQUIRE(non_ansi_data_hover.has_value());
@@ -2319,7 +2319,7 @@ endmodule
     REQUIRE(hover->contents.second.has_value());
     // F5 -- previously showed a bare `int` with no value.
     CHECK(hover->contents.second->value ==
-          "**DEPTH** — *localparam*\n\n---\n\n```\nint = WIDTH*2\n```");
+          "**DEPTH** — *localparam*\n\n---\n\n```\nint = WIDTH * 2\n```");
 
     std::filesystem::remove(path);
 }

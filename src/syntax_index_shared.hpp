@@ -319,15 +319,9 @@ struct SubroutineFormal {
 std::vector<SubroutineFormal>
 subroutine_formals(const slang::syntax::FunctionPrototypeSyntax& proto);
 
-/// Those as `( ... )`, empty for a subroutine declared without.
-std::string subroutine_ports_text(const slang::syntax::FunctionPrototypeSyntax& proto);
-
-/// Render the hover/documentation signature block for a function or task
-/// prototype.  Shared so the closed-file shard and the open-buffer dynamic
-/// index produce byte-identical `ValueEntry::signature` text for the same
-/// declaration.
-std::string make_subroutine_signature(const slang::syntax::FunctionPrototypeSyntax& proto,
-                                      const std::string& name, const slang::SourceManager& sm);
+/// The same for the index: each with the direction it has or takes over.
+std::vector<FormalEntry>
+formal_entries(const slang::syntax::FunctionPrototypeSyntax& proto);
 
 /// Reduce a verbatim `extends` clause to the bare class name used as the
 /// `ClassEntry` key.  The clause is stored as written, so it may carry a
