@@ -74,10 +74,6 @@ TEST_CASE("thread: joins, moves and detaches like std::thread", "[thread]") {
 
 #ifdef __linux__
 TEST_CASE("thread: a limit on address space costs it the size, not the thread", "[thread]") {
-    // Holds the one stack of this size that glibc may keep for reuse.
-    std::atomic<bool> done{false};
-    Thread holder([&] { done.wait(false); });
-
     // The size it falls back to is `ulimit -s`, which can be anything.
     pthread_attr_t usual, small;
     REQUIRE(pthread_getattr_default_np(&usual) == 0);
@@ -85,35 +81,48 @@ TEST_CASE("thread: a limit on address space costs it the size, not the thread", 
     REQUIRE(pthread_attr_setstacksize(&small, size_t{1024} * 1024) == 0);
     REQUIRE(pthread_setattr_default_np(&small) == 0);
 
-    size_t pages = 0;
-    std::ifstream("/proc/self/statm") >> pages;
     rlimit before{};
     REQUIRE(getrlimit(RLIMIT_AS, &before) == 0);
-    rlimit tight = before;
-    tight.rlim_cur = pages * static_cast<size_t>(sysconf(_SC_PAGESIZE)) +
-                     Thread::kStackBytes * 3 / 4;
-    REQUIRE(setrlimit(RLIMIT_AS, &tight) == 0);
-    size_t stack = 0;
+    // glibc gives out the stacks of ended threads again, and a detached one can end at
+    // any time.  Each thread that got such a stack keeps it, until one has to ask for a
+    // new one.
+    std::vector<Thread> threads;
+    std::atomic<bool> done{false};
+    size_t stack = Thread::kStackBytes;
     std::string failure;
-    try {
-        Thread thread([&] {
-            pthread_attr_t attributes;
-            if (pthread_getattr_np(pthread_self(), &attributes) == 0) {
-                pthread_attr_getstacksize(&attributes, &stack);
-                pthread_attr_destroy(&attributes);
-            }
-        });
-        thread.join();
-    } catch (const std::system_error& e) {
-        failure = e.what();
+    while (failure.empty() && stack == Thread::kStackBytes && threads.size() < 16) {
+        size_t pages = 0;
+        std::ifstream("/proc/self/statm") >> pages;
+        rlimit tight = before;
+        tight.rlim_cur = pages * static_cast<size_t>(sysconf(_SC_PAGESIZE)) +
+                         Thread::kStackBytes * 3 / 4;
+        CHECK(setrlimit(RLIMIT_AS, &tight) == 0);
+        std::atomic<bool> measured{false};
+        stack = 0;
+        try {
+            threads.emplace_back([&] {
+                pthread_attr_t attributes;
+                if (pthread_getattr_np(pthread_self(), &attributes) == 0) {
+                    pthread_attr_getstacksize(&attributes, &stack);
+                    pthread_attr_destroy(&attributes);
+                }
+                measured = true;
+                measured.notify_one();
+                done.wait(false);
+            });
+            measured.wait(false);
+        } catch (const std::system_error& e) {
+            failure = e.what();
+        }
+        setrlimit(RLIMIT_AS, &before);
     }
-    setrlimit(RLIMIT_AS, &before);
     pthread_setattr_default_np(&usual);
     pthread_attr_destroy(&usual);
     pthread_attr_destroy(&small);
     done = true;
-    done.notify_one();
-    holder.join();
+    done.notify_all();
+    for (auto& thread : threads)
+        thread.join();
     CHECK(failure == "");
     CHECK(stack > 0);
     CHECK(stack < Thread::kStackBytes);
