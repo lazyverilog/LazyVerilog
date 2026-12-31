@@ -677,6 +677,10 @@ class Analyzer {
                                           std::string* rename_refusal = nullptr,
                                           std::shared_ptr<RenameTarget>* renamed = nullptr) const;
 
+    /// The declaration that find_references() starts from: what the resolver makes of
+    /// the name, also in a macro's arguments and in a branch that is switched off.
+    std::optional<Location> declaration_of(const std::string& uri, int line, int col) const;
+
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
                                                 bool include_declaration, bool this_file_only,
@@ -1034,6 +1038,12 @@ class Analyzer {
     definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr) const;
+
+    /// The declaration of the name there: definition_of_state(), then a hierarchical
+    /// path, then declaration_of().  What go-to-definition and hover both show.
+    std::optional<Location>
+    declaration_in_state(const DocumentState& state, const std::string& uri, int line, int col,
+                         std::span<const ExtraFileInfo* const> ranked) const;
 
     /// Queue every open buffer and project shard that `include`s @p uri for a
     /// background reparse.  Returns whether anything was queued; the caller

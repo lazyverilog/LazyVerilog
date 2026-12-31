@@ -96,6 +96,13 @@ A file the parser gave up on with its macros keeps the graph of its text alone a
 definitions it was tried with (`File::gave_up_with`): it stops a rename when those write
 the name, or when its own text does and the resolver cannot say what that means.
 
+Go-to-definition and hover still look a name up in the trees and shards first
+(`Analyzer::definition_of_state()`). Where that has no answer they take the resolver's
+(`Analyzer::declaration_of()`): for the argument of a macro, a field in `'{a: 1}`, a branch
+that is off. So each place that references list leads to the declaration, which the nightly
+`[invariants]` run checks on cva6 and ibex. A member of an object whose type is not known has
+no definition: `req` of `bus_o.req` is never the module's own signal `req`.
+
 ## Macros
 
 A macro has no graph and no scope: a name means one macro in all of the project. So its

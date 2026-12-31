@@ -1528,6 +1528,8 @@ std::vector<std::shared_ptr<const DocumentState>> Analyzer::parsed_buffers_locke
 }
 
 struct Analyzer::RenameTarget {
+    /// Where the name asked about is declared: the first of what it means.
+    Location declared;
     /// What `found` points into.
     std::shared_ptr<ProjectNames> names;
     names::Resolver::References found;
@@ -1835,10 +1837,15 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto path_of = [&](names::DeclRef decl) {
         return path_from_file_uri(std::string(project.uri(decl)));
     };
+    const auto& declared = project.decl(meant.front());
+    const Location declared_at{opened_as(project.uri(meant.front())), declared.line - 1,
+                               declared.col, declared.line - 1,
+                               declared.col + lsp_column_width(name)};
     add_twins(meant, name, project, filter);
     const auto found = resolver.references(meant, this_file_only ? own_uri : std::string_view{});
     if (renamed)
-        *renamed = std::make_shared<RenameTarget>(RenameTarget{names_of_all, found, {}, {}, lead_to_it.outside});
+        *renamed = std::make_shared<RenameTarget>(RenameTarget{
+            declared_at, names_of_all, found, {}, {}, lead_to_it.outside});
 
     auto projects = filter.projects_of(own_uri);
     for (const auto& decl : meant) {
@@ -2048,6 +2055,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     sort_places(result);
     return result;
+}
+
+std::optional<Location> Analyzer::declaration_of(const std::string& uri, int line, int col) const {
+    std::shared_ptr<RenameTarget> target;
+    find_references(uri, line, col, true, /*this_file_only=*/true, nullptr, &target);
+    return target ? std::optional(target->declared) : std::nullopt;
 }
 
 bool Analyzer::read_again_what_changed() {
