@@ -2728,6 +2728,54 @@ TEST_CASE("definition: clocking blocks, clockvars and DPI imports resolve",
     std::filesystem::remove(path);
 }
 
+// References listed these places while go-to-definition answered nothing there.
+TEST_CASE("definition: every place that references list leads to the declaration",
+          "[definition]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/definition_everywhere.sv";
+    analyzer.open(uri, "`define CHECK(name, prop) name: assert property (@(posedge clk) prop);\n"
+                       "module m (input logic clk);\n"
+                       "  typedef struct packed { logic lock; logic [1:0] mode; } cfg_t;\n"
+                       "  logic valid;\n"
+                       "  cfg_t cfg;\n"
+                       "  assign cfg = '{lock: 1'b0, mode: 2'b01};\n"
+                       "  `CHECK(a_known, valid)\n"
+                       "  `UNKNOWN(a_other, valid)\n"
+                       "`ifdef FORMAL\n"
+                       "  always_comb assert (valid);\n"
+                       "`endif\n"
+                       "endmodule\n");
+    const auto leads_to = [&](int line, int col, int def_line, int def_col) {
+        INFO("from " << line << ":" << col);
+        const auto loc = analyzer.definition_of(uri, line, col);
+        REQUIRE(loc);
+        CHECK(loc->uri == uri);
+        CHECK(std::pair(loc->line, loc->col) == std::pair(def_line, def_col));
+        CHECK(analyzer.symbol_at(uri, line, col)); // hover goes by the same answer
+    };
+    leads_to(5, 17, 2, 32);  // '{lock: ...}
+    leads_to(5, 29, 2, 50);  // '{mode: ...}
+    leads_to(6, 18, 3, 8);   // the argument of a macro
+    leads_to(7, 20, 3, 8);   // of one that nothing defines
+    leads_to(9, 22, 3, 8);   // in a branch that is off
+}
+
+// `parameter type` hides what the object is.  The member was looked for among the
+// module's own signals, and found one of the same name.
+TEST_CASE("definition: a member of an unknown object is no signal of the module",
+          "[definition]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/definition_unknown_member.sv";
+    analyzer.open(uri, "module m #(parameter type req_t = logic) (output req_t bus_o);\n"
+                       "  logic req;\n"
+                       "  assign bus_o.req = req;\n"
+                       "  assign bus_o.req.id = req;\n"
+                       "endmodule\n");
+    CHECK_FALSE(analyzer.definition_of(uri, 2, 15));
+    CHECK_FALSE(analyzer.definition_of(uri, 3, 15));
+    CHECK(analyzer.definition_of(uri, 2, 21)); // the signal itself
+}
+
 namespace {
 
 /// A file of four modules of @p statements assignments each, then a tiny last

@@ -7061,13 +7061,7 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
     // definition_of() here would collect the same snapshot again, and for open
     // filelist entries that can mean repeating live-buffer index work during a
     // single user-visible hover request.
-    auto definition = definition_of_state(*state, uri, line, col, *extra_files, &uri);
-    // Miss path only, mirroring definition_of(): a hierarchical path such as
-    // `u_dut.g_lane[0].acc` is resolved by the walk below, not by the scope
-    // lookups above, and without this hover stays empty on a token that
-    // go-to-definition answers.
-    if (!definition)
-        definition = hierarchical_definition(*state, uri, line, col);
+    auto definition = declaration_in_state(*state, uri, line, col, *extra_files);
     if (definition) {
         std::string name = target.name.empty() ? ident : target.name;
 
@@ -7599,17 +7593,27 @@ std::optional<Location> Analyzer::definition_of(const std::string& uri, int line
     // O(1) instead of copying and erase/removing a potentially large filelist
     // vector on every goto-definition request.
     auto ranked = ranked_extra_files(*state);
-    auto result = definition_of_state(*state, uri, line, col, *ranked, &uri);
+    auto result = declaration_in_state(*state, uri, line, col, *ranked);
     // Miss path only: an `include directive resolves no identifier, and every
     // successful definition keeps its current cost.
     if (!result)
         result = include_target_at(*state, line);
-    // Miss path only: a hierarchical path costs nothing until every other
-    // resolution has already failed.
-    if (!result)
-        result = hierarchical_definition(*state, uri, line, col);
     log_perf("definition_of " + uri + ":" + std::to_string(line) + ":" + std::to_string(col),
              start);
+    return result;
+}
+
+std::optional<Location>
+Analyzer::declaration_in_state(const DocumentState& state, const std::string& uri, int line,
+                               int col, std::span<const ExtraFileInfo* const> ranked) const {
+    // Each step costs nothing until the one before has failed.
+    auto result = definition_of_state(state, uri, line, col, ranked, &uri);
+    if (!result)
+        result = hierarchical_definition(state, uri, line, col);
+    // What has no place in the tree's scopes: a macro's argument, a field in `'{a: 1}`,
+    // a switched-off branch.  References know it, so this must not deny it.
+    if (!result)
+        result = declaration_of(uri, line, col);
     return result;
 }
 
@@ -8746,9 +8750,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         return std::nullopt;
     }
 
-    // A member of an object.  Sets @p settled when nothing else is to be tried.
-    const auto object_member = [&](bool& settled) -> std::optional<Location> {
-        settled = true;
+    // A member of an object.
+    const auto object_member = [&]() -> std::optional<Location> {
         // Resolve simple object member calls by first identifying the object's
         // declared object type in the current lexical module, then looking up
         // the requested member inside that class/aggregate.  This intentionally runs
@@ -8861,53 +8864,32 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                                              target.name))
                 return loc;
         }
-        settled = false;
         return std::nullopt;
     };
+    // Never a name of the scopes around the use, whatever the object is: the `req` of
+    // `bus_o.req` is not this module's own signal `req`.
     if (target.kind == DefinitionTargetKind::ClassMember) {
-        bool settled = false;
-        auto loc = object_member(settled);
-        if (!loc) {
-            by_name = true;
-            loc = object_member(settled);
-        }
-        if (loc || settled)
+        if (auto loc = object_member())
             return loc;
+        by_name = true;
+        return object_member();
     }
 
-    // `g_lane[0].acc` addresses the `acc` inside that generate block, so the
-    // module's own same-named signal is a different object.  Once the member
-    // lookups above have missed, answering from the enclosing scope is worse
-    // than answering nothing — it sends the user to the wrong declaration, and
-    // find-references and rename then merge the two.  Restricted to a receiver
-    // that names a scope (a generate block here), because a handle whose type
-    // this file cannot resolve still benefits from the generic fallback.
-    // Same rule when the path starts at an instance (`u_top.gen_lane[0].sig`):
-    // that is an address into another module, and the enclosing module's own
-    // same-named signal is a different object.  definition_of() still gets to
-    // try the hierarchical walk after this returns nothing.
+    // `u_top.gen_lane[0].sig` addresses the `sig` of another scope, so the module's own
+    // signal of that name is a different object.  slang spells such a path as a scoped
+    // name, never a ClassMember, so it is read from the source.  definition_of() still
+    // gets to try the hierarchical walk after this returns nothing.
     const auto path_root_names_a_scope = [&](const std::string& root) {
-        if (root.empty())
-            return false;
-        const bool generate_label =
-            state.tree && generate_block_label_exists_in_tree(*state.tree, root);
-        return generate_label ||
-               find_instance_definition(current_index, uri, target.scope_module, root).has_value();
+        return !root.empty() &&
+               (generate_block_label_exists_in_tree(*state.tree, root) ||
+                find_instance_definition(current_index, uri, target.scope_module, root));
     };
 
-    bool receiver_names_a_scope =
-        target.kind == DefinitionTargetKind::ClassMember && !target.object_path.empty() &&
-        path_root_names_a_scope(target.object_path.front());
-
-    // A longer path (`u_top.gen_lane[0].sig`) never reaches the ClassMember
-    // classification — slang spells it as a scoped name — so read the dotted
-    // path straight from the source and apply the same rule.
-    if (!receiver_names_a_scope) {
-        if (auto ident = identifier_in_state(state, uri, line, col)) {
-            const auto segments = hierarchical_path_at(state.text, line, col, *ident);
-            if (segments.size() >= 2)
-                receiver_names_a_scope = path_root_names_a_scope(segments.front());
-        }
+    bool receiver_names_a_scope = false;
+    if (auto ident = identifier_in_state(state, uri, line, col)) {
+        const auto segments = hierarchical_path_at(state.text, line, col, *ident);
+        receiver_names_a_scope =
+            segments.size() >= 2 && path_root_names_a_scope(segments.front());
     }
 
     if (receiver_names_a_scope) {

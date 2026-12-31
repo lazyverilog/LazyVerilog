@@ -103,6 +103,37 @@ std::vector<std::pair<int, int>> identifier_positions(const Analyzer& analyzer,
 
 using Span = std::tuple<std::string, int, int, int, int>;
 
+// The text from there on, of a file of the corpus.
+std::string text_at(const fs::path& path, int line, int col) {
+    std::istringstream in(read_text(path));
+    std::string text;
+    for (int i = 0; i <= line; ++i)
+        if (!std::getline(in, text))
+            return {};
+    return (size_t)col < text.size() ? text.substr(col) : std::string{};
+}
+
+// The line of the first `path:line` in @p message, a refusal of rename.
+std::optional<std::string> line_named_in(const std::string& message,
+                                         const std::vector<fs::path>& files) {
+    for (const auto& file : files) {
+        const auto path = normalize_filesystem_path(file).string(); // as rename spells it
+        const auto at = message.find(path + ":");
+        if (at != std::string::npos)
+            return text_at(file, std::atoi(message.c_str() + at + path.size() + 1) - 1, 0);
+    }
+    return std::nullopt;
+}
+
+// Whether @p line writes @p name as a whole word.
+bool writes_word(const std::string& line, const std::string& name) {
+    for (auto at = line.find(name); at != std::string::npos; at = line.find(name, at + 1))
+        if ((at == 0 || !is_word(line[at - 1])) &&
+            (at + name.size() == line.size() || !is_word(line[at + name.size()])))
+            return true;
+    return false;
+}
+
 std::string show(const std::set<Span>& spans) {
     std::string out;
     for (const auto& [uri, l, c, el, ec] : spans)
@@ -155,6 +186,9 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
             const std::string uri  = uri_from_path(files[i]);
             const std::string text = read_text(files[i]);
             analyzer.open(uri, text);
+            // The file closed just before is read again from the disk.  Until then its
+            // uses are not known, and a request for references waits as well.
+            REQUIRE(analyzer.wait_until_read());
             struct Closer {
                 Analyzer& a;
                 const std::string& u;
@@ -217,8 +251,7 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                     try {
                         edit = provide_rename(analyzer, params);
                     } catch (const RenameRefused& refused) {
-                        // Then the editor is told before it asks for a name, and
-                        // it is a name whose declaration is not to be found.
+                        // Then the editor is told before it asks for a name.
                         INFO("invariant rename-references, file " << rel << ", position " << line
                                                                   << ":" << col << ": "
                                                                   << refused.what());
@@ -226,9 +259,21 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                         at.textDocument.uri.raw_uri_ = uri;
                         at.position = params.position;
                         CHECK_THROWS_AS(prepare_rename(analyzer, at), RenameRefused);
-                        // `include leads to the file, which is no declaration.
-                        CHECK((name == "include" ||
-                               !analyzer.definition_of(uri, line, col).has_value()));
+                        // Without a declaration there is nothing to rename.  With one, the
+                        // use is among its references, and the refusal names the place that
+                        // stops it, where the name, a `.*` or a macro that can write it is
+                        // there to see.  `include leads to the file, which is no declaration.
+                        if (name != "include" && analyzer.definition_of(uri, line, col)) {
+                            CHECK(std::ranges::any_of(refs, [&](const auto& r) {
+                                return r.uri == uri && r.line == line && r.col == col;
+                            }));
+                            const auto stops = line_named_in(refused.what(), files);
+                            CHECK(stops);
+                            INFO("which is: " << stops.value_or("nowhere"));
+                            CHECK((stops && (writes_word(*stops, name) ||
+                                             stops->find(".*") != std::string::npos ||
+                                             stops->find('`') != std::string::npos)));
+                        }
                     }
                     std::set<Span> edit_spans;
                     if (edit.changes)
@@ -270,6 +315,13 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                     const auto d = analyzer.definition_of(uri, line, col);
                     if (!d)
                         continue;
+                    // On `.p,` itself the definition is the instance's port, and the
+                    // references are those of this module's p: each of them leads to
+                    // the declaration of that, which is one of them.
+                    const bool on_shorthand = std::ranges::any_of(refs, [&](const auto& r) {
+                        return r.uri == uri && r.line == line && r.col == col &&
+                               r.form != RefForm::Plain;
+                    });
                     for (const auto& r : refs) {
                         // definition_of() answers for open buffers only.
                         if (r.uri != uri)
@@ -284,7 +336,20 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                                                                     << line << ":" << col);
                         INFO("definition: " << show(d) << "from reference " << r.uri << ":"
                                             << r.line << ":" << r.col << ": " << show(back));
-                        CHECK(same_place(back, d));
+                        // The text of a macro writes the name: the reference is the
+                        // call, which spells the macro and leads to its `define.
+                        if (const auto at = text_at(files[i], r.line, r.col);
+                            at.starts_with('`')) {
+                            REQUIRE(back);
+                            CHECK(text_at(path_from_file_uri(back->uri), back->line, 0)
+                                      .find("`define") != std::string::npos);
+                        } else if (on_shorthand) {
+                            REQUIRE(back);
+                            CHECK(ref_spans.contains({back->uri, back->line, back->col,
+                                                      back->end_line, back->end_col}));
+                        } else {
+                            CHECK(same_place(back, d));
+                        }
                     }
                 }
             }
