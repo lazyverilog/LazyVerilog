@@ -75,6 +75,8 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
   name, `(` or `;`.  An edit is exact or refused with a reason (`syntax_edit::Refusal`).
 - What a port or a subroutine's argument declares is read once, in `syntax_index_shared.cpp`
   (`port_header_facts()`, `subroutine_formals()`); features read those facts.
+- How a declaration is written, to show it: `DeclarationTexts` (`src/declaration_text.hpp`),
+  for open and closed files alike.  Do not walk a tree or cut an index string for that.
 - A feature that *scans* the project's files by name orders them with `by_path_proximity()`
   first and keeps taking the first match; same scoring function as the resolver's.  Do not
   write a by-name scan over an unordered candidate list.  Pass the querying document's

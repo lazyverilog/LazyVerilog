@@ -11,7 +11,6 @@
 // hand: a hand-built index only ever exercises the fields whoever wrote the
 // test remembered.
 #include "name_graph.hpp"
-#include "formal_arguments.hpp"
 #include "index_cache.hpp"
 #include "syntax_index.hpp"
 #include "syntax_index_shared.hpp"
@@ -237,7 +236,6 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
             INFO("method " << x.methods[m].name);
             CHECK(x.methods[m].name == y.methods[m].name);
             CHECK(x.methods[m].return_type == y.methods[m].return_type);
-            CHECK(x.methods[m].params == y.methods[m].params);
             CHECK(x.methods[m].is_task == y.methods[m].is_task);
             CHECK(x.methods[m].file_id == y.methods[m].file_id);
             CHECK(x.methods[m].line == y.methods[m].line);
@@ -302,7 +300,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.scope_end_line == y.scope_end_line);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
-        CHECK(x.signature == y.signature);
+        CHECK(x.formals == y.formals);
     }
 
     REQUIRE(a.imports.size() == b.imports.size());
@@ -778,6 +776,7 @@ TEST_CASE("index cache: a file that cannot be read has no digest", "[index-cache
 // symptom -- an edit that navigation ignores until the directory is deleted --
 // is one a user has no way to diagnose.
 #include "analyzer.hpp"
+#include "formal_arguments.hpp"
 #include "config.hpp"
 
 #include <atomic>
@@ -2153,7 +2152,7 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
             for (const auto& f : c.fields)
                 members += " f:" + f.name + ":" + f.type + "@" + std::to_string(f.line);
             for (const auto& m : c.methods)
-                members += " m:" + m.name + m.params + "@" + std::to_string(m.line);
+                members += " m:" + m.name + "@" + std::to_string(m.line);
             add("class " + c.name + " in " + c.parent_scope + " extends " + c.base_class + " " +
                 file(c.file_id) + ":" + std::to_string(c.line) + ":" + std::to_string(c.col) +
                 members);
@@ -2172,10 +2171,14 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
         for (const auto& m : x.macros)
             add("macro " + m.name + " " + file(m.file_id) + ":" + std::to_string(m.line) + " " +
                 m.body);
-        for (const auto& v : x.values)
+        for (const auto& v : x.values) {
+            std::string formals;
+            for (const auto& f : v.formals)
+                formals += " " + f.direction + " " + f.name;
             add("value " + v.kind + " " + v.name + " in " + v.parent_scope + "." +
                 v.generate_label + " : " + v.type + " " + file(v.file_id) + ":" +
-                std::to_string(v.line) + ":" + std::to_string(v.col) + " " + v.signature);
+                std::to_string(v.line) + ":" + std::to_string(v.col) + formals);
+        }
         for (const auto& i : x.imports)
             add("import " + i.package_name + "::" + (i.wildcard ? "*" : i.symbol_name) + " in " +
                 i.parent_scope + " " + std::to_string(i.start_line) + "-" +

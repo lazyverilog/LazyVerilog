@@ -60,9 +60,6 @@ struct Analyzer::ProjectNames {
     bool lacks_macros{false};
     const names::Project project;
     std::mutex mutex; ///< for what follows, which remembers
-    /// The types of what a file declares, as written, by the place of the name.
-    using Details = std::map<std::pair<int, int>, std::string>;
-    std::unordered_map<std::string, Details> details;
     names::Resolver resolver{project};
     /// For what is shown at one place; see callees().
     names::Resolver display{project, names::Resolver::For::Display};

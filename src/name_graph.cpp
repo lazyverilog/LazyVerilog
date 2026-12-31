@@ -5,6 +5,7 @@
 #include "syntax_index_shared.hpp"
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <unordered_set>
 
@@ -160,6 +161,9 @@ class Extract {
             for (auto& decl : part.decls) {
                 visit(decl.name);
                 visit(decl.macro);
+                for (auto* text : {&decl.head, &decl.dimensions, &decl.value})
+                    if (text->made())
+                        visit(text->at);
             }
             for (auto& use : part.uses) {
                 visit(use.name);
@@ -199,6 +203,13 @@ class Extract {
     std::vector<Mapped> strings_, exprs_, scopes_;
     uint32_t turn_{0};
     Graph out_;
+};
+
+/// What stands before the names of a declaration and says what they are.
+struct Head {
+    std::array<Token, 2> words{}; ///< `const`, a direction, the kind of a net
+    const SyntaxNode* type{nullptr};
+    Word word{Word::None};
 };
 
 struct Builder : SyntaxVisitor<Builder> {
@@ -408,6 +419,65 @@ struct Builder : SyntaxVisitor<Builder> {
         graph.decls.push_back(decl);
         homes.decls.push_back(home(token));
         return &graph.decls.back();
+    }
+
+    /// @p words and then @p node, as a part of the declaration of @p name.
+    Text text_of(const Token& name, std::span<const Token> words, const SyntaxNode* node) {
+        Token first, last;
+        for (const auto& word : words)
+            if (word && !word.isMissing()) {
+                first = first ? first : word;
+                last = word;
+            }
+        if (const auto token = node ? node->getFirstToken() : Token{}) {
+            first = first ? first : token;
+            last = node->getLastToken();
+        }
+        if (!first || !last)
+            return {};
+        if (!sm.isMacroLoc(name.location())) {
+            // A macro called in it is there as it is called.
+            const auto start = sm.isMacroLoc(first.location())
+                                   ? sm.getFullyExpandedLoc(first.location())
+                                   : first.location();
+            auto end = last.range().end();
+            for (auto at = last.location(); sm.isMacroLoc(at); at = sm.getExpansionLoc(at))
+                end = sm.getExpansionRange(at).end();
+            if (start.buffer() == name.location().buffer() && start.buffer() == end.buffer() &&
+                start < end)
+                return {uint32_t(start.offset() - name.location().offset()),
+                        uint32_t(end.offset() - start.offset())};
+        }
+        std::string made;
+        for (const auto& word : words)
+            if (word)
+                made += (made.empty() ? "" : " ") + std::string(word.rawText());
+        if (node)
+            if (const auto rest = render_syntax_node_text_expanded(sm, *node); !rest.empty())
+                made += (made.empty() ? "" : " ") + rest;
+        return made.empty() ? Text{} : Text{string(made), kNone};
+    }
+    void say(Decl* decl, const Token& name, const Head& head) {
+        if (!decl)
+            return;
+        decl->word = head.word;
+        decl->head = text_of(name, head.words, head.type);
+    }
+    template <typename List>
+    void say_dimensions(Decl* decl, const Token& name, const List& dimensions) {
+        if (!decl || dimensions.empty())
+            return;
+        auto first = text_of(name, {}, dimensions[0]);
+        const auto last = text_of(name, {}, dimensions[dimensions.size() - 1]);
+        if (!first.made() && !last.made()) {
+            first.size = last.at + last.size - first.at;
+        } else {
+            std::string made;
+            for (const auto* each : dimensions)
+                made += render_syntax_node_text_expanded(sm, *each);
+            first = {string(made), kNone};
+        }
+        decl->dimensions = first;
     }
 
     Id open(ScopeKind kind, const Token& name, const SyntaxNode& node, Id base = kNone) {
@@ -971,15 +1041,21 @@ struct Builder : SyntaxVisitor<Builder> {
         return false;
     }
     void declarators(const SeparatedSyntaxList<DeclaratorSyntax>& list, const DataTypeSyntax* node,
-                     DeclKind kind) {
+                     DeclKind kind, Head head = {}) {
         const auto of = typed(node);
+        head.type = node;
         for (const auto* each : list)
-            declarator(*each, of, packed_dims(node), kind);
+            declarator(*each, of, packed_dims(node), kind, head);
     }
-    void declarator(const DeclaratorSyntax& node, Id of, size_t packed, DeclKind kind) {
+    void declarator(const DeclaratorSyntax& node, Id of, size_t packed, DeclKind kind,
+                    const Head& head) {
         if (auto* decl = declare(node.name, kind, of, packed + node.dimensions.size())) {
             decl->keys = keys(node.dimensions, packed);
             decl->has_default = kind == DeclKind::Formal && node.initializer;
+            say(decl, node.name, head);
+            say_dimensions(decl, node.name, node.dimensions);
+            if (node.initializer)
+                decl->value = text_of(node.name, {}, node.initializer->expr);
         }
         walk_all(node.dimensions);
         if (node.initializer) {
@@ -999,39 +1075,43 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const NetDeclarationSyntax& node) {
         walk(node.strength);
         walk(node.delay);
-        declarators(node.declarators, node.type, DeclKind::Variable);
+        declarators(node.declarators, node.type, DeclKind::Variable,
+                    {.words = {node.netType}, .word = Word::Net});
     }
     void handle(const UserDefinedNetDeclarationSyntax& node) {
         use(node.netType, Role::Type);
         walk(node.delay.get());
         for (const auto* each : node.declarators)
             declarator(*each, expr(ExprKind::TypeName, string(node.netType.valueText())), 0,
-                       DeclKind::Variable);
+                       DeclKind::Variable, {.words = {node.netType}, .word = Word::Net});
     }
     void handle(const NetTypeDeclarationSyntax& node) {
         const auto of = typed(node.type);
-        declare(node.name, DeclKind::Typedef, of);
+        say(declare(node.name, DeclKind::Typedef, of), node.name, {.type = node.type});
         if (node.withFunction)
             walk(node.withFunction->name.get());
     }
     void handle(const ForVariableDeclarationSyntax& node) {
-        if (node.type)
+        if (node.type) {
             for_type = typed(node.type);
-        declarator(*node.declarator, for_type, packed_dims(node.type), DeclKind::Local);
+            for_head = {.type = node.type};
+        }
+        declarator(*node.declarator, for_type, packed_dims(node.type), DeclKind::Local, for_head);
     }
     Id for_type{kNone};
+    Head for_head;
     void handle(const StructUnionTypeSyntax& node) {
-        const auto inner = open(ScopeKind::Struct, struct_name, node);
-        struct_name = {};
+        const auto inner = open(ScopeKind::Struct, std::exchange(typedef_name, {}), node);
         structs[&node] = inner;
         inside(inner, [&] { walk_all(node.members); });
         walk_all(node.dimensions);
     }
-    Token struct_name;
+    Token typedef_name; ///< of the type being read, when it has one
     void handle(const StructUnionMemberSyntax& node) {
         declarators(node.declarators, node.type, DeclKind::Variable);
     }
     void handle(const EnumTypeSyntax& node) {
+        const auto type_name = std::exchange(typedef_name, {});
         walk(node.baseType);
         // Its members are the names of the scope around it.
         auto around = scope;
@@ -1041,6 +1121,7 @@ struct Builder : SyntaxVisitor<Builder> {
             for (const auto* each : node.members) {
                 auto* decl = declare(each->name, DeclKind::EnumMember,
                                      expr(ExprKind::Builtin, string("enum")));
+                say(decl, each->name, {.words = {type_name}});
                 // `A[3]` is A0, A1 and A2: the language writes those.
                 if (decl && !each->dimensions.empty())
                     decl->macro = decl->name;
@@ -1051,29 +1132,43 @@ struct Builder : SyntaxVisitor<Builder> {
         walk_all(node.dimensions);
     }
     void handle(const TypedefDeclarationSyntax& node) {
-        struct_name = node.name;
+        typedef_name = node.name;
         const auto of = typed(node.type);
-        struct_name = {};
+        typedef_name = {};
         const auto packed = packed_dims(node.type);
-        if (auto* decl = declare(node.name, DeclKind::Typedef, of, packed + node.dimensions.size()))
+        if (auto* decl = declare(node.name, DeclKind::Typedef, of, packed + node.dimensions.size())) {
             decl->keys = keys(node.dimensions, packed);
+            say(decl, node.name, {.type = node.type});
+            say_dimensions(decl, node.name, node.dimensions);
+        }
         walk_all(node.dimensions);
     }
     void handle(const ForwardTypedefDeclarationSyntax& node) {
         declare(node.name, DeclKind::ForwardTypedef);
     }
     void handle(const ParameterDeclarationSyntax& node) {
-        declarators(node.declarators, node.type, DeclKind::Parameter);
+        if (node.keyword)
+            parameter_word = node.keyword.kind == TokenKind::LocalParamKeyword ? Word::Localparam
+                                                                               : Word::None;
+        declarators(node.declarators, node.type, DeclKind::Parameter, {.word = parameter_word});
         parameters[scope] += uint8_t(node.declarators.size());
     }
+    Word parameter_word{Word::None}; ///< `int B` of `#(localparam int A = 1, int B = 2)`
     std::unordered_map<Id, uint8_t> parameters, formals_of;
+    void handle(const ParameterPortListSyntax& node) {
+        parameter_word = Word::None;
+        walk_all(node.declarations);
+    }
     void handle(const TypeParameterDeclarationSyntax& node) {
         for (const auto* each : node.declarators) {
             Id of = kNone;
             if (each->assignment)
                 of = typed(each->assignment->type);
-            if (auto* decl = declare(each->name, DeclKind::TypeParameter, of))
+            if (auto* decl = declare(each->name, DeclKind::TypeParameter, of)) {
                 decl->place = parameters[scope]++;
+                if (each->assignment)
+                    decl->value = text_of(each->name, {}, each->assignment->type);
+            }
         }
     }
     void handle(const GenvarDeclarationSyntax& node) {
@@ -1129,16 +1224,19 @@ struct Builder : SyntaxVisitor<Builder> {
                                 : interface ? ScopeKind::Interface
                                             : ScopeKind::Module,
                                 header.name, node);
-        declare(header.name,
-                package     ? DeclKind::Package
-                : interface ? DeclKind::Interface
-                            : DeclKind::Module,
-                kNone, 0, inner);
+        auto* unit = declare(header.name,
+                             package     ? DeclKind::Package
+                             : interface ? DeclKind::Interface
+                                         : DeclKind::Module,
+                             kNone, 0, inner);
+        if (unit && node.kind == SyntaxKind::ProgramDeclaration)
+            unit->word = Word::Program;
         inside(inner, [&] {
             walk_all(header.imports);
             walk(header.parameters);
             port_type = expr(ExprKind::Builtin);
             port_packed = 0;
+            port_head = {};
             walk(header.ports);
             walk_all(node.members);
             end_label(node.blockName);
@@ -1147,6 +1245,7 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const ExternModuleDeclSyntax& node) { use(node.header->name, Role::Type); }
     Id port_type{kNone};
     size_t port_packed{0};
+    Head port_head;
     static bool says_nothing(const DataTypeSyntax* type) {
         const auto* implicit = type ? type->as_if<ImplicitTypeSyntax>() : nullptr;
         return !type || (implicit && !implicit->signing && implicit->dimensions.empty());
@@ -1154,6 +1253,7 @@ struct Builder : SyntaxVisitor<Builder> {
     /// The type @p header gives.
     void port_header(const PortHeaderSyntax& header) {
         if (const auto* interface = header.as_if<InterfacePortHeaderSyntax>()) {
+            port_head = {.type = &header};
             if (interface->nameOrKeyword.kind == TokenKind::InterfaceKeyword) {
                 port_type = expr(ExprKind::AnyInterface);
             } else {
@@ -1177,15 +1277,17 @@ struct Builder : SyntaxVisitor<Builder> {
         if (says_nothing(type) && !(variable && (variable->direction || variable->varKeyword)) &&
             !(net && (net->direction || net->netType)))
             return; // the one before it
+        port_head = {.type = &header};
         port_type = typed(type);
         port_packed = packed_dims(type);
     }
     void handle(const ImplicitAnsiPortSyntax& node) {
         port_header(*node.header);
-        declarator(*node.declarator, port_type, port_packed, DeclKind::Port);
+        declarator(*node.declarator, port_type, port_packed, DeclKind::Port, port_head);
     }
     void handle(const ExplicitAnsiPortSyntax& node) {
-        declare(node.name, DeclKind::Port, expr(ExprKind::Other));
+        say(declare(node.name, DeclKind::Port, expr(ExprKind::Other)), node.name,
+            {.words = {node.direction}});
         walk(node.expr);
     }
     void handle(const ExplicitNonAnsiPortSyntax& node) {
@@ -1200,7 +1302,7 @@ struct Builder : SyntaxVisitor<Builder> {
         port_header(*node.header);
         const auto kind = in_procedure() ? DeclKind::Formal : DeclKind::Port;
         for (const auto* each : node.declarators)
-            declarator(*each, port_type, port_packed, kind);
+            declarator(*each, port_type, port_packed, kind, port_head);
     }
 
     void instances(const SeparatedSyntaxList<HierarchicalInstanceSyntax>& list, Id of) {
@@ -1369,15 +1471,17 @@ struct Builder : SyntaxVisitor<Builder> {
                 inside(around, [&] { walk(item->direction.get()); });
                 for (const auto* each : item->decls) {
                     if (each->value) {
-                        declare(each->name, DeclKind::ClockVar,
-                                expr(ExprKind::TypeOf, kNone, value(each->value->expr)));
+                        say(declare(each->name, DeclKind::ClockVar,
+                                    expr(ExprKind::TypeOf, kNone, value(each->value->expr))),
+                            each->name, {.type = item->direction});
                         inside(around, [&] { walk(each->value->expr.get()); });
                         continue;
                     }
                     // One name for the clocking signal and the signal.
-                    declare(each->name, DeclKind::ClockVar,
-                            expr(ExprKind::TypeOf, kNone,
-                                 expr(ExprKind::Name, string(each->name.valueText()))));
+                    say(declare(each->name, DeclKind::ClockVar,
+                                expr(ExprKind::TypeOf, kNone,
+                                     expr(ExprKind::Name, string(each->name.valueText())))),
+                        each->name, {.type = item->direction});
                     use(each->name, Role::Plain, kNone, Form::Plain, around);
                 }
             }
@@ -1513,12 +1617,17 @@ struct Builder : SyntaxVisitor<Builder> {
     Decl* declare_subroutine(const FunctionPrototypeSyntax& proto, DeclKind kind, Id returned,
                              Id inner) {
         const auto name = subroutine_name_token(proto);
-        if (auto* decl = declare(name, kind, returned, packed_dims(proto.returnType), inner))
+        const auto word =
+            proto.keyword.kind == TokenKind::TaskKeyword ? Word::Task : Word::Function;
+        if (auto* decl = declare(name, kind, returned, packed_dims(proto.returnType), inner)) {
+            say(decl, name, {.type = proto.returnType, .word = word});
             return decl;
+        }
         if (!is_constructor(proto))
             return nullptr;
         auto& decl = imply("new", kind, name);
         decl.inner = inner;
+        decl.word = word;
         return &decl;
     }
     void prototype(const FunctionPrototypeSyntax& proto, DeclKind kind, bool is_virtual,
@@ -1542,6 +1651,7 @@ struct Builder : SyntaxVisitor<Builder> {
             return;
         Id type = expr(ExprKind::Builtin);
         size_t packed = 0;
+        Head head;
         for (const auto* base : list->ports) {
             const auto* port = base->as_if<FunctionPortSyntax>();
             if (!port) {
@@ -1552,8 +1662,9 @@ struct Builder : SyntaxVisitor<Builder> {
             if (!says_nothing(port->dataType) || port->direction || port->varKeyword) {
                 type = typed(port->dataType);
                 packed = packed_dims(port->dataType);
+                head = {.words = {port->constKeyword, port->direction}, .type = port->dataType};
             }
-            declarator(*port->declarator, type, packed, DeclKind::Formal);
+            declarator(*port->declarator, type, packed, DeclKind::Formal, head);
         }
     }
     void handle(const FunctionPortListSyntax& node) { formals(&node); }
@@ -1563,11 +1674,18 @@ struct Builder : SyntaxVisitor<Builder> {
         if (!list)
             return;
         Id of = expr(ExprKind::Builtin);
+        Head head;
         for (const auto* port : list->ports) {
             walk_all(port->attributes);
-            if (!says_nothing(port->type))
+            if (!says_nothing(port->type)) {
                 of = typed(port->type);
-            declare(port->name, DeclKind::Formal, of, port->dimensions.size());
+                head = {.type = port->type};
+            }
+            auto* decl = declare(port->name, DeclKind::Formal, of, port->dimensions.size());
+            say(decl, port->name, head);
+            say_dimensions(decl, port->name, port->dimensions);
+            if (decl && port->defaultValue)
+                decl->value = text_of(port->name, {}, port->defaultValue->expr);
             walk_all(port->dimensions);
             walk(port->defaultValue);
         }
@@ -1648,6 +1766,7 @@ struct Builder : SyntaxVisitor<Builder> {
         const auto inner = open(ScopeKind::Block, {}, node);
         inside(inner, [&] {
             for_type = expr(ExprKind::Builtin);
+            for_head = {};
             walk_all(node.initializers);
             walk(node.stopExpr);
             walk_all(node.steps);

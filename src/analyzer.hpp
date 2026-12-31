@@ -572,18 +572,13 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
-    struct Declaration {
-        Location at;
-        std::string name;
-        names::DeclKind kind{};
-        /// The class or package it is in, when a macro's text declares it: each one
-        /// that calls the macro has its own, at the same place.
-        std::string owner;
-    };
-    /// What @p name, written at its place in @p state's tree, is declared as; at the
+    /// Where what @p name, written at its place in @p state's tree, is declared; at the
     /// declaration of an instance the design unit.  See docs/dev/name-resolution.md.
-    std::optional<Declaration> declaration_of(const std::shared_ptr<const DocumentState>& state,
-                                              const IdentifierAtPosition& name) const;
+    std::optional<Location> declaration_of(const std::shared_ptr<const DocumentState>& state,
+                                           const IdentifierAtPosition& name) const;
+    /// How the source writes that declaration.
+    std::optional<SymbolInfo> described(const std::shared_ptr<const DocumentState>& state,
+                                        const IdentifierAtPosition& name) const;
 
     /// What can be written after a `.` or a `::`.
     struct Members {
@@ -622,6 +617,19 @@ class Analyzer {
     /// `target = new(...)`, against @p state's tree.
     std::vector<Callee> callees(const std::shared_ptr<const DocumentState>& state,
                                 const std::vector<std::pair<int, int>>& positions) const;
+
+    /// How the source writes the subroutine that a call calls.
+    struct Signature {
+        std::string kind; ///< `function` or `task`
+        std::string return_type;
+        struct Formal {
+            std::string name, text; ///< `a`, `input int a = 1`
+        };
+        std::vector<Formal> formals;
+    };
+    /// Of the call that has its name at @p position; see callees().
+    std::optional<Signature> signature_of_call(const std::shared_ptr<const DocumentState>& state,
+                                               std::pair<int, int> position) const;
 
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
@@ -1257,13 +1265,21 @@ class Analyzer {
                 const std::shared_ptr<const DocumentState>& state, const std::string& name,
                 const std::vector<std::shared_ptr<const DocumentState>>& states,
                 const std::vector<ExtraIndexInfo>& extra) const;
+    struct Declared; ///< a declaration in the names it was found in
+    std::optional<Declared> declared_by(const std::shared_ptr<const DocumentState>& state,
+                                        const IdentifierAtPosition& name) const;
+    struct Calls; ///< what calls call, in the names it was found in
+    Calls calls_at(const std::shared_ptr<const DocumentState>& state,
+                   const std::vector<std::pair<int, int>>& positions) const;
     /// Makes the last of them current again, off the request path.
     void refresh_project_names() const;
     /// Held for all of it: the one that starts last, with the newest files, is
     /// the one whose names stay.
     mutable std::mutex refreshing_names_mutex_;
     /// Names in @p names as members, the nearest first.
-    void add_members(ProjectNames& names, const std::vector<std::vector<names::DeclRef>>& levels,
+    void add_members(const ProjectNames& names,
+                     std::span<const std::shared_ptr<const DocumentState>> states,
+                     const std::vector<std::vector<names::DeclRef>>& levels,
                      Members& result) const;
     /// The buffers that have a tree.
     std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;

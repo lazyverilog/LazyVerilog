@@ -61,7 +61,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 48: classes without the parameters and the scoped names nothing reads.
 // 49: a macro use whose arguments never end is not expanded (slang patch).
 // 50: ports and parameters have what they take over from the one before.
-constexpr uint32_t kFormatVersion = 50;
+// 51: where the text of a declaration is; the arguments of a subroutine as a list.
+constexpr uint32_t kFormatVersion = 51;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -593,7 +594,6 @@ FieldEntry read_field(Reader& r) {
 void write_method(Writer& w, const MethodEntry& m) {
     w.str(m.name);
     w.str(m.return_type);
-    w.str(m.params);
     w.boolean(m.is_task);
     w.u32(m.file_id);
     w.i32(m.line);
@@ -604,7 +604,6 @@ MethodEntry read_method(Reader& r) {
     MethodEntry m;
     m.name = r.str();
     m.return_type = r.str();
-    m.params = r.str();
     m.is_task = r.boolean();
     m.file_id = r.file_id();
     m.line = r.i32();
@@ -714,7 +713,10 @@ void write_value(Writer& w, const ValueEntry& v) {
     w.i32(v.scope_end_line);
     w.i32(v.line);
     w.i32(v.col);
-    w.str(v.signature);
+    w.seq(v.formals, [&](const FormalEntry& f) {
+        w.str(f.name);
+        w.str(f.direction);
+    });
 }
 
 ValueEntry read_value(Reader& r) {
@@ -730,7 +732,12 @@ ValueEntry read_value(Reader& r) {
     v.scope_end_line = r.i32();
     v.line = r.i32();
     v.col = r.i32();
-    v.signature = r.str();
+    v.formals = r.seq<FormalEntry>([&] {
+        FormalEntry f;
+        f.name = r.str();
+        f.direction = r.str();
+        return f;
+    });
     return v;
 }
 
@@ -840,19 +847,19 @@ static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: upd
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(MethodEntry) == 112, "MethodEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(MethodEntry) == 80, "MethodEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ClassEntry) == 160, "ClassEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ValueEntry) == 248, "ValueEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ValueEntry) == 240, "ValueEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + kFormatVersion");
 // A field added into existing padding leaves sizeof() unchanged: the asserts
 // catch a layout change, not every field change.
 static_assert(sizeof(MacroReference) == 56, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Decl) == 56, "names::Decl changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Decl) == 80, "names::Decl changed: update codec + kFormatVersion");
 static_assert(uint8_t(names::Role::Unhandled) < 32, "names::Role no longer fits its bits");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
@@ -1398,6 +1405,15 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(uint32_t(d.col));
         w.small(uint32_t(d.call_line));
         w.small(uint32_t(d.call_col));
+        w.u8(uint8_t(d.word));
+        for (const auto* part : {&d.head, &d.dimensions, &d.value}) {
+            // How long it is, 1 for what a macro makes, or 0 for none.
+            w.small(part->made() ? 1 : part->size == 0 ? 0 : part->size + 1);
+            if (part->made())
+                w.small(part->at);
+            else if (part->size != 0) // where from, near on either side
+                w.small(part->at << 1 ^ (part->from() < 0 ? ~names::Id{0} : 0));
+        }
     });
     w.seq(g.uses, [&](const names::Use& u) {
         w.u8(uint8_t((u.made ? 128 : 0) | uint8_t(u.role) << 2 | uint8_t(u.form)));
@@ -1510,6 +1526,19 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         d.col = int(r.small());
         d.call_line = int(r.small());
         d.call_col = int(r.small());
+        const auto word = r.u8();
+        if (word > uint8_t(names::Word::Program))
+            r.fail();
+        d.word = names::Word(word);
+        for (auto* part : {&d.head, &d.dimensions, &d.value}) {
+            const auto size = r.small();
+            if (size == 1)
+                *part = {text(false), names::kNone};
+            else if (size != 0) {
+                const auto at = r.small();
+                *part = {at >> 1 ^ (at & 1 ? ~names::Id{0} : 0), size - 1};
+            }
+        }
         return d;
     });
     g.uses = r.seq<names::Use>([&] {

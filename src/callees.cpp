@@ -1,6 +1,7 @@
 // Which subroutine a call calls, for signature help and the names of arguments.
 // The resolver decides; see docs/dev/name-resolution.md.
 
+#include "declaration_text.hpp"
 #include "formal_arguments.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
@@ -90,22 +91,34 @@ Formals together(const Formals& a, const Formals& b) {
 
 } // namespace
 
-std::vector<Analyzer::Callee>
-Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
-                  const std::vector<std::pair<int, int>>& positions) const {
-    std::vector<Callee> result(positions.size());
+struct Analyzer::Calls {
+    std::vector<std::shared_ptr<const DocumentState>> states;
+    std::shared_ptr<const ProjectNames> names;
+    struct Call {
+        Formals formals; ///< null when it is not known what is called
+        names::DeclRef decl;
+    };
+    std::vector<Call> calls;
+};
+
+Analyzer::Calls Analyzer::calls_at(const std::shared_ptr<const DocumentState>& state,
+                                   const std::vector<std::pair<int, int>>& positions) const {
+    Calls result;
+    result.calls.resize(positions.size());
     if (!state || !state->tree || positions.empty())
         return result;
-    std::vector<std::shared_ptr<const DocumentState>> states{state};
+    result.states.push_back(state);
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         for (const auto& [uri, each] : docs_)
             if (each && each->tree && uri != state->uri)
-                states.push_back(each);
+                result.states.push_back(each);
         inputs = parse_inputs_;
     }
-    const auto names = project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
+    const auto names =
+        project_names(result.states, extra_index_snapshot_ptr(), inputs, Expand::Known);
+    result.names = names;
     const auto own = uri_from_path(state->normalized_path);
     const auto& project = names->project;
     std::map<std::pair<int, int>, std::vector<size_t>> wanted; // the uses are 1-based in line
@@ -122,35 +135,56 @@ Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
             if (at == wanted.end() || use.macro != names::kNone)
                 continue;
             const auto meaning = names->display.resolve(shard, use);
-            Callee callee;
-            if (meaning.kind == names::Meaning::Found &&
-                std::ranges::none_of(meaning.decls, [&](const auto& decl) {
+            if (meaning.kind != names::Meaning::Found || meaning.decls.empty() ||
+                std::ranges::any_of(meaning.decls, [&](const auto& decl) {
                     return own_reading.lacks(project, decl);
                 }))
-                for (const auto& decl : meaning.decls) {
-                    const auto formals = formals_of(decl);
-                    callee.formals = &decl == &meaning.decls.front()
-                                         ? formals
-                                         : together(callee.formals, formals);
-                    if (!callee.formals)
-                        break;
-                }
-            if (callee.formals) {
-                callee.location = location_of(project, meaning.decls.front(), states);
-            } else {
                 continue;
-            }
+            Calls::Call call{formals_of(meaning.decls.front()), meaning.decls.front()};
+            for (const auto& decl : meaning.decls)
+                call.formals = together(call.formals, formals_of(decl));
+            if (!call.formals)
+                continue;
             for (const auto i : at->second) {
                 // The file at several places, one of which may lack what it calls, or
                 // a macro that uses its argument twice.
-                if (result[i].formals && *callee.formals != *result[i].formals)
+                auto& known = result.calls[i];
+                if (known.formals && *call.formals != *known.formals)
                     contradicted[i] = true;
-                result[i] = callee;
+                known = call;
             }
         }
     }
-    for (size_t i = 0; i < result.size(); ++i)
+    for (size_t i = 0; i < positions.size(); ++i)
         if (contradicted[i])
-            result[i] = {};
+            result.calls[i] = {};
+    return result;
+}
+
+std::vector<Analyzer::Callee>
+Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
+                  const std::vector<std::pair<int, int>>& positions) const {
+    const auto found = calls_at(state, positions);
+    std::vector<Callee> result(positions.size());
+    for (size_t i = 0; i < result.size(); ++i)
+        if (const auto& call = found.calls[i]; call.formals)
+            result[i] = {location_of(found.names->project, call.decl, found.states),
+                         call.formals};
+    return result;
+}
+
+std::optional<Analyzer::Signature>
+Analyzer::signature_of_call(const std::shared_ptr<const DocumentState>& state,
+                            std::pair<int, int> position) const {
+    const auto found = calls_at(state, {position});
+    const auto& call = found.calls.front();
+    if (!call.formals)
+        return std::nullopt;
+    const auto& project = found.names->project;
+    DeclarationTexts texts(project, found.states);
+    Signature result{std::string(word_for(project, call.decl)), texts.type(call.decl), {}};
+    auto formals = texts.formals(call.decl);
+    for (size_t i = 0; i < formals.size(); ++i)
+        result.formals.push_back({(*call.formals)[i].name, std::move(formals[i])});
     return result;
 }

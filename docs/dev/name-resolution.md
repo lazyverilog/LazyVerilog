@@ -114,8 +114,15 @@ What the cursor is on decides the rest: of `.clk,` it is the port of the instanc
 name that declares an instance it is the module, and a name in the text of a `` `define ``
 means what it does where a call writes it. A name in text the parse did not look at is read
 again as for references (`Analyzer::read_unread()`). A macro's name is looked up apart, see
-below. Hover describes the declaration from the tree of an open file or from a shard, by
-its place; what neither describes has the type its own line writes before it.
+below.
+
+How the declaration is written is said in one place for every kind of it, open or closed:
+`names::Decl` has where the text of its type, its dimensions and its default is
+(`names::Text`, a distance from the name), and `DeclarationTexts`
+(`src/declaration_text.hpp`) reads it out of the file. Hover, signature help and the
+completion of members show that. What a macro makes is not in the file, so there the graph
+has the text itself. A new thing to show about a declaration is a new part of `Decl`, never
+a second reading of the source.
 
 Of same-named modules, a file that a filelist names comes before a buffer that is only open
 (`File::unlisted`), for every feature. A feature that needs what the module declares, such as

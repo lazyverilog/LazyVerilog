@@ -48,6 +48,7 @@ Run a single named test:
 | `test_module_facts.cpp` | `[module-facts]` | Clocks, resets, FIFOs and flop chains, each with look-alikes that must not match |
 | `test_lint.cpp` | `[lint]` | All lint rule categories — trailing whitespace, naming patterns, module rules, statement rules, multi-file autoinst diagnostics |
 | `test_lsp_features.cpp` | `[hover]` | Hover markdown output — symbol kind, type signature, unpacked dimensions, scope disambiguation |
+| `test_declaration_text.cpp` | `[declaration-text]` | How hover and signature help write each kind of declaration, the same for an open and a closed file |
 | `test_definition.cpp` | `[definition]` | Go-to-definition — instance → module, named port → declaration, macro → define, cross-file via vcode filelist |
 | `test_references.cpp` | `[references]` | Find-references — token resolution against syntax-tree definition |
 | `test_rename.cpp` | `[rename]` | Rename — identifier range preparation and workspace-edit generation across all references |

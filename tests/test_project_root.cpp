@@ -815,8 +815,8 @@ TEST_CASE("hover describes the asking file's module", "[project-root][module-pro
     CHECK(hover_from("chip_a", 1, 6).line == 0);
 
     // And on a port both modules declare, where the rendered type differs.
-    CHECK(hover_from("chip_b", 2, 10).detail == "logic [1:0]");
-    CHECK(hover_from("chip_a", 2, 10).detail == "logic");
+    CHECK(hover_from("chip_b", 2, 10).detail == "input logic [1:0]");
+    CHECK(hover_from("chip_a", 2, 10).detail == "input logic");
 }
 
 TEST_CASE("connect resolves the asking project's module", "[project-root][module-proximity]") {
