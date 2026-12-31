@@ -343,14 +343,17 @@ struct IdentifierAtPosition {
 /// The identifier at a position of this snapshot; see Analyzer::identifier_at().
 std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& state,
                                                         const std::string& uri, int line, int col);
-/// The same, or a name the parse did not look at: switched off by an `ifdef, or an
-/// argument of a macro that was not expanded.
+/// The same, or a name the parse did not look at: switched off by an `ifdef, an
+/// argument of a macro that was not expanded, or in the text of a macro.
 std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
                                                   const std::string& uri, int line, int col);
 /// Whether @p name, written at its place, is a macro's.
 bool is_macro_name(const DocumentState& state, const IdentifierAtPosition& name);
 /// The macro whose `define @p line is a part of, or nothing.
 std::string_view define_around(const DocumentState& state, int line);
+/// The word there in the text of a `define.
+std::optional<IdentifierAtPosition> macro_text_word_at(const DocumentState& state, int line,
+                                                       int col);
 
 struct ExtraFileInfo {
     std::string path;

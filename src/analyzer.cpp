@@ -3542,6 +3542,15 @@ std::string_view define_around(const DocumentState& state, int line) {
     return text.substr(0, size_t(end - text.begin()));
 }
 
+std::optional<IdentifierAtPosition> macro_text_word_at(const DocumentState& state, int line,
+                                                       int col) {
+    const auto word = extract_ident_span(state.text, line, col);
+    if (!word || std::isdigit((unsigned char)word->text.front()) ||
+        define_around(state, line).empty())
+        return std::nullopt;
+    return IdentifierAtPosition{word->text, line, word->start_col, word->end_col};
+}
+
 static bool index_entry_location_matches(const SyntaxIndex& idx, SourceFileID file_id,
                                          int line_one_based, int col_zero_based,
                                          const Location& definition) {
@@ -3844,18 +3853,6 @@ macro_definition(const DocumentState& state, const std::string& uri,
     return std::nullopt;
 }
 
-/// The name written there, or the word there in the text of a `define.
-static std::optional<IdentifierAtPosition> name_or_macro_word(const DocumentState& state,
-                                                              const std::string& uri, int line,
-                                                              int col) {
-    if (auto name = name_in_state(state, uri, line, col))
-        return name;
-    if (const auto word = extract_ident_span(state.text, line, col);
-        word && !define_around(state, line).empty())
-        return IdentifierAtPosition{word->text, line, word->start_col, word->end_col};
-    return std::nullopt;
-}
-
 /// What hover calls a declaration that nothing describes better.
 static std::string_view kind_word(names::DeclKind kind) {
     using enum names::DeclKind;
@@ -3933,7 +3930,7 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
     if (ident.empty())
         return std::nullopt;
 
-    const auto written = name_or_macro_word(*state, uri, line, col);
+    const auto written = name_in_state(*state, uri, line, col);
     const auto extra_files = ranked_extra_files(*state);
     if (written && is_macro_name(*state, *written)) {
         const auto macro = macro_definition(*state, uri, *written, *extra_files);
@@ -4191,7 +4188,7 @@ std::optional<Location> Analyzer::definition_of(const std::string& uri, int line
     if (!state || !state->tree)
         return std::nullopt;
 
-    const auto name = name_or_macro_word(*state, uri, line, col);
+    const auto name = name_in_state(*state, uri, line, col);
     std::optional<Location> result;
     if (name && is_macro_name(*state, *name)) {
         if (auto macro = macro_definition(*state, uri, *name, *ranked_extra_files(*state)))

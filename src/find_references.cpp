@@ -91,7 +91,7 @@ std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
     for (const auto& each : names::unread_names(state.text, graph))
         if (covers(each.line, each.col, each.name))
             return answer(each.col, each.name);
-    return std::nullopt;
+    return macro_text_word_at(state, line, col);
 }
 
 namespace {
@@ -1818,7 +1818,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
     // Of `.clk,` the signal here, which is what the cursor's own file declares.
     auto [meant, written, doubt] = meaning_at(
-        project, resolver, own_uri, *target,
+        project, resolver, *state, *target,
         {names::Form::Plain, names::Form::ImplicitPortValue, names::Form::ImplicitPortName});
     if (!doubt.empty())
         cannot_tell(name, own_uri, target->line + 1, doubt);

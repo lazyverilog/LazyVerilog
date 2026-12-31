@@ -4116,3 +4116,35 @@ TEST_CASE("references: asked right behind an edit, they are of the edited text",
     later.join();
     CHECK(found.size() == 3);
 }
+
+TEST_CASE("references: from the text of a `define, those of what it means at a call",
+          "[references][macro]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/references_define_body.sv";
+    analyzer.open(uri, "`define COPY(l, dot, r) \\\n"            // 0
+                       "  assign l``dot``len = r``dot``len; \\\n" // 1
+                       "  assign l.id = r.id;\n"                 // 2
+                       "module m;\n"                             // 3
+                       "  struct packed {logic len, id;} a, b;\n" // 4
+                       "  `COPY(a, ., b)\n"                       // 5
+                       "endmodule\n");
+    // `len` and `id`, in the text and where they are declared.
+    for (const auto& [line, col, declared] :
+         {std::tuple{1, 18, 23}, {1, 32, 23}, {2, 11, 28}, {4, 23, 23}, {4, 28, 28}}) {
+        CAPTURE(line, col);
+        const auto found = analyzer.find_references(uri, line, col, true);
+        REQUIRE(found.size() == 2);
+        CHECK(std::pair(found[0].line, found[0].col) == std::pair(4, declared));
+        CHECK(std::pair(found[1].line, found[1].col) == std::pair(5, 2));
+        const auto definition = analyzer.definition_of(uri, line, col);
+        REQUIRE(definition);
+        CHECK(std::pair(definition->line, definition->col) == std::pair(4, declared));
+
+        // A rename says why not, rather than that it changed nothing.
+        TextDocumentRename::Params params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position = lsPosition(line, col);
+        params.newName = "other";
+        CHECK_THROWS_AS(provide_rename(analyzer, params), RenameRefused);
+    }
+}

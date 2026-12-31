@@ -134,6 +134,18 @@ bool writes_word(const std::string& line, const std::string& name) {
     return false;
 }
 
+// Whether another branch of an `ifdef starts after @p first, up to @p last.
+bool conditional_between(const std::string& text, int first, int last) {
+    std::istringstream in(text);
+    std::string line;
+    for (int at = 0; std::getline(in, line) && at <= last; ++at)
+        if (at > first)
+            for (const char* directive : {"`ifdef", "`ifndef", "`elsif", "`else"})
+                if (line.find(directive) != std::string::npos)
+                    return true;
+    return false;
+}
+
 std::string show(const std::set<Span>& spans) {
     std::string out;
     for (const auto& [uri, l, c, el, ec] : spans)
@@ -241,8 +253,8 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                 for (const auto& r : refs)
                     ref_spans.emplace(r.uri, r.line, r.col, r.end_line, r.end_col);
 
+                const auto name = analyzer.identifier_at(uri, line, col)->name;
                 if (!skip("rename-references")) {
-                    const auto name = analyzer.identifier_at(uri, line, col)->name;
                     TextDocumentRename::Params params;
                     params.textDocument.uri.raw_uri_ = uri;
                     params.position = lsPosition(line, col);
@@ -260,19 +272,41 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                         at.position = params.position;
                         CHECK_THROWS_AS(prepare_rename(analyzer, at), RenameRefused);
                         // Without a declaration there is nothing to rename.  With one, the
-                        // use is among its references, and the refusal names the place that
-                        // stops it, where the name, a `.*` or a macro that can write it is
-                        // there to see.  `include leads to the file, which is no declaration.
+                        // use is among its references: for the text of a macro a call of
+                        // it is, or the text of the macro that declares it.  `include leads
+                        // to the file, which is no declaration.
                         if (name != "include" && analyzer.definition_of(uri, line, col)) {
+                            const bool in_define =
+                                !define_around(*analyzer.get_state(uri), line).empty();
                             CHECK(std::ranges::any_of(refs, [&](const auto& r) {
-                                return r.uri == uri && r.line == line && r.col == col;
+                                return in_define
+                                           ? text_at(path_from_file_uri(r.uri), r.line, r.col)
+                                                     .starts_with('`') ||
+                                                 same_place(
+                                                     r, analyzer.definition_of(uri, line, col))
+                                           : r.uri == uri && r.line == line && r.col == col;
                             }));
-                            const auto stops = line_named_in(refused.what(), files);
-                            CHECK(stops);
-                            INFO("which is: " << stops.value_or("nowhere"));
-                            CHECK((stops && (writes_word(*stops, name) ||
-                                             stops->find(".*") != std::string::npos ||
-                                             stops->find('`') != std::string::npos)));
+                            // The refusal names the place that stops it, where the name, a
+                            // `.*` or a macro that can write it is there to see.  Two have
+                            // no place: a name of the language, and a body no file has.
+                            const std::string why = refused.what();
+                            if (why.starts_with("the language gives `" + name + "`")) {
+                                CHECK((name == "new" || name == "sample" || name == "item"));
+                            } else if (const std::string_view lost = "cannot tell where the body of `";
+                                       why.starts_with(lost)) {
+                                const auto body =
+                                    why.substr(lost.size(), why.find('`', lost.size()) - lost.size());
+                                CHECK(std::ranges::none_of(files, [&](const auto& file) {
+                                    return read_text(file).find(body) != std::string::npos;
+                                }));
+                            } else {
+                                const auto stops = line_named_in(why, files);
+                                REQUIRE(stops);
+                                INFO("which is: " << *stops);
+                                CHECK((writes_word(*stops, name) ||
+                                       stops->find(".*") != std::string::npos ||
+                                       stops->find('`') != std::string::npos));
+                            }
                         }
                     }
                     std::set<Span> edit_spans;
@@ -322,6 +356,42 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                         return r.uri == uri && r.line == line && r.col == col &&
                                r.form != RefForm::Plain;
                     });
+                    // The name of an instance is a declaration, but leads on to the
+                    // module, which has another name: here it stands for itself.
+                    const auto declared = [&](const Location& at, std::optional<Location> to) {
+                        const auto unit =
+                            to ? text_at(path_from_file_uri(to->uri), to->line, to->col)
+                               : std::string{};
+                        const auto header =
+                            to ? text_at(path_from_file_uri(to->uri), to->line, 0) : std::string{};
+                        const auto name = unit.substr(0, size_t(std::ranges::find_if_not(unit, is_word) -
+                                                                unit.begin()));
+                        const bool is_unit = writes_word(header, "module") ||
+                                             writes_word(header, "interface") ||
+                                             writes_word(header, "program");
+                        if (is_unit && !name.empty() && writes_word(text, name) &&
+                            !text_at(files[i], at.line, at.col).starts_with(name))
+                            to = at;
+                        return to;
+                    };
+                    // Branches of an `ifdef can each declare it, and `input x; wire x;`
+                    // declares it twice.  Each declaration leads to itself, and a use to
+                    // one of them.
+                    std::vector<Location> own;
+                    for (const auto& r : refs)
+                        if (r.uri == uri && r.form == RefForm::Plain &&
+                            same_place(declared(r, analyzer.definition_of(uri, r.line, r.col)), r))
+                            own.push_back(r);
+                    const bool declared_twice =
+                        own.size() > 1 &&
+                        (conditional_between(text, own.front().line, own.back().line) ||
+                         std::ranges::any_of(own, [&](const auto& one) {
+                             const auto start = text_at(files[i], one.line, 0);
+                             return (writes_word(start, "input") || writes_word(start, "output") ||
+                                     writes_word(start, "inout")) &&
+                                    start.find(';') != std::string::npos;
+                         }));
+                    const Location cursor{uri, line, col, line, col};
                     for (const auto& r : refs) {
                         // definition_of() answers for open buffers only.
                         if (r.uri != uri)
@@ -343,12 +413,22 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                             REQUIRE(back);
                             CHECK(text_at(path_from_file_uri(back->uri), back->line, 0)
                                       .find("`define") != std::string::npos);
+                        } else if (!writes_word(at.substr(0, name.size()), name)) {
+                            // A macro makes the name of its argument, which is there.
+                            const auto part = at.substr(
+                                0, size_t(std::ranges::find_if_not(at, is_word) - at.begin()));
+                            CHECK((!part.empty() && name.find(part) != std::string::npos));
+                            CHECK(text_at(files[i], r.line, 0).find('`') != std::string::npos);
                         } else if (on_shorthand) {
                             REQUIRE(back);
                             CHECK(ref_spans.contains({back->uri, back->line, back->col,
                                                       back->end_line, back->end_col}));
+                        } else if (declared_twice) {
+                            for (const auto& to : {declared(r, back), declared(cursor, d)})
+                                CHECK(std::ranges::any_of(
+                                    own, [&](const auto& one) { return same_place(to, one); }));
                         } else {
-                            CHECK(same_place(back, d));
+                            CHECK(same_place(declared(r, back), declared(cursor, d)));
                         }
                     }
                 }

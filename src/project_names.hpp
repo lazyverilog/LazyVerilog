@@ -24,10 +24,11 @@ struct NameMeaning {
     bool written{false}; ///< a graph has the name there
     std::string doubt;   ///< why it can be something else than `decls`
 };
-/// Of @p name, written at its place in the file @p uri.  @p forms: what `.clk,` is taken
-/// for, the first that means anything.
+/// Of @p name, written at its place in the text of @p state.  @p forms: what `.clk,` is
+/// taken for, the first that means anything.  In the text of a macro: what it means where
+/// a call of that writes it.
 NameMeaning meaning_at(const names::Project& project, names::Resolver& resolver,
-                       std::string_view uri, const IdentifierAtPosition& name,
+                       const DocumentState& state, const IdentifierAtPosition& name,
                        std::initializer_list<names::Form> forms);
 inline constexpr std::string_view kUndeclaredReceiver =
     "no file declares what stands before it";
