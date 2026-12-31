@@ -2409,8 +2409,10 @@ void LazyVerilogServer::register_handlers() {
         try {
             const auto path = path_from_file_uri(req.params.textDocument.uri.raw_uri_);
             refresh_implicit_projects_for_rename(path);
-            if (analyzer_.wait_until_read())
-                analyzer_.read_again_what_changed();
+            // Refused here when it takes too long: provide_rename() would only
+            // wait as long once more.
+            require_everything_read(analyzer_);
+            analyzer_.read_again_what_changed();
             const auto info =
                 root_resolver_->project_info(path, ProjectRootResolver::PathKind::File);
             const auto not_indexed = not_indexed_for_rename(path);

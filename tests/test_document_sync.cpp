@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "analyzer.hpp"
+#include "scaling.hpp"
 #include "dynamic_file_index.hpp"
 #include "string_utils.hpp"
 #include <slang/syntax/AllSyntax.h>
@@ -40,6 +41,29 @@ TEST_CASE("doc sync: a stringifying macro whose arguments run to end of file par
     auto state = a.get_state(kUri);
     REQUIRE(state != nullptr);
     CHECK(state->tree != nullptr);
+}
+
+TEST_CASE("doc sync: a macro whose arguments never end costs what one that ends does",
+          "[sync][scaling]") {
+    // The argument takes in the rest of the file, which was copied once for each
+    // place the macro writes it: 65 times the parse (found by the nightly fuzz).
+    const auto source = [](const std::string& argument) {
+        std::string text = "`define ONE(P) (`\"P`\" == \"S\")\n`define TWO(P) ";
+        for (int i = 0; i < 40; ++i)
+            text += "`ONE(P) + ";
+        text += "0\nmodule m;\nint a = `TWO(" + argument + ");\n";
+        for (int i = 0; i < 400; ++i)
+            text += "int b" + std::to_string(i) + " = `ONE(x) + `ONE(y);\n";
+        return text + "endmodule\n";
+    };
+    const auto parse = [](const std::string& text) {
+        return [text] {
+            Analyzer a;
+            return scaling::cost([&] { a.open(kUri, text); });
+        };
+    };
+    scaling::check("macro arguments that never end", 3.0, 1, parse(source("x")),
+                   parse(source("x[")));
 }
 
 TEST_CASE("doc sync: a missing final newline is not reported", "[sync]") {

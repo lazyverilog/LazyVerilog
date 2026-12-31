@@ -754,6 +754,20 @@ TEST_CASE("rename complete: what follows from what was read is waited for too",
     }
 }
 
+TEST_CASE("rename complete: a use that unended macro arguments took in", "[rename][rename-complete]") {
+    // Found though the macro is not expanded.
+    for (const std::string call : {"`ID(1", "`ID(x[", "`NONE(1"}) {
+        INFO(call);
+        const Project project("sig", {{"m.sv", "`define ID(x) x\nmodule m;\n  logic <sig>;\n  assign <sig> = 0;\n"
+                                               "  int i = " + call + ";\n  assign <sig> = 1;\nendmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("m.sv"), at));
+        CHECK(edit.changes->begin()->second.size() == 3);
+    }
+}
+
 TEST_CASE("rename complete: refused while files are still to be read", "[rename][rename-complete]") {
     Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"}});
     Analyzer analyzer;
