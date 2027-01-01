@@ -7,6 +7,7 @@
 #include "formatter_token.hpp"
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <ranges>

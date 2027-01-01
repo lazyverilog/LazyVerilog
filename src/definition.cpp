@@ -7,6 +7,7 @@
 #include "string_utils.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 Location location_of(const names::Project& project, names::DeclRef decl,
                      std::span<const std::shared_ptr<const DocumentState>> states) {
