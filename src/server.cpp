@@ -278,55 +278,10 @@ static optional<lsTextEdit> range_format_edit(const std::string& old_text, const
     return edit;
 }
 
-static std::string did_change_config_file(lsp::Any settings_any) {
-    // LspCpp stores arbitrary JSON as lsp::Any.  Avoid reflected nested structs
-    // here: GetFromMap() is convenient for flat maps, but nested user structs
-    // require full Reflect() overloads.  The didChangeConfiguration payload is
-    // tiny, so explicit maps are clearer and more robust.
-    //
-    // Expected shape from lua/lazyverilog/lsp.lua:
-    //   { "lazyverilog": { "configFile": "/proj/lazyverilog.toml" } }
-    std::map<std::string, lsp::Any> settings;
-    try {
-        settings_any.Get(settings);
-    } catch (...) {
-        // Settings are client-provided and optional.  Malformed payloads should
-        // not fail configuration reload; fall back to root-based config lookup.
-        return {};
-    }
-
-    auto lazy_it = settings.find("lazyverilog");
-    if (lazy_it == settings.end())
-        return {};
-
-    std::map<std::string, lsp::Any> lazyverilog;
-    try {
-        lazy_it->second.Get(lazyverilog);
-    } catch (...) {
-        // Same best-effort rule as above: ignore non-object lazyverilog
-        // settings rather than rejecting the whole LSP notification.
-        return {};
-    }
-
-    auto file_it = lazyverilog.find("configFile");
-    if (file_it == lazyverilog.end())
-        return {};
-
-    std::string config_file;
-    try {
-        file_it->second.GetForMapHelper(config_file);
-    } catch (...) {
-        // configFile is a hint from our client.  If it is not a string, the
-        // server can still reload from the established workspace root.
-        return {};
-    }
-    return config_file;
-}
-
 /// What a client's `initializationOptions` say about implicit projects:
 ///   { "lazyverilog": { "implicitProject": "off" | "workspace" | "auto",
 ///                      "implicitProjectExclude": ["glob", ...] } }
-/// Best effort, like did_change_config_file(): a malformed value is ignored.
+/// Best effort: a malformed value is ignored.
 struct ImplicitProjectOptions {
     std::optional<ImplicitProjectMode> mode;
     std::optional<std::vector<std::string>> exclude;
