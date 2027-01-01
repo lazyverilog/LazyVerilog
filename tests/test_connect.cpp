@@ -330,6 +330,30 @@ endmodule
     CHECK(iface.find("\"signal_type\":\"logic [7:0]\"") != std::string::npos);
 }
 
+TEST_CASE("interface: a signal has its type as its port has it", "[connect][interface]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/interface_macro_type_fixture.sv";
+    analyzer.open(uri, R"(`define W 8
+module producer(output logic [`W-1:0] data, output wire [3:0] n, output logic m [`W]);
+endmodule
+module consumer(input logic [`W-1:0] data, input wire [3:0] n, input logic m [`W]);
+endmodule
+module top;
+    logic [`W-1:0] data_w;
+    wire [3:0] n_w;
+    logic m_w [`W];
+    producer u_prod (.data(data_w), .n(n_w), .m(m_w));
+    consumer u_cons (.data(data_w), .n(n_w), .m(m_w));
+endmodule
+)");
+
+    const auto iface = interface_json(analyzer, uri, "u_prod", "u_cons");
+    for (const char* type : {"logic [`W-1:0]", "wire [3:0]", "logic [`W]"}) {
+        INFO(iface);
+        CHECK(iface.find("\"signal_type\":\"" + std::string(type) + "\"") != std::string::npos);
+    }
+}
+
 TEST_CASE("connect: cross-hierarchy route uses chosen boundary ports", "[connect]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/connect_hierarchy_route_fixture.sv";

@@ -169,7 +169,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
             CHECK(x.ports[p].direction == y.ports[p].direction);
             CHECK(x.ports[p].type == y.ports[p].type);
             CHECK(x.ports[p].decl_type == y.ports[p].decl_type);
-            CHECK(x.ports[p].signal_decl_type == y.ports[p].signal_decl_type);
+            CHECK(x.ports[p].signal_type == y.ports[p].signal_type);
             CHECK(x.ports[p].unpacked_dimensions == y.ports[p].unpacked_dimensions);
             CHECK(x.ports[p].default_value == y.ports[p].default_value);
             CHECK(x.ports[p].line == y.ports[p].line);

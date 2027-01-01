@@ -128,6 +128,17 @@ void visit_operands(const slang::syntax::BinaryExpressionSyntax& node, Visitor& 
 /// two words would run together.
 std::string compact_text(const slang::syntax::SyntaxNode& node);
 
+/// The same of the dimensions of a declaration, or of its type.
+template <typename Dims> std::string compact_dimensions(const Dims& dims) {
+    std::string out;
+    for (const auto* dim : dims)
+        out += compact_text(*dim);
+    return out;
+}
+
+/// `logic`, `reg` or `bit`, which are one bit without dimensions.
+bool is_bit_type(slang::syntax::SyntaxKind kind);
+
 /// The value of a number as written, such as `3` or `4'd6`; none for one with
 /// `x` or `z`, or that does not fit.
 std::optional<int64_t> number_value(const slang::syntax::ExpressionSyntax& expr);

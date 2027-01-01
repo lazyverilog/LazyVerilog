@@ -434,29 +434,35 @@ PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
             keyword += " ";
         return keyword + type;
     };
+    const DataTypeSyntax* type = nullptr;
+    std::string net_kind;
     if (const auto* variable = header.as_if<VariablePortHeaderSyntax>()) {
         take_direction(variable->direction);
-        facts.type = render_declaration_type_text(sm, *variable->dataType);
-        // `output var [5:0] a` is of `logic`.
-        facts.signal_decl_type = variable->dataType->kind == SyntaxKind::ImplicitType
-                                     ? behind("logic", facts.type)
-                                     : facts.type;
-        facts.decl_type = facts.signal_decl_type;
+        type = variable->dataType;
     } else if (const auto* net = header.as_if<NetPortHeaderSyntax>()) {
         // slang has the net kind and the data type apart: `wire` and `[5:0]`.  `type`
-        // is the second, for display.  A signal that is generated for the port is a
-        // variable, even where the port is a net.
+        // is the second, for display.
         take_direction(net->direction);
-        facts.type = render_declaration_type_text(sm, *net->dataType);
-        facts.decl_type = behind(token_value_text(net->netType), facts.type);
-        facts.signal_decl_type = behind("logic", facts.type);
+        type = net->dataType;
+        net_kind = token_value_text(net->netType);
     } else if (const auto* iface = header.as_if<InterfacePortHeaderSyntax>()) {
         facts.type = interface_port_type_text(*iface);
-        return facts;
     }
-    // Only a net can be connected to an `inout`.
+    if (!type)
+        return facts;
+    const bool implicit = type->kind == SyntaxKind::ImplicitType;
+    auto& signal = facts.signal_type = render_type(sm, *type);
+    facts.type = signal.text();
+    // `output var [5:0] a` is of `logic`.
+    facts.decl_type = behind(!net_kind.empty() ? net_kind : implicit ? "logic" : "", facts.type);
+    // Only a net can be connected to an `inout`.  For any other port the signal is a
+    // variable, even where the port is a net.
     if (facts.direction == "inout")
-        facts.signal_decl_type = behind("wire", facts.type);
+        signal.name = behind("wire", signal.name);
+    else if (implicit)
+        signal.name = behind("logic", signal.name);
+    else if (type->kind == SyntaxKind::RegType && signal.name.starts_with("reg"))
+        signal.name.replace(0, 3, "logic");
     return facts;
 }
 
@@ -601,8 +607,14 @@ static std::optional<slang::SourceRange> written_call(const slang::SourceManager
     return call;
 }
 
-std::string render_syntax_node_text(const slang::SourceManager& sm,
-                                    const slang::syntax::SyntaxNode& node) {
+namespace {
+
+using TokenIterator = slang::syntax::SyntaxNode::token_iterator;
+
+/// The tokens from @p from to @p to as the user spells them, a macro call as the call.
+/// @p inside: they are behind others of their node.
+std::string render_as_written(const slang::SourceManager& sm, TokenIterator from, TokenIterator to,
+                              bool inside = false) {
     std::string text;
     const auto append = [&](std::string_view fragment, bool set_apart) {
         if (!text.empty() && !fragment.empty() &&
@@ -618,19 +630,18 @@ std::string render_syntax_node_text(const slang::SourceManager& sm,
             return;
         written = call;
         const auto source = sm.getSourceText(call.start().buffer());
-        const auto from = std::min(call.start().offset(), source.size());
-        const auto to = std::clamp(call.end().offset(), from, source.size());
-        append(source.substr(from, to - from),
-               from > 0 && std::isspace(static_cast<unsigned char>(source[from - 1])));
+        const auto start = std::min(call.start().offset(), source.size());
+        const auto end = std::clamp(call.end().offset(), start, source.size());
+        append(source.substr(start, end - start),
+               start > 0 && std::isspace(static_cast<unsigned char>(source[start - 1])));
     };
-    bool first = true;
-    for (auto it = node.tokens_begin(); it != node.tokens_end(); ++it) {
-        const auto token = *it;
+    for (; from != to; ++from) {
+        const auto token = *from;
         if (!token)
             continue;
         // A call that expands to nothing, or of a macro nobody defines, is only here. In
         // front of the first token it is not the node's.
-        if (!first) {
+        if (inside) {
             for (const auto& trivia : token.trivia()) {
                 const auto* directive = trivia.kind == slang::parsing::TriviaKind::Directive
                                             ? trivia.syntax()
@@ -640,7 +651,7 @@ std::string render_syntax_node_text(const slang::SourceManager& sm,
                     append_call(directive->sourceRange());
             }
         }
-        first = false;
+        inside = true;
         if (token.isMissing())
             continue;
         if (const auto call = written_call(sm, token))
@@ -653,12 +664,11 @@ std::string render_syntax_node_text(const slang::SourceManager& sm,
     return trim_copy(std::move(text));
 }
 
-std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
-                                             const slang::syntax::SyntaxNode& node) {
-    (void)sm;
+/// The same tokens themselves, never the call they come from.
+std::string render_expanded(TokenIterator from, TokenIterator to) {
     std::string text;
-    for (auto it = node.tokens_begin(); it != node.tokens_end(); ++it) {
-        const auto token = *it;
+    for (; from != to; ++from) {
+        const auto token = *from;
         if (!token || token.isMissing())
             continue;
         const std::string fragment(token.rawText());
@@ -672,25 +682,106 @@ std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
     return trim_copy(std::move(text));
 }
 
-std::string render_declaration_type_text(const slang::SourceManager& sm,
-                                         const slang::syntax::SyntaxNode& node) {
-    auto text = render_syntax_node_text(sm, node);
+/// Whether @p text, of the tokens from @p first on, is that of a declaration a macro made.
+bool made_by_macro(const slang::SourceManager& sm, std::string_view text,
+                   const slang::parsing::Token& first) {
     // Cheap gate first: this runs for every declaration in every shard, and
     // isMacroLoc() is a locked buffer lookup.  A declaration a macro body
     // created always renders as the invocation, which starts with a backtick,
     // so only those few need the exact check.
-    if (text.empty() || text.front() != '`')
-        return text;
-    const auto first = node.getFirstToken();
-    if (first && first.location().valid() && sm.isMacroLoc(first.location()))
-        return render_syntax_node_text_expanded(sm, node);
-    return text;
+    return text.starts_with('`') && first && first.location().valid() &&
+           sm.isMacroLoc(first.location());
+}
+
+/// The first packed dimension of @p type, or null.
+const slang::syntax::SyntaxNode* first_packed_dimension(const slang::syntax::DataTypeSyntax& type) {
+    using namespace slang::syntax;
+    const auto first = [](const auto& list) -> const SyntaxNode* {
+        return list.empty() ? nullptr : list[0];
+    };
+    if (const auto* integer = type.as_if<IntegerTypeSyntax>())
+        return first(integer->dimensions);
+    if (const auto* implicit = type.as_if<ImplicitTypeSyntax>())
+        return first(implicit->dimensions);
+    if (const auto* record = type.as_if<StructUnionTypeSyntax>())
+        return first(record->dimensions);
+    if (const auto* list = type.as_if<EnumTypeSyntax>())
+        return first(list->dimensions);
+    // `pkg::state_t [3:0]` is read as a name with selects.
+    const auto* named = type.as_if<NamedTypeSyntax>();
+    const NameSyntax* name = named ? named->name.get() : nullptr;
+    while (const auto* scoped = name ? name->as_if<ScopedNameSyntax>() : nullptr)
+        name = scoped->right;
+    const auto* selected = name ? name->as_if<IdentifierSelectNameSyntax>() : nullptr;
+    return selected ? first(selected->selectors) : nullptr;
+}
+
+} // namespace
+
+std::string render_syntax_node_text(const slang::SourceManager& sm,
+                                    const slang::syntax::SyntaxNode& node) {
+    return render_as_written(sm, node.tokens_begin(), node.tokens_end());
+}
+
+std::string render_syntax_node_text_expanded(const slang::syntax::SyntaxNode& node) {
+    return render_expanded(node.tokens_begin(), node.tokens_end());
+}
+
+std::string render_declaration_type_text(const slang::SourceManager& sm,
+                                         const slang::syntax::SyntaxNode& node) {
+    auto text = render_syntax_node_text(sm, node);
+    return made_by_macro(sm, text, node.getFirstToken()) ? render_syntax_node_text_expanded(node)
+                                                         : text;
+}
+
+TypeText render_type(const slang::SourceManager& sm, const slang::syntax::DataTypeSyntax& type) {
+    const auto begin = type.tokens_begin(), end = type.tokens_end();
+    auto split = end;
+    if (const auto* dimension = first_packed_dimension(type)) {
+        const auto open = dimension->getFirstToken();
+        slang::parsing::Token before;
+        for (split = begin; split != end && (*split).location() != open.location(); ++split)
+            before = *split;
+        if (const auto call = written_call(sm, open);
+            call && before && written_call(sm, before) == call &&
+            !sm.isMacroLoc(type.getFirstToken().location()))
+            split = end;
+    }
+    TypeText parts{render_as_written(sm, begin, split), {}};
+    parts.packed = render_as_written(sm, split, end, split != begin);
+    if (made_by_macro(sm, parts.name.empty() ? parts.packed : parts.name, type.getFirstToken()))
+        parts = {render_expanded(begin, split), render_expanded(split, end)};
+    return parts;
+}
+
+std::string with_declarator_dimensions(const slang::SourceManager& sm, std::string type,
+                                       const slang::syntax::DeclaratorSyntax& declarator) {
+    // A port header owns the shared packed type while each declarator owns its
+    // unpacked dimensions:
+    //
+    //     input logic [1:0] a [7:0], b [3:0];
+    //           ^^^^^^^^^^^ shared header type
+    //                         ^^^^^  ^^^^^ per-declarator dimensions
+    //
+    // The syntax index is used by hover's fast path, so it must retain those
+    // dimensions; otherwise hover only shows "input logic [1:0]".
+    for (const auto* dimension : declarator.dimensions) {
+        if (!dimension)
+            continue;
+
+        const auto rendered = render_declaration_type_text(sm, *dimension);
+        if (rendered.empty())
+            continue;
+
+        type += (type.empty() ? "" : " ") + rendered;
+    }
+    return type;
 }
 
 std::string render_declaration_value_text(const slang::SourceManager& sm,
                                           const slang::syntax::SyntaxNode& node,
                                           const slang::parsing::Token& name) {
-    return sm.isMacroLoc(name.location()) ? render_syntax_node_text_expanded(sm, node)
+    return sm.isMacroLoc(name.location()) ? render_syntax_node_text_expanded(node)
                                           : render_syntax_node_text(sm, node);
 }
 

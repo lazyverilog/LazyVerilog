@@ -15,7 +15,7 @@ using syntax_edit::Document;
 
 struct SignalDecl {
     std::string name;
-    std::string type;
+    TypeText type;
     std::string unpacked;
     std::string module_name;
 };
@@ -43,7 +43,7 @@ static const ModuleDeclarationSyntax* module_at(const Document& doc, const Synta
 /// Nullopt when that port does not drive it.
 static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::string& module_name,
                                                 const std::string& port_name, std::string signal) {
-    SignalDecl decl{std::move(signal), "logic", "", module_name};
+    SignalDecl decl{std::move(signal), {"logic", ""}, "", module_name};
     const auto* unit = units.find(module_name);
     if (!unit)
         return decl;
@@ -54,12 +54,8 @@ static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::s
     if (!port.direction.empty() && port.direction != "output" && port.direction != "inout")
         return std::nullopt;
     decl.unpacked = port.unpacked_dimensions;
-    // `reg` is the older word for the same type.
-    const auto& type = port.signal_decl_type;
-    if (type.starts_with("reg "))
-        decl.type = "logic" + type.substr(3);
-    else if (!type.empty() && type != "reg")
-        decl.type = type;
+    if (!port.signal_type.empty())
+        decl.type = port.signal_type;
     return decl;
 }
 
@@ -92,7 +88,7 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
         },
         [&](auto&, const ContinuousAssignSyntax& node) {
             for (const auto* assignment : node.assignments)
-                assigns.push_back({target(*assignment), "logic", "", "__assign__"});
+                assigns.push_back({target(*assignment), {"logic", ""}, "", "__assign__"});
         },
         [&](auto& self, const ProceduralBlockSyntax& node) {
             in_comb = node.kind == SyntaxKind::AlwaysCombBlock;
@@ -101,7 +97,7 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
         },
         [&](auto& self, const BinaryExpressionSyntax& node) {
             if (in_comb)
-                combs.push_back({target(node), "logic", "", "__always_comb__"});
+                combs.push_back({target(node), {"logic", ""}, "", "__always_comb__"});
             self.visitDefault(node);
         },
         [&](auto& self, const ModuleDeclarationSyntax& node) {
@@ -121,39 +117,14 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
 
 // ── Format declarations ───────────────────────────────────────────────────────
 
-/// `logic [7:0]` as `logic` and `[7:0]`, which are columns of their own.
-static std::pair<std::string_view, std::string_view> split_packed(std::string_view type) {
-    size_t start = type.size();
-    for (size_t end = start; end > 0 && type[end - 1] == ']';) {
-        int depth = 0;
-        size_t at = end;
-        while (at > 0) {
-            --at;
-            depth += type[at] == ']' ? 1 : type[at] == '[' ? -1 : 0;
-            if (depth == 0)
-                break;
-        }
-        if (depth != 0)
-            break;
-        start = at;
-        end = at;
-        while (end > 0 && std::isspace((unsigned char)type[end - 1]))
-            --end;
-    }
-    auto name = type.substr(0, start);
-    while (!name.empty() && std::isspace((unsigned char)name.back()))
-        name.remove_suffix(1);
-    return {name, type.substr(start)};
-}
-
 static std::string name_and_dimensions(const SignalDecl& s) {
     const auto name = syntax_edit::written_name(s.name);
     return s.unpacked.empty() ? name : name + " " + s.unpacked;
 }
 
 static std::string format_one_decl(const SignalDecl& s, size_t type_width, size_t packed_width) {
-    const auto [type, packed] = split_packed(s.type);
-    std::string line(type);
+    const auto& [type, packed] = s.type;
+    std::string line = type;
     line.append(type_width - type.size() + 1, ' ');
     if (packed_width > 0) {
         line += packed;
@@ -171,9 +142,8 @@ static std::vector<std::string> format_declarations(std::vector<SignalDecl> sign
 
     size_t type_width = 0, packed_width = 0;
     for (const auto& s : signals) {
-        const auto [type, packed] = split_packed(s.type);
-        type_width = std::max(type_width, type.size());
-        packed_width = std::max(packed_width, packed.size());
+        type_width = std::max(type_width, s.type.name.size());
+        packed_width = std::max(packed_width, s.type.packed.size());
     }
 
     std::vector<std::string> out;
@@ -224,6 +194,6 @@ std::vector<std::string> autowire_preview(const DocumentState& state, DesignUnit
         std::ranges::sort(signals, {}, &SignalDecl::name);
     std::vector<std::string> out{"Will add:"};
     for (const auto& s : signals)
-        out.push_back("  " + s.type + " " + name_and_dimensions(s) + ";");
+        out.push_back("  " + s.type.text() + " " + name_and_dimensions(s) + ";");
     return out;
 }

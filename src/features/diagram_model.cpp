@@ -43,33 +43,24 @@ namespace {
 std::string text_of(const Token& token) { return std::string(token.valueText()); }
 
 /// The type of a declaration as Net::range and Net::bus have it.
-struct TypeText {
+struct NetType {
     std::string range;
     bool bus{false};
     bool empty{true}; ///< nothing written
 };
 
-template <typename Dims> std::string dims_text(const Dims& dims) {
-    std::string out;
-    for (const auto* dim : dims)
-        out += compact_text(*dim);
-    return out;
-}
-
-TypeText type_text(const DataTypeSyntax& type) {
-    TypeText out;
+NetType net_type(const DataTypeSyntax& type) {
+    NetType out;
     if (const auto* implicit = type.as_if<ImplicitTypeSyntax>()) {
-        out.range = dims_text(implicit->dimensions);
+        out.range = compact_dimensions(implicit->dimensions);
         out.bus = !out.range.empty();
         out.empty = out.range.empty() && !implicit->signing;
         return out;
     }
     out.empty = false;
     if (const auto* integer = type.as_if<IntegerTypeSyntax>()) {
-        out.range = dims_text(integer->dimensions);
-        const bool bit = type.kind == SyntaxKind::LogicType || type.kind == SyntaxKind::RegType ||
-                         type.kind == SyntaxKind::BitType;
-        if (!bit)
+        out.range = compact_dimensions(integer->dimensions);
+        if (!is_bit_type(type.kind))
             out.range = ":" + text_of(integer->keyword) + out.range;
         out.bus = !out.range.empty();
     } else {
@@ -77,9 +68,9 @@ TypeText type_text(const DataTypeSyntax& type) {
         if (const auto* named = type.as_if<NamedTypeSyntax>())
             name = compact_text(*named->name);
         else if (const auto* record = type.as_if<StructUnionTypeSyntax>())
-            name = text_of(record->keyword) + dims_text(record->dimensions);
+            name = text_of(record->keyword) + compact_dimensions(record->dimensions);
         else if (const auto* list = type.as_if<EnumTypeSyntax>())
-            name = "enum" + dims_text(list->dimensions);
+            name = "enum" + compact_dimensions(list->dimensions);
         else
             name = compact_text(type);
         out.range = ":" + name;
@@ -88,8 +79,8 @@ TypeText type_text(const DataTypeSyntax& type) {
     return out;
 }
 
-TypeText with_dims(TypeText type, const DeclaratorSyntax& declarator) {
-    const auto dims = dims_text(declarator.dimensions);
+NetType with_dims(NetType type, const DeclaratorSyntax& declarator) {
+    const auto dims = compact_dimensions(declarator.dimensions);
     type.range += dims;
     type.bus = type.bus || !dims.empty();
     return type;
@@ -117,7 +108,7 @@ PinDir pin_dir(PortDir dir) {
 struct PortFact {
     std::string name;
     PortDir dir{PortDir::Unknown};
-    TypeText type;
+    NetType type;
     int line{0};
     bool is_interface{false};
     bool has_default{false};
@@ -325,7 +316,7 @@ private:
             type = net->dataType;
         }
         if (type)
-            port.type = type_text(*type);
+            port.type = net_type(*type);
         const auto* named = type ? type->as_if<NamedTypeSyntax>() : nullptr;
         const auto* simple = named ? named->name->as_if<IdentifierNameSyntax>() : nullptr;
         finish_header(port, direction.valueText(), simple ? text_of(simple->identifier) : "",
@@ -467,17 +458,15 @@ private:
             PortFact fact;
             fact.name = port.name;
             fact.line = port.line;
-            // `bus_if.master`: only an interface port has a dot outside `::`.
-            const auto head = port.type.substr(0, port.type.find_first_of("[ "));
-            fact.type.empty = port.type.empty() || port.type.starts_with('[');
-            const bool plain_name = !fact.type.empty && head.find("::") == std::string::npos &&
-                                    !is_builtin_type(head);
-            if (port.direction == "unknown" && head.find('.') != std::string::npos) {
+            fact.type.empty = port.type == port.signal_type.packed;
+            const auto& type = port.signal_type.name;
+            // The port of an interface is the one no signal can be declared for.
+            if (port.signal_type.empty() && !port.type.empty()) {
                 fact.dir = PortDir::InOut;
                 fact.is_interface = true;
             } else {
                 finish_header(fact, port.direction == "unknown" ? "" : port.direction,
-                              plain_name ? head : "",
+                              is_plain_type_name(type) ? type : "",
                               child.ports.empty() ? nullptr : &child.ports.back());
             }
             child.ports.push_back(std::move(fact));
@@ -496,14 +485,13 @@ private:
         return child;
     }
 
-    static bool is_builtin_type(std::string_view word) {
-        static const std::set<std::string_view> words{
-            "logic", "reg",  "bit",     "wire",    "byte",     "shortint", "int",    "longint",
-            "integer", "time", "real",  "realtime", "shortreal", "string", "signed", "unsigned",
-            "struct", "union", "enum",  "event",   "chandle",  "var",      "tri",    "interface",
-            "type"};
-        return words.contains(word) || word.starts_with("type(") || word.starts_with("enum{") ||
-               word.starts_with("struct{");
+    /// Whether @p type is a name alone, `bus_if`, which can be that of an interface.
+    static bool is_plain_type_name(std::string_view type) {
+        static const std::set<std::string_view> built_in{
+            "logic", "reg",  "bit",      "byte",      "shortint", "int",   "longint", "integer",
+            "time",  "real", "realtime", "shortreal", "string",   "event", "chandle"};
+        return !type.empty() && type.find_first_of(" :({#") == type.npos &&
+               !built_in.contains(type);
     }
 
     static void add_defaults(Child& child) {
@@ -1326,7 +1314,7 @@ private:
         return int(out_.nets.size()) - 1;
     }
 
-    void declare_net(Scope& scope, const Token& name, const TypeText& type, bool constant) {
+    void declare_net(Scope& scope, const Token& name, const NetType& type, bool constant) {
         if (!name || name.valueText().empty())
             return;
         const auto [it, added] = scope.names.try_emplace(name.valueText());
@@ -1466,7 +1454,7 @@ private:
                 const bool is_const = std::any_of(
                     declaration.modifiers.begin(), declaration.modifiers.end(),
                     [](const Token& token) { return token.kind == TokenKind::ConstKeyword; });
-                const auto type = type_text(*declaration.type);
+                const auto type = net_type(*declaration.type);
                 for (const auto* declarator : declaration.declarators) {
                     if (is_const)
                         declare_other(scope, declarator->name);
@@ -1479,7 +1467,7 @@ private:
             case SyntaxKind::NetDeclaration: {
                 const auto& declaration = member.as<NetDeclarationSyntax>();
                 declare_enum(scope, *declaration.type);
-                const auto type = type_text(*declaration.type);
+                const auto type = net_type(*declaration.type);
                 const auto kind = declaration.netType.kind;
                 const bool supply =
                     kind == TokenKind::Supply0Keyword || kind == TokenKind::Supply1Keyword;
@@ -1489,7 +1477,7 @@ private:
             }
             case SyntaxKind::UserDefinedNetDeclaration: {
                 const auto& declaration = member.as<UserDefinedNetDeclarationSyntax>();
-                const TypeText type{":" + text_of(declaration.netType), true, false};
+                const NetType type{":" + text_of(declaration.netType), true, false};
                 for (const auto* declarator : declaration.declarators)
                     declare_net(scope, declarator->name, with_dims(type, *declarator), false);
                 return;
@@ -1612,7 +1600,7 @@ private:
                 block.name = scope.prefix + text_of(name);
                 if (!instance->decl->dimensions.empty()) {
                     array_names_[int(out_.blocks.size())] = block.name;
-                    block.name += dims_text(instance->decl->dimensions);
+                    block.name += compact_dimensions(instance->decl->dimensions);
                 }
             }
             block.line = design_.line_of(name ? name : statement.type);

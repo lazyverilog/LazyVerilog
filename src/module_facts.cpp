@@ -172,22 +172,13 @@ struct ModuleScan {
     static std::string packed(const DataTypeSyntax& type) {
         if (const auto* integer = type.as_if<IntegerTypeSyntax>())
             // `int a` is no single bit.
-            return (type.kind == SyntaxKind::LogicType || type.kind == SyntaxKind::RegType ||
-                            type.kind == SyntaxKind::BitType
-                        ? std::string{}
-                        : std::string(integer->keyword.valueText())) +
-                   dims_text(integer->dimensions);
+            return (is_bit_type(type.kind) ? std::string{}
+                                           : std::string(integer->keyword.valueText())) +
+                   compact_dimensions(integer->dimensions);
         if (const auto* implicit = type.as_if<ImplicitTypeSyntax>())
-            return dims_text(implicit->dimensions);
+            return compact_dimensions(implicit->dimensions);
         return compact_text(type);
     }
-    template <typename Dims> static std::string dims_text(const Dims& dims) {
-        std::string out;
-        for (const auto* dim : dims)
-            out += compact_text(*dim);
-        return out;
-    }
-
     void add_ansi_ports(const AnsiPortListSyntax& list) {
         std::string dims;
         for (const auto* item : list.ports) {
@@ -1054,6 +1045,11 @@ std::string compact_text(const SyntaxNode& node) {
             out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
     }
     return out;
+}
+
+bool is_bit_type(SyntaxKind kind) {
+    return kind == SyntaxKind::LogicType || kind == SyntaxKind::RegType ||
+           kind == SyntaxKind::BitType;
 }
 
 bool is_assignment(SyntaxKind kind) {

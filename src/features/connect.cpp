@@ -460,78 +460,12 @@ static std::string signal_decl_type_for_port(const PortEntry& port) {
     // infer net-vs-variable from textual prefixes here: `wire`, dimensions,
     // typedef names, and macros are source text, while the choice to generate a
     // variable bridge signal is a syntax fact.
-    return port.signal_decl_type.empty() ? decl_type_for_port(port) : port.signal_decl_type;
+    return port.signal_type.empty() ? decl_type_for_port(port) : port.signal_type.text();
 }
 
 /// The signal @p connection names: `.clk(clk)` and `.clk`, but no expression.
 static const std::string& connected_signal(const NamedPortConn& connection) {
     return connection.by_name ? connection.port_name : connection.signal_name;
-}
-
-static bool syntax_fragment_edge_is_wordlike(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '`';
-}
-
-static bool needs_space_between_syntax_fragments(std::string_view previous,
-                                                 std::string_view next) {
-    if (previous.empty() || next.empty())
-        return false;
-    const char prev = previous.back();
-    const char curr = next.front();
-    if (syntax_fragment_edge_is_wordlike(prev) && syntax_fragment_edge_is_wordlike(curr))
-        return true;
-    if (syntax_fragment_edge_is_wordlike(prev) && (curr == '[' || curr == '{'))
-        return true;
-    if (prev == ',')
-        return true;
-    return false;
-}
-
-static std::string token_text(const slang::parsing::Token& token) {
-    if (!token || token.isMissing())
-        return {};
-    if (token.rawText().empty())
-        return std::string(token.valueText());
-    return std::string(token.rawText());
-}
-
-static std::string render_syntax_text(const slang::syntax::SyntaxNode& node) {
-    std::string text;
-    for (auto it = node.tokens_begin(); it != node.tokens_end(); ++it) {
-        const auto fragment = token_text(*it);
-        if (fragment.empty())
-            continue;
-        if (needs_space_between_syntax_fragments(text, fragment))
-            text += ' ';
-        text += fragment;
-    }
-    return trim_copy(std::move(text));
-}
-
-static std::string append_declarator_dimensions(std::string type,
-                                                const slang::syntax::DeclaratorSyntax& declarator) {
-    for (const auto* dimension : declarator.dimensions) {
-        if (!dimension)
-            continue;
-        const auto rendered = render_syntax_text(*dimension);
-        if (!rendered.empty())
-            type += (type.empty() ? "" : " ") + rendered;
-    }
-    return trim_copy(std::move(type));
-}
-
-static std::string type_from_data_declaration(const slang::syntax::DataDeclarationSyntax& node,
-                                              const slang::syntax::DeclaratorSyntax& declarator) {
-    return append_declarator_dimensions(render_syntax_text(*node.type), declarator);
-}
-
-static std::string type_from_net_declaration(const slang::syntax::NetDeclarationSyntax& node,
-                                             const slang::syntax::DeclaratorSyntax& declarator) {
-    std::string type = token_text(node.netType);
-    const auto data_type = render_syntax_text(*node.type);
-    if (!data_type.empty())
-        type += (type.empty() ? "" : " ") + data_type;
-    return append_declarator_dimensions(std::move(type), declarator);
 }
 
 // ── The files to edit ─────────────────────────────────────────────────────────
@@ -551,40 +485,39 @@ modules_named(const slang::syntax::SyntaxTree& tree, std::string_view name) {
 }
 
 /// Calls @p on with each variable and net a member of @p module declares: the
-/// member, the declarator, how many that member has, and the type.
+/// member, its declarators, its type and the keyword of a net.
 template <typename F>
-static void for_each_signal(const ModuleDeclarationSyntax& module, F&& on) {
+static void for_each_signal_member(const ModuleDeclarationSyntax& module, F&& on) {
     for (const auto* member : module.members) {
-        if (const auto* data = member->as_if<slang::syntax::DataDeclarationSyntax>()) {
-            for (const auto* declarator : data->declarators)
-                on(*member, *declarator, data->declarators.size(),
-                   type_from_data_declaration(*data, *declarator));
-        } else if (const auto* net = member->as_if<slang::syntax::NetDeclarationSyntax>()) {
-            for (const auto* declarator : net->declarators)
-                on(*member, *declarator, net->declarators.size(),
-                   type_from_net_declaration(*net, *declarator));
-        }
+        if (const auto* data = member->as_if<slang::syntax::DataDeclarationSyntax>())
+            on(*member, data->declarators, *data->type, slang::parsing::Token{});
+        else if (const auto* net = member->as_if<slang::syntax::NetDeclarationSyntax>())
+            on(*member, net->declarators, *net->type, net->netType);
     }
 }
 
 /// The types of the signals of a module, by name.
-static std::unordered_map<std::string, std::string> signal_types(const FileView& file,
-                                                                 const std::string& module_name) {
+static std::unordered_map<std::string, std::string>
+signal_types(const Analyzer& analyzer, const FileView& file, const std::string& module_name) {
     std::unordered_map<std::string, std::string> types;
-    if (file.state && file.state->tree)
-        for (const auto* module : modules_named(*file.state->tree, module_name))
-            for_each_signal(*module, [&](const auto&, const auto& declarator, size_t,
-                                         std::string type) {
-                types.emplace(declarator.name.valueText(), std::move(type));
+    const auto state = file.state ? file.state : analyzer.parsed_file_sync(file.path);
+    if (state && state->tree) {
+        const auto& sm = state->tree->sourceManager();
+        for (const auto* module : modules_named(*state->tree, module_name))
+            for_each_signal_member(*module, [&](const auto&, const auto& declarators,
+                                                const auto& type, const auto& net) {
+                auto text = token_value_text(net);
+                if (const auto written = render_declaration_type_text(sm, type); !written.empty())
+                    text += (text.empty() ? "" : " ") + written;
+                for (const auto* declarator : declarators)
+                    types.emplace(declarator->name.valueText(),
+                                  with_declarator_dimensions(sm, text, *declarator));
             });
+    }
     for (const auto& module : file.index_ref().modules)
         if (module.name == module_name)
             for (const auto& port : module.ports)
-                types.emplace(port.name, port.decl_type.empty() ? port.type : port.decl_type);
-    // A file with no tree.
-    for (const auto& value : file.index_ref().values)
-        if (value.parent_scope.empty() || value.parent_scope == module_name)
-            types.emplace(value.name, value.type);
+                types.emplace(port.name, decl_type_for_port(port));
     return types;
 }
 
@@ -745,9 +678,10 @@ class Editor {
         const auto& doc = source.doc;
         const auto& node = declaration_of(source, module);
         const MemberSyntax* declaration = nullptr;
-        for_each_signal(node, [&](const MemberSyntax& member, const auto& declarator, size_t count,
-                                  const std::string&) {
-            if (count == 1 && !declarator.initializer && declarator.name.valueText() == name)
+        for_each_signal_member(node, [&](const MemberSyntax& member, const auto& declarators,
+                                         const auto&, const auto&) {
+            if (declarators.size() == 1 && !declarators[0]->initializer &&
+                declarators[0]->name.valueText() == name)
                 declaration = &member;
         });
         if (!declaration || syntax_edit::count_uses(node, {name}) > disconnected)
@@ -1333,7 +1267,7 @@ std::string interface_json(const Analyzer& analyzer, const std::string& uri,
     const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
     const auto& inst1 = *a.entry;
     const auto& inst2 = *b.entry;
-    auto types = signal_types(*a.file, inst1.parent_module);
+    auto types = signal_types(analyzer, *a.file, inst1.parent_module);
     const auto* mod1 = find_module(lookup, inst1.module_name);
     const auto* mod2 = find_module(lookup, inst2.module_name);
     if (!mod1 || !mod2)
@@ -1371,7 +1305,7 @@ std::string single_interface_json(const Analyzer& analyzer, const std::string& u
         return error_json("instance '" + inst_name + "' not found");
     const auto& file = *found.front().file;
     const auto& inst = *found.front().entry;
-    auto types = signal_types(file, inst.parent_module);
+    auto types = signal_types(analyzer, file, inst.parent_module);
     const auto* mod = find_module(lookup, inst.module_name);
     if (!mod)
         return error_json("module not found");

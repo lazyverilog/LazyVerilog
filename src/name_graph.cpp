@@ -453,7 +453,7 @@ struct Builder : SyntaxVisitor<Builder> {
             if (word)
                 made += (made.empty() ? "" : " ") + std::string(word.rawText());
         if (node)
-            if (const auto rest = render_syntax_node_text_expanded(sm, *node); !rest.empty())
+            if (const auto rest = render_syntax_node_text_expanded(*node); !rest.empty())
                 made += (made.empty() ? "" : " ") + rest;
         return made.empty() ? Text{} : Text{string(made), kNone};
     }
@@ -474,7 +474,7 @@ struct Builder : SyntaxVisitor<Builder> {
         } else {
             std::string made;
             for (const auto* each : dimensions)
-                made += render_syntax_node_text_expanded(sm, *each);
+                made += render_syntax_node_text_expanded(*each);
             first = {string(made), kNone};
         }
         decl->dimensions = first;

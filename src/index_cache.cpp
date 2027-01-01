@@ -63,7 +63,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 50: ports and parameters have what they take over from the one before.
 // 51: where the text of a declaration is; the arguments of a subroutine as a list.
 // 53: types are spaced as they are written; no imports, which the name graph has.
-constexpr uint32_t kFormatVersion = 53;
+// 54: the type of a signal for a port in its parts.
+constexpr uint32_t kFormatVersion = 54;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -424,7 +425,8 @@ void write_port(Writer& w, const PortEntry& p) {
     w.str(p.direction);
     w.str(p.type);
     w.str(p.decl_type);
-    w.str(p.signal_decl_type);
+    w.str(p.signal_type.name);
+    w.str(p.signal_type.packed);
     w.str(p.unpacked_dimensions);
     w.str(p.default_value);
     w.i32(p.line);
@@ -438,7 +440,8 @@ PortEntry read_port(Reader& r) {
     p.direction = r.str();
     p.type = r.str();
     p.decl_type = r.str();
-    p.signal_decl_type = r.str();
+    p.signal_type.name = r.str();
+    p.signal_type.packed = r.str();
     p.unpacked_dimensions = r.str();
     p.default_value = r.str();
     p.line = r.i32();
@@ -807,7 +810,7 @@ bool read_scoped_map(Reader& r, size_t bound, std::unordered_map<std::string, si
 #if defined(__GLIBCXX__) && !defined(_WIN32)
 static_assert(sizeof(void*) == 8, "the entry sizes below are 64-bit libstdc++");
 
-static_assert(sizeof(PortEntry) == 240, "PortEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(PortEntry) == 272, "PortEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
 static_assert(sizeof(PortEdge) == 40, "PortEdge changed: update codec + kFormatVersion");
