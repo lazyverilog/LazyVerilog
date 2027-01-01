@@ -753,10 +753,9 @@ TEST_CASE("names: an edit in place costs little of what the project does", "[nam
     }
     const names::Project before(Marked(sources).files);
     auto files = before.files();
-    files[0].graph = Marked({{"m.sv", "module block_0; logic a, b; endmodule\n"
-                                      "package p_0; endpackage\n"}})
-                         .files[0]
-                         .graph;
+    const std::map<std::string, std::string> edited{
+        {"m.sv", "module block_0; logic a, b; endmodule\npackage p_0; endpackage\n"}};
+    files[0].graph = Marked(edited).files[0].graph;
     // Only the list of the files is copied: 0.05 to 0.15.
     scaling::check(
         "names, an edit in place", 0.4, 1,
