@@ -1955,7 +1955,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     // one question it asks is whether a line is a conditional directive.
     if (const auto indent = class_body(text, "IndentPass")) {
         const std::regex reads("\\bTK\\b|\\bTokenKind\\b|\\b(kind_is|has_trait|keyword_traits)\\b|"
-                               "\\b(kind|role|macro_role|bracket|disabled_region_scope_keywords)\\b|"
+                               "\\b(kind|role|macro_role|bracket|region_edges)\\b|"
                                "\\b(?!is_conditional_preprocessor_directive\\b)is_\\w+\\s*\\(");
         for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(indent->begin),
                                      text.begin() + static_cast<std::ptrdiff_t>(indent->end), reads), end;

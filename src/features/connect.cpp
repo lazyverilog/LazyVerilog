@@ -1,6 +1,6 @@
 #include "connect.hpp"
 #include "../syntax_index_shared.hpp"
-#include "../dynamic_file_index.hpp"
+#include "../design_units.hpp"
 #include "../port_order.hpp"
 #include "../string_utils.hpp"
 #include "instance_edit.hpp"
@@ -16,7 +16,6 @@
 #include <memory>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,41 +28,25 @@ using slang::syntax::ModuleDeclarationSyntax;
 using syntax_edit::Document;
 using syntax_edit::Refusal;
 
-/// One file's structural view for the duration of a single Connect request.
-///
-/// Nothing here is owned that something else already owns for long enough.  An
-/// open buffer's text and index belong to its immutable DocumentState, which
-/// `state` keeps alive; a closed project file's shard belongs to the analyzer's
-/// cache, which `index_owner` keeps alive.  Copying either instead -- which is
-/// what this struct did -- duplicated the whole project index on every Connect
-/// request, and a shard carries every name written in its file.
-struct FileView {
-    std::string uri;
-    std::string path;
-    // The index this view answers from, borrowed.  For an open buffer it is the
-    // structural index cached on `state`; for a closed file it is the shard
-    // `index_owner` holds.  Mirrors ExtraFileInfo::index_ref().
-    std::shared_ptr<const SyntaxIndex> index_owner;
-    const SyntaxIndex* index_ptr{nullptr};
-    const SyntaxIndex& index_ref() const {
-        static const SyntaxIndex empty{};
-        return index_ptr ? *index_ptr : empty;
-    }
+using File = DesignUnits::File;
+using Unit = DesignUnits::Unit;
 
-    // Non-null only for open/current buffers.  Per project architecture, these
-    // live SyntaxTree snapshots are authoritative for edit-local facts such as
-    // declarations in unsaved text.  Closed/filelist files keep only SyntaxIndex.
-    std::shared_ptr<const DocumentState> state;
+/// An instance below a root of the hierarchy, and how it is reached.
+struct ResolvedInst {
+    std::string path; ///< hierarchical, as SystemVerilog writes it: top.u_mid.u_leaf
+    const InstanceEntry* entry{nullptr};
+    const Unit* parent{nullptr}; ///< the module that contains it, and so its file
+    const Unit* module{nullptr}; ///< what it is an instance of; null when nothing declares that
 };
 
-struct ResolvedInst {
-    std::string path;          // Hierarchical path, e.g. top.u_mid.u_leaf.
-    std::string inst_name;     // Instance token at this hierarchy level.
-    std::string module_name;   // Module type instantiated by inst_name.
-    std::string parent_path;   // Hierarchical path of containing module instance/root.
-    std::string parent_module; // Module that textually contains this instance.
-    std::string file_uri;      // File that contains the instance text.
-    InstanceEntry entry;
+/// A root and the instances below it, down to the one a path names.
+struct Route {
+    const Unit* root{nullptr};
+    std::vector<ResolvedInst> steps;
+
+    /// The module the last one is of.
+    const Unit* end() const { return steps.empty() ? root : steps.back().module; }
+    std::string path() const;
 };
 
 struct TextEdit {
@@ -91,361 +74,193 @@ static std::string basename_from_uri(const std::string& uri) {
     return pos == std::string::npos ? uri : uri.substr(pos + 1);
 }
 
-/// A view onto an open buffer.  The structural index and the text both live on
-/// the snapshot, which the view holds, so neither is copied.
-static FileView open_buffer_view(std::string uri, std::string path,
-                                 std::shared_ptr<const DocumentState> state) {
-    FileView file;
-    file.uri = std::move(uri);
-    // An open buffer that is not a filelist entry has no path from the caller,
-    // and the snapshot already holds its normalized one.  Leaving it empty made
-    // every open buffer unrankable -- which did not matter while `files` order
-    // was arbitrary, and is the whole answer now that it is not.
-    file.path = path.empty() ? state->normalized_path : std::move(path);
-    file.index_ptr = &get_structural_index(*state);
-    file.state = std::move(state);
-    return file;
-}
-
-static std::vector<FileView> collect_files(const Analyzer& analyzer, const std::string& uri) {
-    std::vector<FileView> files;
-    std::unordered_set<std::string> seen;
-    // Once: get_state() takes the analyzer lock, and both the defensive push
-    // below and the ordering at the end need this same snapshot.
-    const auto asking_state = analyzer.get_state(uri);
-
-    // Open buffers are authoritative: they contain unsaved edits.  Derive the
-    // structural view from the live SyntaxTree on demand instead of relying on
-    // a didChange-built current-file index.
-    analyzer.for_each_state([&](const std::string& state_uri,
-                                const std::shared_ptr<const DocumentState>& state) {
-        if (!state || !seen.insert(state_uri).second)
-            return;
-        files.push_back(open_buffer_view(state_uri, {}, state));
-    });
-
-    // Filelist entries fill in library modules / sibling modules. If an extra
-    // file is also open, skip it so the open-buffer version wins.  Closed files
-    // answer from their shard; Editor parses the few that receive edits.
-    // Held in a local: a range-for over `*ptr()` drops the temporary shared_ptr
-    // before the loop body runs (C++20), leaving the vector owned only by the
-    // analyzer's cache, which a parse worker may reset mid-loop.
-    const auto extra_files = analyzer.extra_file_snapshot_ptr();
-    for (const auto& extra : *extra_files) {
-        if (!seen.insert(extra.uri).second)
-            continue;
-        if (extra.state) {
-            files.push_back(open_buffer_view(extra.uri, extra.path, extra.state));
-        } else {
-            FileView file;
-            file.uri = extra.uri;
-            file.path = extra.path;
-            // The shard, not a copy of it.  Holding the shared_ptr keeps it
-            // alive independently of the snapshot vector this loop walks.
-            file.index_owner = extra.index;
-            file.index_ptr = file.index_owner.get();
-            files.push_back(std::move(file));
-        }
-    }
-
-    // Be defensive for command calls that arrive before didOpen is processed.
-    if (!seen.contains(uri) && asking_state)
-        files.push_back(open_buffer_view(uri, {}, asking_state));
-
-    // Nearest-first against the file this request is about.  Every consumer of
-    // this vector resolves names by taking the first view that declares them
-    // (DesignLookup), so this order is what decides which project a name belongs
-    // to.
-    //
-    // It was neither ranked nor stable: open buffers came first in `docs_`
-    // iteration order, which is an unordered_map's bucket order, so with two
-    // projects open Connect could resolve `fifo` into either one and change its
-    // mind on any rehash.  Same rule and same scoring function as
-    // go-to-definition.
-    //
-    // Dedup above is by URI and already done, so an open buffer still shadows
-    // its own closed shard; ordering only decides between different files.
-    if (asking_state)
-        order_by_path_proximity(files, std::string_view(asking_state->normalized_path));
-    return files;
-}
-
-
-
-/// The modules of a design by name, each name once.
+/// The design the file asked about is part of.
 ///
-/// @p files is ordered nearest-first to the file asked about, so the first
-/// declaration of a name is the one go-to-definition takes there.  Everything
-/// that goes from a name to a module goes through here: what a list, a picker
-/// or an edit says of `fifo` is of one and the same `fifo`.
-struct DesignLookup {
-    struct Unit {
-        const FileView* file{nullptr};
-        const ModuleEntry* module{nullptr};
-    };
-
-    explicit DesignLookup(const std::vector<FileView>& files) {
-        for (const auto& file : files)
-            for (const auto& module : file.index_ref().modules)
-                if (by_name.try_emplace(module.name, units.size()).second)
-                    units.push_back({&file, &module});
+/// Everything that goes from a name to a module goes through here, and from here to
+/// DesignUnits: what a list, a picker or an edit says of `fifo` is of the `fifo`
+/// go-to-definition goes to from the file that writes the name.
+class Design {
+  public:
+    Design(const Analyzer& analyzer, const std::string& uri) {
+        // A command can arrive before didOpen is processed.
+        auto state = analyzer.get_state(uri);
+        if (!state)
+            throw Refusal{"'" + basename_from_uri(uri) + "' is not open"};
+        units_.emplace(analyzer, std::move(state));
+        files_ = units_->files();
+        std::ranges::stable_partition(files_, [&](const File& file) { return file.uri == uri; });
     }
 
-    const Unit* find(const std::string& name) const {
-        const auto it = by_name.find(name);
-        return it == by_name.end() ? nullptr : &units[it->second];
+    /// The file asked about, then the others.
+    const std::vector<File>& files() const { return files_; }
+
+    const Unit* find(const std::string& name) { return units_->find(name); }
+    /// What @p instance, which @p file writes, is of.
+    const Unit* module_of(const InstanceEntry& instance, const File& file) {
+        return units_->find(instance.module_name, file);
     }
 
-    std::vector<Unit> units; ///< in the order of the files
-    std::unordered_map<std::string, size_t> by_name;
+    /// The way to what @p path names.
+    Route route(const std::string& path) {
+        const auto names = names_of_path(path);
+        if (names.empty())
+            throw Refusal{"the hierarchy path is empty"};
+        Route route{.root = find(names.front())};
+        if (!route.root)
+            throw Refusal{"root module '" + names.front() + "' not found"};
+        for (const auto& name : std::span(names).subspan(1)) {
+            const auto* parent = route.end();
+            if (!parent)
+                throw Refusal{"module '" + route.steps.back().entry->module_name + "' not found"};
+            auto all = children(*parent, route.path());
+            const auto it = std::ranges::find_if(
+                all, [&](const ResolvedInst& inst) { return bare_port_name(inst.entry->instance_name) == name;
+            });
+            if (it == all.end())
+                throw Refusal{"instance '" + path + "' not found"};
+            route.steps.push_back(std::move(*it));
+        }
+        return route;
+    }
+
+    /// The instances of the module @p name below the roots.
+    std::vector<ResolvedInst> instances_of(const std::string& name) {
+        // Only what leads to one is expanded: the whole design may have millions.
+        std::unordered_map<std::string_view, std::vector<std::string_view>> parents;
+        for (const auto& file : files_)
+            for (const auto& inst : file.index->instances)
+                parents[inst.module_name].push_back(inst.parent_module);
+        std::unordered_set<std::string_view> leads;
+        for (std::vector<std::string_view> open{name}; !open.empty();) {
+            const auto it = parents.find(open.back());
+            open.pop_back();
+            if (it != parents.end())
+                for (const auto parent : it->second)
+                    if (leads.insert(parent).second)
+                        open.push_back(parent);
+        }
+
+        std::vector<ResolvedInst> out;
+        std::vector<const ModuleEntry*> above;
+        const auto expand = [&](auto& self, const Unit& unit, const std::string& path) -> void {
+            // A module that is its own ancestor is listed but not expanded: by name
+            // alone a recursive module (ended by a generate condition the index
+            // cannot evaluate) instantiates itself forever.
+            if (!leads.contains(unit.module->name) || std::ranges::count(above, unit.module))
+                return;
+            above.push_back(unit.module);
+            for (auto& inst : children(unit, path)) {
+                if (inst.module)
+                    self(self, *inst.module, inst.path);
+                if (inst.entry->module_name != name)
+                    continue;
+                if (out.size() == kMaxInstances)
+                    throw Refusal{"'" + name + "' has more than " +
+                                  std::to_string(kMaxInstances) + " instances"};
+                out.push_back(std::move(inst));
+            }
+            above.pop_back();
+        };
+        for (const auto* root : roots())
+            expand(expand, *root, syntax_edit::written_name(root->module->name));
+        std::ranges::sort(out, {}, &ResolvedInst::path);
+        return out;
+    }
+
+  private:
+    static constexpr size_t kMaxInstances = 10000; ///< to choose one from
+
+    /// The modules nothing instantiates.  A library, or a design that is its own
+    /// ancestor, may have none: then all of them.
+    std::vector<const Unit*> roots() {
+        std::unordered_set<std::string_view> instantiated, seen;
+        for (const auto& file : files_)
+            for (const auto& inst : file.index->instances)
+                instantiated.insert(inst.module_name);
+        std::vector<const Unit*> all, top;
+        for (const auto& file : files_)
+            for (const auto& module : file.index->modules)
+                if (module.enclosing.empty() && seen.insert(module.name).second)
+                    if (const auto* unit = find(module.name)) {
+                        all.push_back(unit);
+                        if (!instantiated.contains(module.name))
+                            top.push_back(unit);
+                    }
+        return top.empty() ? all : top;
+    }
+
+    /// The instances @p parent, which is at @p path, has.
+    std::vector<ResolvedInst> children(const Unit& parent, const std::string& path) {
+        auto& entries = instances_[parent.index.get()];
+        if (entries.empty())
+            for (const auto& inst : parent.index->instances)
+                entries[inst.parent_module].push_back(&inst);
+        std::vector<ResolvedInst> out;
+        if (const auto it = entries.find(parent.module->name); it != entries.end())
+            for (const auto* inst : it->second)
+                out.push_back({.path = path + "." + syntax_edit::written_name(inst->instance_name),
+                               .entry = inst,
+                               .parent = &parent,
+                               .module = module_of(*inst, parent)});
+        return out;
+    }
+
+    /// The names in @p path.  An escaped one has dots of its own and ends at a space.
+    static std::vector<std::string> names_of_path(std::string_view path) {
+        std::vector<std::string> names;
+        while (!path.empty()) {
+            const bool escaped = path.front() == '\\';
+            const auto end = std::min(path.find(escaped ? ' ' : '.'), path.size());
+            if (const auto name = path.substr(escaped, end - escaped); !name.empty())
+                names.emplace_back(name);
+            path.remove_prefix(std::min(end + 1, path.size()));
+        }
+        return names;
+    }
+
+    std::optional<DesignUnits> units_;
+    std::vector<File> files_;
+    std::unordered_map<const SyntaxIndex*,
+                       std::unordered_map<std::string_view, std::vector<const InstanceEntry*>>>
+        instances_; ///< of a file, by the module that has them
 };
 
-/// The instances each unit of @p lookup has, by its name.
-static std::unordered_map<std::string, std::vector<const InstanceEntry*>>
-instances_by_parent(const DesignLookup& lookup) {
-    std::unordered_map<std::string, std::vector<const InstanceEntry*>> out;
-    std::unordered_set<const FileView*> seen;
-    for (const auto& unit : lookup.units) {
-        if (!seen.insert(unit.file).second)
-            continue;
-        for (const auto& inst : unit.file->index_ref().instances) {
-            const auto* parent = lookup.find(inst.parent_module);
-            if (parent && parent->file == unit.file)
-                out[inst.parent_module].push_back(&inst);
-        }
-    }
-    return out;
+/// The two ends of a connection, and the module both are below: the wire is in it.
+struct Ends {
+    std::vector<ResolvedInst> source, dest; ///< from the end up to an instance in `wired`
+    const Unit* wired{nullptr};
+};
+
+static Ends ends_of(Design& design, const std::string& source_path, const std::string& dest_path) {
+    const auto source = design.route(source_path), dest = design.route(dest_path);
+    for (const auto& [route, path] : {std::pair(&source, &source_path), {&dest, &dest_path}})
+        if (route->steps.empty())
+            throw Refusal{"instance '" + *path + "' not found"};
+    if (source.root != dest.root)
+        throw Refusal{"no common ancestor found"};
+    // The steps both share lead to the module; an end is never one of them.
+    size_t shared = 0;
+    while (shared + 1 < std::min(source.steps.size(), dest.steps.size()) &&
+           source.steps[shared].path == dest.steps[shared].path)
+        ++shared;
+    const auto from_the_end = [&](const Route& route) {
+        return std::vector<ResolvedInst>(route.steps.rbegin(), route.steps.rend() - shared);
+    };
+    return {from_the_end(source), from_the_end(dest), source.steps[shared].parent};
 }
 
-/// The units nothing instantiates.  A library, or a design that is its own
-/// ancestor, may have none: then all of them, so that there is something to
-/// browse.
-static std::vector<DesignLookup::Unit> hierarchy_roots(const DesignLookup& lookup) {
-    std::unordered_set<std::string_view> instantiated;
-    std::unordered_set<const FileView*> seen;
-    for (const auto& unit : lookup.units)
-        if (seen.insert(unit.file).second)
-            for (const auto& inst : unit.file->index_ref().instances)
-                instantiated.insert(inst.module_name);
-
-    std::vector<DesignLookup::Unit> roots;
-    for (const auto& unit : lookup.units)
-        if (!instantiated.contains(unit.module->name))
-            roots.push_back(unit);
-    return roots.empty() ? lookup.units : roots;
+std::string Route::path() const {
+    return steps.empty() ? syntax_edit::written_name(root->module->name) : steps.back().path;
 }
 
-static std::unordered_map<std::string, ResolvedInst> build_hierarchy(const DesignLookup& lookup) {
-    std::unordered_map<std::string, ResolvedInst> resolved;
-    const auto by_parent = instances_by_parent(lookup);
-
-    struct Node { std::string path; std::string module; };
-    std::vector<Node> frontier;
-    for (const auto& root : hierarchy_roots(lookup))
-        frontier.push_back({root.module->name, root.module->name});
-
-    for (size_t idx = 0; idx < frontier.size(); ++idx) {
-        const auto node = frontier[idx];
-        // A module that is its own ancestor is listed but not expanded: by name
-        // alone a recursive module (ended by a generate condition the index
-        // cannot evaluate) instantiates itself forever.
-        bool repeats_ancestor = false;
-        for (auto it = resolved.find(node.path); it != resolved.end() && !repeats_ancestor;
-             it = resolved.find(it->second.parent_path))
-            repeats_ancestor = it->second.parent_module == node.module;
-        if (repeats_ancestor)
-            continue;
-
-        const auto children = by_parent.find(node.module);
-        if (children == by_parent.end())
-            continue;
-        const auto* file = lookup.find(node.module)->file;
-        for (const auto* inst : children->second) {
-            const std::string child_path = node.path + "." + inst->instance_name;
-            if (!resolved
-                     .try_emplace(child_path, ResolvedInst{.path = child_path,
-                                                           .inst_name = inst->instance_name,
-                                                           .module_name = inst->module_name,
-                                                           .parent_path = node.path,
-                                                           .parent_module = node.module,
-                                                           .file_uri = file->uri,
-                                                           .entry = *inst})
-                     .second)
-                continue;
-            frontier.push_back({child_path, inst->module_name});
-        }
-    }
-    return resolved;
-}
-
-/// The module @p name names, or null.
-static const ModuleEntry* find_module(const DesignLookup& lookup, const std::string& name,
-                                      const FileView** file_out = nullptr) {
-    const auto* unit = lookup.find(name);
+/// The port of @p unit called @p name, or null: also when that is a parameter.
+static const PortEntry* port_of(const Unit* unit, const std::string& name) {
     if (!unit)
         return nullptr;
-    if (file_out)
-        *file_out = unit->file;
-    return unit->module;
-}
-
-static std::vector<std::string> split_hier_path(const std::string& path) {
-    std::vector<std::string> parts;
-    std::stringstream ss(path);
-    std::string part;
-    while (std::getline(ss, part, '.')) {
-        if (!part.empty())
-            parts.push_back(part);
-    }
-    return parts;
-}
-
-static std::optional<std::vector<ResolvedInst>> resolve_instance_route(
-    const DesignLookup& lookup, const std::string& hierarchical_inst_path, std::string& error) {
-    const auto parts = split_hier_path(hierarchical_inst_path);
-    if (parts.size() < 2) {
-        error = "instance '" + hierarchical_inst_path + "' not found";
-        return std::nullopt;
-    }
-
-    const std::string root_module = parts.front();
-    if (!lookup.find(root_module)) {
-        error = "root module '" + root_module + "' not found";
-        return std::nullopt;
-    }
-
-    std::vector<ResolvedInst> route;
-    std::string parent_path = root_module;
-    std::string parent_module = root_module;
-    for (size_t i = 1; i < parts.size(); ++i) {
-        const auto* parent = lookup.find(parent_module);
-        if (!parent) {
-            error = "module '" + parent_module + "' not found";
-            return std::nullopt;
-        }
-
-        // Route-local hierarchy construction: inspect only the indexed file
-        // that owns the current parent module, find the requested child
-        // instance, then jump to that child module for the next segment.
-        // This avoids building `top.*` paths for unrelated branches.
-        const FileView* inst_file = parent->file;
-        const InstanceEntry* inst_entry = nullptr;
-        for (const auto& inst : inst_file->index_ref().instances) {
-            if (inst.parent_module == parent_module && inst.instance_name == parts[i]) {
-                inst_entry = &inst;
-                break;
-            }
-        }
-        if (!inst_entry) {
-            error = "instance '" + hierarchical_inst_path + "' not found";
-            return std::nullopt;
-        }
-
-        const std::string child_path = parent_path + "." + inst_entry->instance_name;
-        route.push_back(ResolvedInst{.path = child_path,
-                                     .inst_name = inst_entry->instance_name,
-                                     .module_name = inst_entry->module_name,
-                                     .parent_path = parent_path,
-                                     .parent_module = parent_module,
-                                     .file_uri = inst_file->uri,
-                                     .entry = *inst_entry});
-        parent_path = child_path;
-        parent_module = inst_entry->module_name;
-    }
-    return route;
-}
-
-static std::string resolved_inst_json(const ResolvedInst& inst) {
-    return "{\"inst_name\":" + q(inst.inst_name) + ",\"module_name\":" + q(inst.module_name) +
-           ",\"hierarchical_path\":" + q(inst.path) + ",\"file_uri\":" + q(inst.file_uri) + "}";
-}
-
-/// Roots are not instances that Connect can wire directly; they are lazy
-/// hierarchy expansion anchors.  Shaped like instance nodes, so that the client
-/// can use one tree picker for both roots and children.
-static std::string roots_json(const DesignLookup& lookup) {
-    return json_array(hierarchy_roots(lookup), [](const DesignLookup::Unit& unit) {
-        const auto name = q(unit.module->name);
-        return "{\"inst_name\":" + name + ",\"module_name\":" + name +
-               ",\"hierarchical_path\":" + name + ",\"file_uri\":" + q(unit.file->uri) +
-               ",\"root\":true}";
-    });
-}
-
-static std::vector<ResolvedInst> hierarchy_children_for_path(const DesignLookup& lookup,
-                                                             const std::string& parent_path,
-                                                             std::string& error) {
-    std::string parent_module = parent_path;
-    std::string normalized_parent_path = parent_path;
-
-    if (parent_path.empty()) {
-        error = "parent hierarchy path is empty";
-        return {};
-    }
-
-    const auto parts = split_hier_path(parent_path);
-    if (parts.empty()) {
-        error = "parent hierarchy path is empty";
-        return {};
-    }
-
-    if (parts.size() == 1) {
-        if (!lookup.find(parts.front())) {
-            error = "root module '" + parts.front() + "' not found";
-            return {};
-        }
-        parent_module = parts.front();
-        normalized_parent_path = parts.front();
-    } else {
-        auto route = resolve_instance_route(lookup, parent_path, error);
-        if (!route || route->empty())
-            return {};
-        parent_module = route->back().module_name;
-        normalized_parent_path = route->back().path;
-    }
-
-    const auto* parent = lookup.find(parent_module);
-    if (!parent) {
-        error = "module '" + parent_module + "' not found";
-        return {};
-    }
-
-    const FileView* inst_file = parent->file;
-    std::vector<ResolvedInst> children;
-    for (const auto& inst : inst_file->index_ref().instances) {
-        if (inst.parent_module != parent_module)
-            continue;
-        const std::string child_path = normalized_parent_path + "." + inst.instance_name;
-        children.push_back(ResolvedInst{.path = child_path,
-                                        .inst_name = inst.instance_name,
-                                        .module_name = inst.module_name,
-                                        .parent_path = normalized_parent_path,
-                                        .parent_module = parent_module,
-                                        .file_uri = inst_file->uri,
-                                        .entry = inst});
-    }
-    return children;
-}
-
-static std::unordered_map<std::string, ResolvedInst> route_hierarchy_map(
-    const std::vector<ResolvedInst>& source_route, const std::vector<ResolvedInst>& dest_route) {
-    std::unordered_map<std::string, ResolvedInst> hierarchy;
-    for (const auto& inst : source_route)
-        hierarchy.emplace(inst.path, inst);
-    for (const auto& inst : dest_route)
-        hierarchy.emplace(inst.path, inst);
-    return hierarchy;
-}
-
-static std::optional<PortEntry> port_on_module(const DesignLookup& lookup,
-                                               const std::string& module_name,
-                                               const std::string& port_name) {
-    if (const auto* module = find_module(lookup, module_name)) {
-        auto it = module->port_by_name.find(port_name);
-        if (it != module->port_by_name.end() && !module->ports[it->second].is_parameter())
-            return module->ports[it->second];
-    }
-    return std::nullopt;
+    const auto it = unit->module->port_by_name.find(name);
+    if (it == unit->module->port_by_name.end() || unit->module->ports[it->second].is_parameter())
+        return nullptr;
+    return &unit->module->ports[it->second];
 }
 
 static std::string decl_type_for_port(const PortEntry& port) {
@@ -493,11 +308,17 @@ static void for_each_signal_member(const ModuleDeclarationSyntax& module, F&& on
     }
 }
 
+/// The open buffer, or the file on disk read and parsed for this request.
+static std::shared_ptr<const DocumentState> state_of(const Analyzer& analyzer, const File& file) {
+    auto state = analyzer.get_state(file.uri);
+    return state ? state : analyzer.parsed_file_sync(path_from_file_uri(file.canonical));
+}
+
 /// The types of the signals of a module, by name.
 static std::unordered_map<std::string, std::string>
-signal_types(const Analyzer& analyzer, const FileView& file, const std::string& module_name) {
+signal_types(const Analyzer& analyzer, const File& file, const std::string& module_name) {
     std::unordered_map<std::string, std::string> types;
-    const auto state = file.state ? file.state : analyzer.parsed_file_sync(file.path);
+    const auto state = state_of(analyzer, file);
     if (state && state->tree) {
         const auto& sm = state->tree->sourceManager();
         for (const auto* module : modules_named(*state->tree, module_name))
@@ -511,7 +332,7 @@ signal_types(const Analyzer& analyzer, const FileView& file, const std::string& 
                                   with_declarator_dimensions(sm, text, *declarator));
             });
     }
-    for (const auto& module : file.index_ref().modules)
+    for (const auto& module : file.index->modules)
         if (module.name == module_name)
             for (const auto& port : module.ports)
                 types.emplace(port.name, decl_type_for_port(port));
@@ -550,12 +371,12 @@ class Editor {
 
     /// An instance as its file writes it.
     struct Instance {
-        const FileView* file;
+        const File* file;
         const slang::syntax::HierarchicalInstanceSyntax* node;
         size_t offset; // of its name
     };
 
-    Instance instance(const FileView& file, const InstanceEntry& entry) {
+    Instance instance(const File& file, const InstanceEntry& entry) {
         const auto& source = open(file);
         const slang::syntax::HierarchicalInstanceSyntax* found = nullptr;
         auto visitor = slang::syntax::makeSyntaxVisitor(
@@ -592,7 +413,7 @@ class Editor {
 
     /// Declares @p name in @p module, before the members of @p users.  Returns
     /// the 1-based line it goes to, or nullopt when the module has the name.
-    std::optional<int> declare(const FileView& file, const ModuleEntry& module,
+    std::optional<int> declare(const File& file, const ModuleEntry& module,
                                const std::string& name, const std::string& type,
                                const std::string& unpacked, const std::vector<Instance>& users) {
         const auto& source = open(file);
@@ -604,7 +425,7 @@ class Editor {
             const auto range = source.doc.find(member);
             return syntax_edit::count_uses(member, names) > 0 ||
                    std::ranges::any_of(users, [&](const Instance& user) {
-                       return user.file == &file && range && range->contains(user.offset);
+                       return user.file->uri == file.uri && range && range->contains(user.offset);
                    });
         };
         const auto line = type_for_decl(type) + " " + with_unpacked(name, unpacked) + ";";
@@ -612,7 +433,7 @@ class Editor {
         return edits_.back().begin.first + 1;
     }
 
-    void add_ports(const FileView& file, const ModuleEntry& module,
+    void add_ports(const File& file, const ModuleEntry& module,
                    const std::vector<ModulePortAddition>& ports) {
         using namespace slang::syntax;
         const auto& [state, doc] = open(file);
@@ -669,7 +490,7 @@ class Editor {
 
     /// Removes the declaration of @p name from @p module when only the
     /// @p disconnected connections used it.
-    void remove_unused(const FileView& file, const ModuleEntry& module, const std::string& name,
+    void remove_unused(const File& file, const ModuleEntry& module, const std::string& name,
                        size_t disconnected) {
         const auto& source = open(file);
         const auto& doc = source.doc;
@@ -713,11 +534,10 @@ class Editor {
         Document doc;
     };
 
-    /// The open buffer, or the file on disk read and parsed for this request.
-    const Source& open(const FileView& file) {
+    const Source& open(const File& file) {
         if (const auto it = sources_.find(file.uri); it != sources_.end())
             return it->second;
-        auto state = file.state ? file.state : analyzer_.parsed_file_sync(file.path);
+        auto state = state_of(analyzer_, file);
         const auto doc = state ? Document::of(*state) : std::nullopt;
         if (!doc)
             throw Refusal{basename_from_uri(file.uri) + " cannot be read"};
@@ -733,7 +553,7 @@ class Editor {
         throw Refusal{"module '" + module.name + "' is not where it was read"};
     }
 
-    void add(const FileView& file, std::vector<syntax_edit::Edit> edits) {
+    void add(const File& file, std::vector<syntax_edit::Edit> edits) {
         const auto& doc = open(file).doc;
         for (auto& edit : edits)
             edits_.push_back({file.uri, doc.position(edit.range.begin),
@@ -745,11 +565,11 @@ class Editor {
     std::vector<TextEdit> edits_;
 };
 
-/// The ports of @p module in order, empty where that is not certain.
-static std::vector<std::string> ordered_ports(const ModuleEntry* module) {
+/// The ports of @p unit in order, empty where that is not certain.
+static std::vector<std::string> ordered_ports(const Unit* unit) {
     std::vector<std::string> names;
-    if (module && module->port_order.status == PortOrderStatus::Known)
-        for (const auto& slot : module->port_order.slots)
+    if (unit && unit->module->port_order.status == PortOrderStatus::Known)
+        for (const auto& slot : unit->module->port_order.slots)
             names.emplace_back(bare_port_name(slot.name));
     return names;
 }
@@ -812,34 +632,6 @@ static std::string preview_json(const std::string& wire_name, const std::string&
     return out;
 }
 
-static std::vector<std::string> path_pairs_to_lca(std::string path, const std::string& lca) {
-    std::vector<std::string> children;
-    while (path != lca && path.find('.') != std::string::npos) {
-        children.push_back(path);
-        path = path.substr(0, path.find_last_of('.'));
-    }
-    return children;
-}
-
-static std::string lca_path(std::string a, std::string b) {
-    if (a.find('.') == std::string::npos || b.find('.') == std::string::npos)
-        return {};
-    a = a.substr(0, a.find_last_of('.'));
-    b = b.substr(0, b.find_last_of('.'));
-    std::vector<std::string> ap, bp;
-    std::stringstream as(a), bs(b);
-    std::string part;
-    while (std::getline(as, part, '.')) ap.push_back(part);
-    while (std::getline(bs, part, '.')) bp.push_back(part);
-    std::string out;
-    for (size_t i = 0; i < std::min(ap.size(), bp.size()) && ap[i] == bp[i]; ++i) {
-        if (!out.empty())
-            out += ".";
-        out += ap[i];
-    }
-    return out;
-}
-
 struct ConnectBuildResult {
     std::string error;
     std::string wire_type;
@@ -860,44 +652,12 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                         const std::vector<std::string>& dest_boundary_ports = {}) {
     ConnectBuildResult r;
     check_new_name(wire_name);
-    auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-
-    // Preview/apply only needs the two requested instance routes.  Avoid
-    // expanding every possible hierarchical path in the project; resolving
-    // `top.u_a.u_leaf` is just a step-by-step walk through indexed instances:
-    // root module -> child instance -> child module -> ... .
-    auto source_route = resolve_instance_route(lookup, source_path, r.error);
-    if (!source_route || source_route->empty())
-        return r;
-    auto dest_route = resolve_instance_route(lookup, dest_path, r.error);
-    if (!dest_route || dest_route->empty())
-        return r;
-    auto hierarchy = route_hierarchy_map(*source_route, *dest_route);
-
-    // From here on the routes' own spelling is the path, not the caller's.
-    //
-    // resolve_instance_route() splits on '.' and drops empty segments, so
-    // `top..u_src` and `top.u_src.` both resolve -- to a route whose path is
-    // `top.u_src`.  Everything downstream keys on that spelling: the hierarchy
-    // map, the common-ancestor walk, and the step lists.  Carrying the caller's
-    // text instead made a client typo miss every one of them, starting with a
-    // map lookup that threw std::out_of_range and left the request answered with
-    // a bare null instead of the error shape every other failure here returns.
-    const std::string& source_key = source_route->back().path;
-    const std::string& dest_key = dest_route->back().path;
-
-    const auto src_it = hierarchy.find(source_key);
-    const auto dst_it = hierarchy.find(dest_key);
-    if (src_it == hierarchy.end() || dst_it == hierarchy.end()) {
-        r.error = "instance '" + (src_it == hierarchy.end() ? source_path : dest_path) +
-                  "' not found";
-        return r;
-    }
-    const auto& src = src_it->second;
-    const auto& dst = dst_it->second;
-    auto sp = port_on_module(lookup, src.module_name, source_port);
-    auto dp = port_on_module(lookup, dst.module_name, dest_port);
+    Design design(analyzer, uri);
+    const auto [source_steps, dest_steps, wired_in] = ends_of(design, source_path, dest_path);
+    const auto& src = source_steps.front();
+    const auto& dst = dest_steps.front();
+    const auto* sp = port_of(src.module, source_port);
+    const auto* dp = port_of(dst.module, dest_port);
     if (sp && sp->direction != "output") {
         r.error = "port '" + source_port + "' is not an output port";
         return r;
@@ -925,16 +685,10 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
 
     if (sp && dp && decl_type_for_port(*sp) != decl_type_for_port(*dp))
         r.warnings.push_back("type mismatch: source port '" + decl_type_for_port(*sp) + "' vs dest port '" + decl_type_for_port(*dp) + "' — using source type");
-    const std::string lca = lca_path(source_key, dest_key);
-    if (lca.empty()) { r.error = "no common ancestor found"; return r; }
-    const auto root_mod = lca.substr(lca.find_last_of('.') == std::string::npos ? 0 : lca.find_last_of('.') + 1);
-    const auto lca_it = hierarchy.find(lca);
-    r.lca_module = lca_it != hierarchy.end() ? lca_it->second.module_name : root_mod;
-
-    auto source_steps = path_pairs_to_lca(source_key, lca);
-    auto dest_steps = path_pairs_to_lca(dest_key, lca);
-    const size_t needed_source_ports = source_steps.empty() ? 0 : source_steps.size() - 1;
-    const size_t needed_dest_ports = dest_steps.empty() ? 0 : dest_steps.size() - 1;
+    const Unit& wired = *wired_in;
+    r.lca_module = wired.module->name;
+    const size_t needed_source_ports = source_steps.size() - 1;
+    const size_t needed_dest_ports = dest_steps.size() - 1;
     if (source_boundary_ports.size() < needed_source_ports) {
         r.error = "missing source hierarchy port choices: expected " +
                   std::to_string(needed_source_ports) + ", got " +
@@ -952,82 +706,56 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     // LCA bridge wire from those boundary ports rather than from the leaf cell
     // pin.  In the demo case `inv.o` is 1 bit, but `memory.o_data` is the real
     // exported bus that should determine the top-level bridge declaration.
-    const auto boundary_child = [&](const std::vector<std::string>& steps) -> const ResolvedInst* {
-        if (steps.empty())
-            return nullptr;
-        const auto it = hierarchy.find(steps.front());
-        return it == hierarchy.end() ? nullptr : &it->second;
-    };
-    if (!source_boundary_ports.empty()) {
-        if (const auto* child = boundary_child(source_steps)) {
-            if (auto bp = port_on_module(lookup, child->parent_module,
-                                         source_boundary_ports.front()))
-                wire_as(*bp);
-        }
-    } else if (!dest_boundary_ports.empty()) {
-        if (const auto* child = boundary_child(dest_steps)) {
-            if (auto bp = port_on_module(lookup, child->parent_module,
-                                         dest_boundary_ports.front()))
-                wire_as(*bp);
-        }
-    }
-
-    auto file_by_uri = std::unordered_map<std::string, const FileView*>();
-    for (const auto& f : files)
-        file_by_uri.emplace(f.uri, &f);
+    const auto& [exported, steps] = !source_boundary_ports.empty()
+                                        ? std::pair(source_boundary_ports, source_steps)
+                                        : std::pair(dest_boundary_ports, dest_steps);
+    if (!exported.empty())
+        if (const auto* port = port_of(steps.front().parent, exported.front()))
+            wire_as(*port);
 
     Editor editor(analyzer);
     struct InstanceEditGroup {
         Editor::Instance instance;
-        const ModuleEntry* module{nullptr};
+        const Unit* module{nullptr};
         std::vector<Wanted> wanted;
     };
     std::vector<InstanceEditGroup> instance_edit_groups;
-    std::unordered_map<std::string, size_t> instance_group_by_key;
+    std::unordered_map<const InstanceEntry*, size_t> instance_group_of;
 
     struct PendingModulePortEdits {
-        const FileView* file{nullptr};
-        const ModuleEntry* module{nullptr};
+        const Unit* module{nullptr};
         std::vector<ModulePortAddition> ports;
     };
     std::vector<PendingModulePortEdits> pending_module_ports;
-    std::unordered_map<std::string, size_t> pending_module_port_by_key;
-
-    auto instance_group_key = [](const ResolvedInst& inst) {
-        return inst.file_uri + "|" + inst.parent_module + "|" + inst.inst_name + "|" +
-               std::to_string(inst.entry.start_line) + "|" + std::to_string(inst.entry.end_line);
-    };
+    std::unordered_map<const ModuleEntry*, size_t> pending_module_port_of;
 
     auto add_step = [&](const ResolvedInst& inst, const std::string& port,
                         const std::string& signal, bool warn_override) {
-        const auto* f = file_by_uri[inst.file_uri];
-        const auto key = instance_group_key(inst);
-        auto [it, inserted] = instance_group_by_key.emplace(key, instance_edit_groups.size());
+        auto [it, inserted] = instance_group_of.emplace(inst.entry, instance_edit_groups.size());
         if (inserted)
-            instance_edit_groups.push_back({.instance = editor.instance(*f, inst.entry),
-                                            .module = find_module(lookup, inst.module_name)});
+            instance_edit_groups.push_back(
+                {.instance = editor.instance(*inst.parent, *inst.entry), .module = inst.module});
         auto& group = instance_edit_groups[it->second];
         // A port that is still to be added has nothing connected to it.
-        const auto old = port_on_module(lookup, inst.module_name, port)
+        const auto old = port_of(inst.module, port)
                              ? editor.connected_to(group.instance, port, ordered_ports(group.module))
                              : std::string{};
         group.wanted.push_back({port, signal});
         if (!old.empty() && warn_override)
             r.warnings.push_back(inst.path + "." + port + " was connected to '" + old +
                                  "' — will override");
-        r.preview.push_back(PreviewEdit{basename_from_uri(f->uri), inst.entry.start_line + 1,
+        r.preview.push_back(PreviewEdit{basename_from_uri(inst.parent->uri),
+                                        inst.entry->start_line + 1,
                                         "connect " + inst.path + "." + port + "(" + signal + ")" +
                                             (old.empty() ? "" : " [overrides " + old + "]"),
                                         !old.empty()});
     };
 
     // Adds the port to its module, unless that has it.
-    const auto add_port = [&](const std::string& module_name, const std::string& direction,
+    const auto add_port = [&](const Unit& unit, const std::string& direction,
                               const std::string& name, const std::string& reason) {
-        const FileView* file = nullptr;
-        const auto* module = find_module(lookup, module_name, &file);
-        if (!module || !file)
-            throw Refusal{"module '" + module_name + "' not found"};
+        const auto* module = unit.module;
+        const auto& module_name = module->name;
         if (const auto it = module->port_by_name.find(name); it != module->port_by_name.end()) {
             const auto& port = module->ports[it->second];
             if (port.is_parameter())
@@ -1038,10 +766,10 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
             return;
         }
         check_new_name(name);
-        const auto [it, inserted] = pending_module_port_by_key.emplace(
-            file->uri + "|" + module_name, pending_module_ports.size());
+        const auto [it, inserted] =
+            pending_module_port_of.emplace(module, pending_module_ports.size());
         if (inserted)
-            pending_module_ports.push_back({.file = file, .module = module});
+            pending_module_ports.push_back({.module = &unit});
         auto& ports = pending_module_ports[it->second].ports;
         for (const auto& existing : ports) {
             if (existing.name != name)
@@ -1052,67 +780,67 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
             return;
         }
         ports.push_back({direction, r.wire_type, name, r.wire_unpacked});
-        r.preview.push_back(PreviewEdit{basename_from_uri(file->uri), 0,
+        r.preview.push_back(PreviewEdit{basename_from_uri(unit.uri), 0,
                                         "add " + direction + " " + r.wire_type + " " +
                                             with_unpacked(name, r.wire_unpacked) + " to " +
                                             module_name + reason,
                                         false});
     };
 
+    for (const auto* inst : {&src, &dst})
+        if (!inst->module)
+            throw Refusal{"module '" + inst->entry->module_name + "' not found"};
     if (!sp)
-        add_port(src.module_name, "output", source_port, " for " + src.path);
+        add_port(*src.module, "output", source_port, " for " + src.path);
     if (!dp)
-        add_port(dst.module_name, "input", dest_port, " for " + dst.path);
+        add_port(*dst.module, "input", dest_port, " for " + dst.path);
 
     // Source side: export the selected leaf output upward through each ancestor
     // module port chosen by the user.  The final child-of-LCA instance connects
     // to the LCA-local bridge wire.
     for (size_t i = 0; i < source_steps.size(); ++i) {
-        const auto& inst = hierarchy.at(source_steps[i]);
+        const auto& inst = source_steps[i];
         const std::string inst_port = (i == 0) ? source_port : source_boundary_ports[i - 1];
         const std::string signal = (i + 1 < source_steps.size()) ? source_boundary_ports[i]
                                                                  : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < source_steps.size())
-            add_port(inst.parent_module, "output", source_boundary_ports[i], "");
+            add_port(*inst.parent, "output", source_boundary_ports[i], "");
     }
 
     // Destination side: import the LCA-local bridge wire downward through each
     // user-chosen ancestor input port until the selected leaf input is driven.
     for (size_t i = 0; i < dest_steps.size(); ++i) {
-        const auto& inst = hierarchy.at(dest_steps[i]);
+        const auto& inst = dest_steps[i];
         const std::string inst_port = (i == 0) ? dest_port : dest_boundary_ports[i - 1];
         const std::string signal = (i + 1 < dest_steps.size()) ? dest_boundary_ports[i]
                                                                : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < dest_steps.size())
-            add_port(inst.parent_module, "input", dest_boundary_ports[i], "");
+            add_port(*inst.parent, "input", dest_boundary_ports[i], "");
     }
 
     for (const auto& pending : pending_module_ports)
-        editor.add_ports(*pending.file, *pending.module, pending.ports);
+        editor.add_ports(*pending.module, *pending.module->module, pending.ports);
 
     std::vector<Editor::Instance> users;
     for (const auto& group : instance_edit_groups) {
         auto ports = ordered_ports(group.module);
         for (const auto& pending : pending_module_ports)
-            if (pending.module == group.module && !ports.empty())
+            if (group.module && pending.module->module == group.module->module && !ports.empty())
                 for (const auto& port : pending.ports)
                     ports.push_back(port.name);
         editor.connect(group.instance, group.wanted, ports);
         users.push_back(group.instance);
     }
 
-    const FileView* lca_file = nullptr;
-    if (const auto* module = find_module(lookup, r.lca_module, &lca_file)) {
-        if (const auto line = editor.declare(*lca_file, *module, wire_name, r.wire_type,
-                                             r.wire_unpacked, users))
-            r.preview.push_back(PreviewEdit{basename_from_uri(lca_file->uri), *line,
-                                            "declare " + r.wire_type + " " +
-                                                with_unpacked(wire_name, r.wire_unpacked) +
-                                                " in " + r.lca_module,
-                                            false});
-    }
+    if (const auto line = editor.declare(wired, *wired.module, wire_name, r.wire_type,
+                                         r.wire_unpacked, users))
+        r.preview.push_back(PreviewEdit{basename_from_uri(wired.uri), *line,
+                                        "declare " + r.wire_type + " " +
+                                            with_unpacked(wire_name, r.wire_unpacked) + " in " +
+                                            r.lca_module,
+                                        false});
     r.edits = editor.edits();
     return r;
 }
@@ -1143,40 +871,35 @@ static std::string module_ports_json(const ModuleEntry& module) {
 }
 
 struct FoundInstance {
-    const FileView* file;
+    const File* file;
     const InstanceEntry* entry;
 };
 
-/// The instances called @p name, those of the file at @p uri first.
-static std::vector<FoundInstance> instances_named(const std::vector<FileView>& files,
-                                                  const std::string& uri,
-                                                  const std::string& name) {
+/// The instances called @p name, those of the file asked about first.
+static std::vector<FoundInstance> instances_named(const Design& design, const std::string& name) {
     std::vector<FoundInstance> out;
-    for (const bool asking : {true, false})
-        for (const auto& file : files)
-            if ((file.uri == uri) == asking)
-                for (const auto& inst : file.index_ref().instances)
-                    if (inst.instance_name == name)
-                        out.push_back({&file, &inst});
+    for (const auto& file : design.files())
+        for (const auto& inst : file.index->instances)
+            if (inst.instance_name == name)
+                out.push_back({&file, &inst});
     return out;
 }
 
 /// The module of @p file whose text holds @p inst.
-static const ModuleEntry* module_around(const FileView& file, const InstanceEntry& inst) {
+static const ModuleEntry* module_around(const File& file, const InstanceEntry& inst) {
     const ModuleEntry* found = nullptr;
-    for (const auto& module : file.index_ref().modules)
+    for (const auto& module : file.index->modules)
         if (module.name == inst.parent_module && (!found || module.line <= inst.line))
             found = &module;
     return found;
 }
 
 /// Two instances of one module, which a wire of that module can connect.
-static std::pair<FoundInstance, FoundInstance> instance_pair(const std::vector<FileView>& files,
-                                                             const std::string& uri,
+static std::pair<FoundInstance, FoundInstance> instance_pair(const Design& design,
                                                              const std::string& name1,
                                                              const std::string& name2) {
-    const auto seconds = instances_named(files, uri, name2);
-    const auto firsts = instances_named(files, uri, name1);
+    const auto seconds = instances_named(design, name2);
+    const auto firsts = instances_named(design, name1);
     for (const auto& first : firsts)
         for (const auto& second : seconds)
             if (first.file == second.file && first.entry != second.entry &&
@@ -1189,42 +912,42 @@ static std::pair<FoundInstance, FoundInstance> instance_pair(const std::vector<F
 
 } // namespace
 
-std::string connect_info_json(const Analyzer& analyzer, const std::string& uri,
-                              bool lazy_hierarchy) {
-    const auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    std::unordered_map<std::string, std::vector<ResolvedInst>> instances; // by module
-    if (!lazy_hierarchy)
-        for (auto& [path, inst] : build_hierarchy(lookup))
-            instances[inst.module_name].push_back(inst);
-
-    std::string out = "{\"modules\":{";
-    std::string_view comma;
-    for (const auto& unit : lookup.units) {
-        const auto& name = unit.module->name;
-        out.append(comma) += q(name) + ":{\"ports\":" + module_ports_json(*unit.module) +
-                             ",\"instances\":" +
-                             json_array(instances[name], resolved_inst_json) + "}";
-        comma = ",";
-    }
-    out += "}";
-    if (lazy_hierarchy)
-        out += ",\"roots\":" + roots_json(lookup);
-    return out + "}";
+/// What a wizard shows of an instance, and of the module it is of.
+static std::string instance_json(const ResolvedInst& inst) {
+    return "{\"inst_name\":" + q(inst.entry->instance_name) +
+           ",\"module_name\":" + q(inst.entry->module_name) +
+           ",\"hierarchical_path\":" + q(inst.path) + "}";
 }
 
-std::string connect_hierarchy_children_json(const Analyzer& analyzer, const std::string& uri,
-                                            const std::string& parent_path) {
-    const auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    if (parent_path.empty())
-        return "{\"children\":" + roots_json(lookup) + "}";
+std::string connect_module_json(const Analyzer& analyzer, const std::string& uri,
+                                const std::string& name) try {
+    Design design(analyzer, uri);
+    const auto* unit = design.find(name);
+    if (!unit)
+        throw Refusal{"module '" + name + "' not found"};
+    const auto instances = design.instances_of(name);
+    if (instances.empty())
+        throw Refusal{"no instances of '" + name + "' found"};
+    return "{\"ports\":" + module_ports_json(*unit->module) +
+           ",\"instances\":" + json_array(instances, instance_json) + "}";
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
+}
 
-    std::string error;
-    const auto children = hierarchy_children_for_path(lookup, parent_path, error);
-    if (!error.empty())
-        return "{\"error\":" + q(error) + "}";
-    return "{\"children\":" + json_array(children, resolved_inst_json) + "}";
+std::string connect_route_json(const Analyzer& analyzer, const std::string& uri,
+                               const std::string& source_path, const std::string& dest_path) try {
+    Design design(analyzer, uri);
+    const auto ends = ends_of(design, source_path, dest_path);
+    const auto boundaries = [](const std::vector<ResolvedInst>& steps) {
+        return json_array(std::span(steps).subspan(1), [](const ResolvedInst& inst) {
+            return "{\"module_name\":" + q(inst.entry->module_name) +
+                   ",\"hierarchical_path\":" + q(inst.path) + ",\"ports\":" +
+                   (inst.module ? module_ports_json(*inst.module->module) : "[]") + "}";
+        });
+    };
+    return "{\"source\":" + boundaries(ends.source) + ",\"dest\":" + boundaries(ends.dest) + "}";
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
 }
 
 std::string connect_apply_preview_json(const Analyzer& analyzer, const std::string& uri,
@@ -1259,14 +982,13 @@ std::string connect_apply_edit_json(const Analyzer& analyzer, const std::string&
 
 std::string interface_json(const Analyzer& analyzer, const std::string& uri,
                            const std::string& inst1_name, const std::string& inst2_name) try {
-    auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
+    Design design(analyzer, uri);
+    const auto [a, b] = instance_pair(design, inst1_name, inst2_name);
     const auto& inst1 = *a.entry;
     const auto& inst2 = *b.entry;
     auto types = signal_types(analyzer, *a.file, inst1.parent_module);
-    const auto* mod1 = find_module(lookup, inst1.module_name);
-    const auto* mod2 = find_module(lookup, inst2.module_name);
+    const auto* mod1 = design.module_of(inst1, *a.file);
+    const auto* mod2 = design.module_of(inst2, *b.file);
     if (!mod1 || !mod2)
         return error_json("module not found");
 
@@ -1274,8 +996,8 @@ std::string interface_json(const Analyzer& analyzer, const std::string& uri,
     for (const auto& c : inst2.connections)
         port2_of[connected_signal(c)] = c.port_name;
 
-    std::string out = "{\"inst1\":{\"name\":" + q(inst1_name) + ",\"ports\":" + module_ports_json(*mod1) +
-                      "},\"inst2\":{\"name\":" + q(inst2_name) + ",\"ports\":" + module_ports_json(*mod2) +
+    std::string out = "{\"inst1\":{\"name\":" + q(inst1_name) + ",\"ports\":" + module_ports_json(*mod1->module) +
+                      "},\"inst2\":{\"name\":" + q(inst2_name) + ",\"ports\":" + module_ports_json(*mod2->module) +
                       "},\"connections\":[";
     bool first = true;
     for (const auto& c1 : inst1.connections) {
@@ -1294,16 +1016,15 @@ std::string interface_json(const Analyzer& analyzer, const std::string& uri,
 }
 
 std::string single_interface_json(const Analyzer& analyzer, const std::string& uri,
-                                  const std::string& inst_name) {
-    auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    const auto found = instances_named(files, uri, inst_name);
+                                  const std::string& inst_name) try {
+    Design design(analyzer, uri);
+    const auto found = instances_named(design, inst_name);
     if (found.empty())
         return error_json("instance '" + inst_name + "' not found");
     const auto& file = *found.front().file;
     const auto& inst = *found.front().entry;
     auto types = signal_types(analyzer, file, inst.parent_module);
-    const auto* mod = find_module(lookup, inst.module_name);
+    const auto* mod = design.module_of(inst, file);
     if (!mod)
         return error_json("module not found");
 
@@ -1312,18 +1033,15 @@ std::string single_interface_json(const Analyzer& analyzer, const std::string& u
         signal_of[c.port_name] = connected_signal(c);
 
     std::multimap<std::string, std::tuple<std::string, std::string, std::string, std::string>> others;
-    for (const auto& other : file.index_ref().instances) {
+    for (const auto& other : file.index->instances) {
         if (other.instance_name == inst.instance_name || other.parent_module != inst.parent_module)
             continue;
-        const auto* omod = find_module(lookup, other.module_name);
+        const auto* omod = design.module_of(other, file);
         for (const auto& c : other.connections) {
             std::string dir, typ;
-            if (omod) {
-                auto pit = omod->port_by_name.find(c.port_name);
-                if (pit != omod->port_by_name.end()) {
-                    dir = omod->ports[pit->second].direction;
-                    typ = decl_type_for_port(omod->ports[pit->second]);
-                }
+            if (const auto* port = port_of(omod, c.port_name)) {
+                dir = port->direction;
+                typ = decl_type_for_port(*port);
             }
             others.emplace(connected_signal(c), std::make_tuple(other.instance_name, c.port_name, dir, typ));
         }
@@ -1331,7 +1049,7 @@ std::string single_interface_json(const Analyzer& analyzer, const std::string& u
 
     std::string out = "{\"inst\":{\"name\":" + q(inst_name) + "},\"rows\":[";
     bool first = true;
-    for (const auto& p : mod->ports) {
+    for (const auto& p : mod->module->ports) {
         if (p.is_parameter())
             continue;
         const auto& sig = signal_of[p.name];
@@ -1355,6 +1073,8 @@ std::string single_interface_json(const Analyzer& analyzer, const std::string& u
     }
     out += "]}";
     return out;
+} catch (const Refusal& refusal) {
+    return error_json(refusal.reason);
 }
 
 std::string interface_connect_edit_json(const Analyzer& analyzer, const std::string& uri,
@@ -1365,9 +1085,8 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
                                         const std::string& wire_name,
                                         const std::string& wire_type) try {
     check_new_name(wire_name);
-    auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
+    Design design(analyzer, uri);
+    const auto [a, b] = instance_pair(design, inst1_name, inst2_name);
 
     // The UI sends a wire_type string from the selected row, but the row can
     // represent either side of the connection.  Declarations must follow the
@@ -1376,22 +1095,13 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
     // unavailable, keep the caller type as a compatibility fallback.
     std::string declaration_type = wire_type;
     std::string unpacked;
-    const auto* mod1 = find_module(lookup, a.entry->module_name);
-    const auto* mod2 = find_module(lookup, b.entry->module_name);
-    auto choose_output_type = [&](const ModuleEntry* module, const std::string& port_name) {
-        if (!module)
-            return;
-        const auto it = module->port_by_name.find(port_name);
-        if (it == module->port_by_name.end())
-            return;
-        const auto& port = module->ports[it->second];
-        if (port.direction == "output") {
-            declaration_type = signal_decl_type_for_port(port);
-            unpacked = port.unpacked_dimensions;
+    const auto* mod1 = design.module_of(*a.entry, *a.file);
+    const auto* mod2 = design.module_of(*b.entry, *b.file);
+    for (const auto& [unit, name] : {std::pair(mod1, &inst1_port), {mod2, &inst2_port}})
+        if (const auto* port = port_of(unit, *name); port && port->direction == "output") {
+            declaration_type = signal_decl_type_for_port(*port);
+            unpacked = port->unpacked_dimensions;
         }
-    };
-    choose_output_type(mod1, inst1_port);
-    choose_output_type(mod2, inst2_port);
 
     Editor editor(analyzer);
     const auto first = editor.instance(*a.file, *a.entry);
@@ -1411,16 +1121,15 @@ std::string interface_disconnect_edit_json(const Analyzer& analyzer, const std::
                                            const std::string& inst1_port,
                                            const std::string& inst2_port,
                                            const std::string& signal_name) try {
-    auto files = collect_files(analyzer, uri);
-    const DesignLookup lookup(files);
-    const auto [a, b] = instance_pair(files, uri, inst1_name, inst2_name);
+    Design design(analyzer, uri);
+    const auto [a, b] = instance_pair(design, inst1_name, inst2_name);
     Editor editor(analyzer);
     size_t disconnected = 0;
     const auto disconnect = [&](const FoundInstance& found, const std::string& port) {
         if (port.empty())
             return;
         const auto instance = editor.instance(*found.file, *found.entry);
-        const auto ports = ordered_ports(find_module(lookup, found.entry->module_name));
+        const auto ports = ordered_ports(design.module_of(*found.entry, *found.file));
         if (bare_port_name(editor.connected_to(instance, port, ports)) != signal_name)
             return;
         editor.connect(instance, {{port, ""}}, ports);

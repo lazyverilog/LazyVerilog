@@ -350,14 +350,14 @@ AutoffResult run(const DocumentState& state, const std::string& option, F&& body
                 body(*doc, read_scopes(state.tree->root()), *compiled, plan);
             !warning.empty()) {
             result.warn = true;
-            result.error = "AutoFF: " + warning;
+            result.error = warning;
             return result;
         }
         result.edits = plan.edits();
         result.pairs = plan.pairs();
     } catch (const Refusal& refusal) {
         result.has_error = true;
-        result.error = "AutoFF: " + refusal.reason;
+        result.error = refusal.reason;
     }
     return result;
 }

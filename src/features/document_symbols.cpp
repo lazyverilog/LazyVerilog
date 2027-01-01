@@ -170,7 +170,7 @@ struct ShapeVisitor : slang::syntax::SyntaxVisitor<ShapeVisitor> {
         if (current && !block_stack.empty() &&
             !current->blocks[(size_t)block_stack.back()].declarations_from_index) {
             auto& block = current->blocks[(size_t)block_stack.back()];
-            const std::string type = trim_copy(std::string(node.type->toString()));
+            const std::string type = render_declaration_type_text(sm, *node.type);
             for (const auto* decl : node.declarators) {
                 if (!decl || !decl->name || !in_document(decl->name.location()))
                     continue;
@@ -325,11 +325,8 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
         return actual_uri.empty() || actual_uri == uri;
     };
 
-    // Modules/interfaces/packages are always top-level containers.  Track
-    // where each one landed in `result` so classes/typedefs declared inside
-    // one (most commonly a package) can be nested under it below.  Classes are
-    // registered the same way once they are placed, so a class-scoped typedef
-    // reaches its class instead of falling out to the top level.
+    // Where each module, interface, package and class landed in `result`, so that what
+    // is declared inside one can be nested under it.
     struct Locator {
         size_t top{0};
         // Index into the top-level node's children, or -1 for the node itself.
@@ -341,6 +338,22 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
         if (loc.child < 0)
             return top;
         return (*top.children)[(size_t)loc.child];
+    };
+    // Puts @p node, which declares @p name, under what declares it, or at the top.
+    const auto place = [&](lsDocumentSymbol node, const std::string& name,
+                           const std::string& parent_scope) {
+        const auto it = container_index.find(parent_scope);
+        if (parent_scope.empty() || it == container_index.end()) {
+            container_index.emplace(name, Locator{result.size(), -1});
+            result.push_back(std::move(node));
+            return;
+        }
+        const Locator parent = it->second;
+        auto& target = container_node(parent);
+        push_child(target, std::move(node));
+        // Only the direct children of one at the top are addressable.
+        if (parent.child < 0)
+            container_index.emplace(name, Locator{parent.top, (int)target.children->size() - 1});
     };
     for (const auto& mod : index.modules) {
         if (!in_document(mod.file_id))
@@ -467,8 +480,7 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
                 push_child(node, collect(root));
         }
 
-        container_index.emplace(mod.name, Locator{result.size(), -1});
-        result.push_back(std::move(node));
+        place(std::move(node), mod.name, mod.enclosing);
     }
 
     // Classes nest under their declaring package/class when known, otherwise
@@ -496,20 +508,7 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
             push_child(node, std::move(method));
         }
 
-        const auto it = container_index.find(cls.parent_scope);
-        if (!cls.parent_scope.empty() && it != container_index.end()) {
-            const Locator parent = it->second;
-            lsDocumentSymbol& target = container_node(parent);
-            push_child(target, std::move(node));
-            // Only a top-level container's direct children are addressable, which
-            // is as deep as class nesting goes in the shapes this index records.
-            if (parent.child < 0)
-                container_index.emplace(cls.name,
-                                        Locator{parent.top, (int)target.children->size() - 1});
-        } else {
-            container_index.emplace(cls.name, Locator{result.size(), -1});
-            result.push_back(std::move(node));
-        }
+        place(std::move(node), cls.name, cls.parent_scope);
     }
 
     // Typedefs: same nesting rule as classes.

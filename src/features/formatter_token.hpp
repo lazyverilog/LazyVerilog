@@ -338,14 +338,6 @@ struct LexemeFacts {
     // lines inside this region at all.  The renderer emits this token verbatim.
     bool is_disabled_region_body{false};
 
-    // The block keywords a disabled region body leaves unmatched, in source
-    // order: the `end` of a `begin` opened before the region, then a `begin`
-    // it leaves open for code after it: every block keyword pair the item
-    // parser knows (`begin`/`end`, `fork`/`join*`, `case`/`endcase`,
-    // `function`/`endfunction`, `class`/`endclass`, `module`/`endmodule`,
-    // ...).  The body is one verbatim token, so without this the scope depth
-    // after it was the depth before it.
-    std::vector<slang::parsing::TokenKind> disabled_region_scope_keywords;
     // The conditional directives a format-off region hides, in source order:
     // those of a chain that opens or closes outside it (an `elsif/`else/`endif
     // it did not open; for a chain it leaves open, its `ifdef/`ifndef and own
@@ -804,11 +796,24 @@ struct MutableData {
 
 // One immutable aggregate keeps the formatter's fact model explicit: these
 // fields describe what the input is, not what the formatter decided to do.
+// A block that one token opens or closes.  `keyword` is MacroUsage for a
+// [format.macros] block macro, which may stand for any.
+struct BlockEdge {
+    slang::parsing::TokenKind keyword;
+    bool closes;
+};
+
 struct ImmutableData {
     SyntaxFacts syntax;
     TopologyFacts topology;
     InputTriviaFacts input_trivia;
     CommentFacts comment;
+    // What the body of a format-off region closes and leaves open for the code
+    // around it, in order, as the item parser pairs it: the `end` of a `begin`
+    // before the region, then a `begin` whose `end` is after it.  The body is
+    // one verbatim token, so without this the block depth after it was the
+    // depth before it.  Written by read_regions().
+    std::vector<BlockEdge> region_edges;
 };
 
 struct Tok {

@@ -415,7 +415,12 @@ TEST_CASE("document symbols: labelled blocks, nested classes and subroutine rang
                        "    class inner_cfg;\n"
                        "        int depth;\n"
                        "    endclass\n"
-                       "endclass\n");
+                       "endclass\n"
+                       "module outer;\n"
+                       "    module inner(input logic /* clock */ [3:0] p);\n"
+                       "        logic deep;\n"
+                       "    endmodule\n"
+                       "endmodule\n");
 
     lsDocumentSymbolParams params;
     params.textDocument.uri.raw_uri_ = uri;
@@ -460,6 +465,19 @@ TEST_CASE("document symbols: labelled blocks, nested classes and subroutine rang
         REQUIRE(holder != nullptr);
         REQUIRE(holder->children.has_value());
         CHECK(find(*holder->children, "inner_cfg") != nullptr);
+    }
+
+    SECTION("a module declared in a module is nested in the outline") {
+        const auto* outer = find(symbols, "outer");
+        REQUIRE(outer != nullptr);
+        REQUIRE(outer->children.has_value());
+        const auto* inner = find(*outer->children, "inner");
+        REQUIRE(inner != nullptr);
+        REQUIRE(inner->children.has_value());
+        CHECK(find(*inner->children, "deep") != nullptr);
+        const auto* port = find(*inner->children, "p");
+        REQUIRE(port != nullptr);
+        CHECK(port->detail.value_or("").find("clock") == std::string::npos);
     }
 }
 

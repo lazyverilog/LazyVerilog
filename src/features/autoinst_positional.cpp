@@ -1,12 +1,12 @@
-#include "../analyzer.hpp"
+#include "../design_units.hpp"
 #include "../port_order.hpp"
+#include "../string_utils.hpp"
 #include "autoinst.hpp"
 #include "instance_edit.hpp"
 
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include <slang/syntax/AllSyntax.h>
@@ -90,105 +90,23 @@ std::vector<Item> place_named(ConnectionList& list, const std::vector<PortSlot>&
 
 // ── The module ───────────────────────────────────────────────────────────────
 
-struct Declaration {
-    PortOrder order;
-    std::string path;
-};
+std::string path_of(const DesignUnits::Unit& unit) { return path_from_file_uri(unit.canonical); }
 
-std::vector<Declaration> find_declarations(const DocumentState& state, const std::string& module,
-                                           std::span<const OpenIndexShard> opened_shards,
-                                           const ProjectIndexSnapshot* project_index,
-                                           const ProjectOfPath& project_of) {
-    std::vector<Declaration> out;
-    bool declared = false; // and not only in a branch that was not taken
-    const auto add_order = [&](const PortOrder& order, const std::string& path) {
-        out.push_back({order, path});
-        declared = true;
-    };
-    const auto add_skipped = [&](const std::string& path) {
-        out.push_back({{PortOrderStatus::ConditionalModule, {}}, path});
-    };
-
-    const PortOrderReader reader(*state.tree);
-    auto visitor = makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
-        if (node.header->name.valueText() == module)
-            add_order(reader.read(node), state.normalized_path);
-        self.visitDefault(node);
-    });
-    state.tree->root().visit(visitor);
-    for (const auto& skipped : reader.skipped_modules())
-        if (skipped.name == module)
-            add_skipped(state.normalized_path);
-
-    const auto add = [&](const SyntaxIndex& index, const std::string& path) {
-        for (const auto& entry : index.modules)
-            if (entry.name == module)
-                add_order(entry.port_order, path);
-    };
-    // An open buffer answers for its file; the file's shard may be older.
-    std::unordered_set<std::string_view> open{state.normalized_path};
-    for (const auto& shard : opened_shards) {
-        if (!shard.state || !shard.index)
-            continue;
-        open.insert(shard.state->normalized_path);
-        add(*shard.index, shard.state->normalized_path);
-        for (const auto& skipped : shard.index->skipped_modules)
-            if (skipped.name == module)
-                add_skipped(shard.state->normalized_path);
-    }
-    if (project_index) {
-        const auto add_ref = [&](const ProjectIndexModuleRef& ref) {
-            const auto& path = project_index->module_path(ref);
-            if (ref.shard && !open.contains(path))
-                add(*ref.shard, path);
-        };
-        const auto others = project_index->module_duplicates.find(module);
-        if (others != project_index->module_duplicates.end()) {
-            for (const auto& ref : others->second)
-                add_ref(ref);
-        } else if (const auto it = project_index->module_by_name.find(module);
-                   it != project_index->module_by_name.end()) {
-            add_ref(it->second);
-        }
-        if (const auto it = project_index->skipped_module_paths.find(module);
-            it != project_index->skipped_module_paths.end())
-            for (const auto& path : it->second)
-                if (!open.contains(path))
-                    add_skipped(path);
-    }
-    if (!declared)
-        return {};
-
-    // Another project's module of the same name is another module.  As for
-    // references, a file in no project may be meant, and so may every one of
-    // them when this project declares none.
-    const auto asking = project_of(state.normalized_path);
-    if (!asking.empty()) {
-        const auto foreign = std::stable_partition(out.begin(), out.end(), [&](const auto& d) {
-            const auto project = project_of(d.path);
-            return project.empty() || project == asking;
-        });
-        if (foreign != out.begin())
-            out.erase(foreign, out.end());
-    }
-    return out;
-}
-
-std::string file_name(const std::string& path) {
-    return std::filesystem::path(path).filename().string();
+std::string file_name(const DesignUnits::Unit& unit) {
+    return std::filesystem::path(path_of(unit)).filename().string();
 }
 
 /// The one port list every declaration agrees on.
-const std::vector<PortSlot>& agreed_slots(const std::vector<Declaration>& declarations) {
+const std::vector<PortSlot>& agreed_slots(const std::vector<DesignUnits::Unit>& declarations) {
     for (const auto& declaration : declarations) {
-        const auto in = " (" + file_name(declaration.path) + ")";
-        switch (declaration.order.status) {
+        const auto in = " (" + file_name(declaration) + ")";
+        if (!declaration.module)
+            throw Refusal{"an `ifdef selects between declarations of it" + in};
+        switch (declaration.module->port_order.status) {
             case PortOrderStatus::Known:
                 break;
             case PortOrderStatus::ConditionalPorts:
                 throw Refusal{"its port list depends on an `ifdef" + in};
-            case PortOrderStatus::ConditionalModule:
-                throw Refusal{"an `ifdef selects between declarations of it" + in};
             case PortOrderStatus::IncludedPorts:
                 throw Refusal{"its port list includes another file" + in};
             case PortOrderStatus::MacroPorts:
@@ -205,28 +123,25 @@ const std::vector<PortSlot>& agreed_slots(const std::vector<Declaration>& declar
     }
     const auto& first = declarations.front();
     for (const auto& other : declarations) {
-        if (other.order == first.order)
+        if (other.module->port_order == first.module->port_order)
             continue;
-        const bool same_name = file_name(first.path) == file_name(other.path);
+        const bool same_name = file_name(first) == file_name(other);
         throw Refusal{"it is declared with different ports in " +
-                      (same_name ? first.path : file_name(first.path)) + " and " +
-                      (same_name ? other.path : file_name(other.path))};
+                      (same_name ? path_of(first) : file_name(first)) + " and " +
+                      (same_name ? path_of(other) : file_name(other))};
     }
-    return first.order.slots;
+    return first.module->port_order.slots;
 }
 
 } // namespace
 
 std::optional<AutoinstEdit> autoinst_positional(const DocumentState& state, int line, int col,
-                                                std::span<const OpenIndexShard> opened_shards,
-                                                const ProjectIndexSnapshot* project_index,
-                                                const ProjectOfPath& project_of) {
+                                                DesignUnits& units) {
     const auto doc = Document::of(state);
     const auto selection = doc ? instance_at(*doc, *state.tree, line, col) : std::nullopt;
     if (!selection)
         return std::nullopt;
-    const auto declarations = find_declarations(state, selection->module_name, opened_shards,
-                                                project_index, project_of);
+    const auto declarations = units.declarations(selection->module_name);
     if (declarations.empty())
         return std::nullopt;
 

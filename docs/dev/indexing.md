@@ -544,6 +544,9 @@ DesignUnits units(analyzer, state);
 const auto* unit = units.find(name); // null when nothing declares it
 ```
 
+A module declared inside another is in its file's index too, with the one it stands in as
+`ModuleEntry::enclosing`. Only that file can name it, so the project index leaves it out.
+
 `module_by_name` still holds one declaration per name.  Names with more than one
 also appear in `module_duplicates`. `DesignUnits` leaves the choice to
 `names::nearest_units()`, as the resolver does for go-to-definition, so every feature means

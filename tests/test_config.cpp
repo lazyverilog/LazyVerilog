@@ -92,7 +92,7 @@ severity = "fatal"
     CHECK(has("[fromat]: unknown section, ignored"));
     CHECK(has("[format].indnet_size: unknown key, ignored"));
     CHECK(has("[format.statment]: unknown section, ignored"));
-    CHECK(has("[lint.instance].severity: invalid severity \"fatal\""));
+    CHECK(has("[lint.instance].severity: invalid value \"fatal\""));
     CHECK(errs.size() == 7);
     CHECK(warning.find("indnet_size") != std::string::npos);
 }
@@ -153,6 +153,42 @@ layout = "hanging"
     CHECK(has("[format.function_call].arg_count: unknown key, ignored (line 4)"));
     CHECK(has("[format.function_call].break_policy: invalid value \"always\" (must be one of: \"auto\" \"never\")"));
     CHECK(errs.size() == 2);
+}
+
+TEST_CASE("config: a value outside its list is reported and the default kept", "[config]") {
+    auto dir = make_temp_toml(R"(
+[format.spacing]
+binary_operator_spacing = "zzz"
+
+[format.function_call]
+layout = "zzz"
+)");
+    ConfigWarning warning;
+    const Config cfg = load_config(dir, nullptr, &warning);
+    const Config defaults;
+    CHECK(cfg.format.spacing.binary_operator_spacing ==
+          defaults.format.spacing.binary_operator_spacing);
+    CHECK(cfg.format.function_call.layout == defaults.format.function_call.layout);
+    CHECK(warning.validation_errors.size() == 2);
+}
+
+TEST_CASE("config: a pattern that does not compile is reported and the default kept",
+          "[config]") {
+    auto dir = make_temp_toml(R"(
+[lint.naming]
+module_pattern = "("
+
+[autoff]
+register_pattern = "_q$"
+)");
+    ConfigWarning warning;
+    const Config cfg = load_config(dir, nullptr, &warning);
+    CHECK(cfg.lint.naming.module_pattern == Config{}.lint.naming.module_pattern);
+    CHECK(cfg.autoff.register_pattern == "_q$");
+    REQUIRE(warning.validation_errors.size() == 1);
+    CHECK(warning.validation_errors[0].find(
+              "[lint.naming].module_pattern: not a valid regular expression: \"(\"") !=
+          std::string::npos);
 }
 
 TEST_CASE("config: parse all sections correctly", "[config]") {

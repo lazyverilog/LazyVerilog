@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,6 +25,9 @@ class DesignUnits {
         std::shared_ptr<const SyntaxIndex> index;
         std::string uri;       ///< as the editor has it, when it is open
         std::string canonical; ///< without symlinks: as the index has it
+
+        /// The file that writes what @p id says: this one, or one it `include`s.
+        std::string written_in(SourceFileID id) const;
     };
     struct Unit : File { ///< of the file that declares it
         const ModuleEntry* module{nullptr};
@@ -39,6 +43,11 @@ class DesignUnits {
     /// when that is of several projects, or of none, it is read as one of this file's.
     const Unit* find(const std::string& name, const File& file);
 
+    /// Every declaration of @p name this file can mean, for a feature that must not guess
+    /// between them: those of other projects only when there is no other.  @c module is
+    /// null where only a branch that is not taken has one.  Empty when none is taken.
+    std::vector<Unit> declarations(const std::string& name);
+
     /// The files of the design, each once: the open ones, headers, the others, by path.
     /// All there are but those of other projects only.
     std::vector<File> files();
@@ -47,6 +56,7 @@ class DesignUnits {
     void gather();
     std::optional<Unit> look_up(const std::string& name);
     std::optional<Unit> nearest(const std::string& name, const std::string& here);
+    std::span<const ProjectIndexModuleRef> published(const std::string& name) const;
     std::vector<std::string_view> projects_of(const std::string& canonical) const;
 
     const Analyzer& analyzer_;

@@ -7,6 +7,7 @@
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
 #include "syntax_index_shared.hpp"
+#include "name_resolver.hpp"
 #include "quiet_text.hpp"
 #include "string_utils.hpp"
 #include "diagnostic_code.hpp"
@@ -1046,8 +1047,7 @@ struct IncluderCandidate : IncluderFile {
 
 /// The macro names @p text uses and defines, by a token scan with no parse:
 /// `name, `ifdef/`ifndef/`elsif name, and `name`` (a paste, whose full name is
-/// only known at expansion) as a prefix.  Comments are not skipped; a name
-/// written in one only costs an extra macro.
+/// only known at expansion) as a prefix.
 struct MacroNameScan {
     std::set<std::string, std::less<>> uses;
     std::set<std::string, std::less<>> prefixes;
@@ -1082,10 +1082,20 @@ static void scan_macro_names(std::string_view text, MacroNameScan& scan) {
     size_t first_closed_at = std::string_view::npos;
     size_t last_directive = 0;
     bool seen_directive = false;
-    for (auto at = text.find('`'); at != std::string_view::npos; at = text.find('`', at + 1)) {
-        const auto name = ident_at(at + 1);
-        if (name.empty())
+    for (size_t at = 0; (at = text.find_first_of("`\"/", at)) != std::string_view::npos;) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
             continue;
+        }
+        if (text.compare(at, 2, "`\"") == 0) { // its macros are expanded, unlike a string's
+            at += 2;
+            continue;
+        }
+        const auto name = text[at] == '`' ? ident_at(at + 1) : std::string_view{};
+        if (name.empty()) {
+            ++at;
+            continue;
+        }
         const size_t end = at + 1 + name.size();
         const auto arg_at = text.find_first_not_of(" \t", end);
         const auto arg = arg_at == std::string_view::npos ? std::string_view{} : ident_at(arg_at);
@@ -1122,7 +1132,7 @@ static void scan_macro_names(std::string_view text, MacroNameScan& scan) {
         }
         seen_directive = true;
         last_directive = at;
-        at = end - 1;
+        at = end;
     }
     // Frame 0 is the guard when it is the first directive and its `endif the last.
     if (first_is_guard_candidate && first_closed_at == last_directive)
@@ -2635,11 +2645,6 @@ static std::optional<IdentifierSpan> extract_ident_span(std::string_view src, in
                           lsp_column_from_byte_offset(src, ls, end)};
 }
 
-static std::string extract_ident(std::string_view src, int line, int col) {
-    auto span = extract_ident_span(src, line, col);
-    return span ? span->text : std::string{};
-}
-
 // @p ident_start_col is an LSP column, matching what extract_ident_span() and
 // identifier_at() report; it becomes a byte offset here and nowhere else.
 static bool is_backtick_identifier(std::string_view src, int line, int ident_start_col) {
@@ -2832,21 +2837,6 @@ macro_definition_in_effect_at(const slang::syntax::SyntaxTree& tree, int line, i
     return nullptr;
 }
 
-/// `` `define `` of @p name recorded in a shard, of a file that has no live tree.
-static std::optional<MacroDefinition>
-find_macro_definition(const SyntaxIndex& index, const std::string& uri, const std::string& name) {
-    for (const auto& macro : index.macros) {
-        if (macro.name != name || macro.line <= 0)
-            continue;
-        const auto actual_uri = index.source_uri(macro.file_id);
-        const int line = to_lsp_line(macro.line);
-        return MacroDefinition{Location{actual_uri.empty() ? uri : actual_uri, line, macro.col,
-                                        line, macro.col + lsp_column_width(macro.name)},
-                               macro.body};
-    }
-    return std::nullopt;
-}
-
 static slang::SourceRange visible_range_for_token(const slang::SourceManager& sm,
                                                   const slang::parsing::Token& token) {
     // Macro *argument* tokens are text the user typed at the call site, so they
@@ -2980,72 +2970,53 @@ std::optional<IdentifierAtPosition> macro_text_word_at(const DocumentState& stat
 
 static std::optional<Location> include_target_at(const DocumentState& state, int line);
 
-/// The first candidate in @p ranked that answers @p probe, skipping @p skip_uri.
-///
-/// @p ranked arrives nearest-first (see by_path_proximity()), and that ordering
-/// is the whole cross-project answer: SystemVerilog's module and package
-/// namespaces are flat and global while this index is a union across every open
-/// project, so which candidate is met first is what decides which project a name
-/// resolves into.  @p probe decides what counts as an answer; the search is not
-/// its business.
-///
-/// One function rather than a loop per caller, because the order is the part
-/// that has to be right, and a scan that spells its own loop is a scan that can
-/// be written without it -- which is how the defect came to be in nine places at
-/// once, and how two of them came to be byte-identical copies of each other.
-template <typename Info, typename Probe>
-static auto first_ranked_answer(std::span<const Info* const> ranked, const std::string* skip_uri,
-                                Probe&& probe) {
-    decltype(probe(std::declval<const Info&>())) found{};
-    for (const auto* extra : ranked) {
-        if (skip_uri && extra->uri == *skip_uri)
-            continue;
-        if ((found = probe(*extra)))
-            break;
-    }
-    return found;
-}
-
-/// @copydoc first_ranked_answer
-///
-/// Macros and subroutine arguments are preprocessor- and body-level facts that
-/// the compact shards do not carry, so probes in this form answer from live
-/// syntax trees and therefore see open buffers only.
-template <typename Probe>
-static auto first_ranked_tree_answer(std::span<const ExtraFileInfo* const> ranked,
-                                     const std::string* skip_uri, Probe&& probe) {
-    return first_ranked_answer<ExtraFileInfo>(ranked, skip_uri, [&](const ExtraFileInfo& extra) {
-        using Result = decltype(probe(*extra.state->tree, extra.uri));
-        if (!extra.state || !extra.state->tree)
-            return Result{};
-        return probe(*extra.state->tree, extra.uri);
-    });
-}
-
 /// The definition of the macro @p name, written at that place of @p state: the one in
-/// effect there, else the last of this tree, of an open buffer, of a closed file.
+/// effect there, else the last of this tree, else the last of the nearest file of
+/// @p others that has one, which the resolver expands as well.
 static std::optional<MacroDefinition>
 macro_definition(const DocumentState& state, const std::string& uri,
-                 const IdentifierAtPosition& name, std::span<const ExtraFileInfo* const> ranked) {
+                 const IdentifierAtPosition& name, std::span<const ExtraFileInfo* const> others,
+                 const ProjectParseInputs& inputs) {
     const auto& tree = *state.tree;
     const auto& sm = tree.sourceManager();
     if (const auto* macro = macro_definition_in_effect_at(tree, name.line, name.col))
         return macro_definition_of(sm, uri, *macro);
     if (const auto* macro = find_macro_define(tree, name.name))
         return macro_definition_of(sm, uri, *macro);
-    if (auto found = first_ranked_tree_answer(
-            ranked, &uri,
-            [&](const slang::syntax::SyntaxTree& other,
-                const std::string& other_uri) -> std::optional<MacroDefinition> {
-                if (const auto* macro = find_macro_define(other, name.name))
-                    return macro_definition_of(other.sourceManager(), other_uri, *macro);
-                return std::nullopt;
-            }))
-        return found;
-    if (auto found = first_ranked_answer<ExtraFileInfo>(ranked, &uri, [&](const auto& extra) {
-            return find_macro_definition(extra.index_ref(), extra.uri, name.name);
-        }))
-        return found;
+
+    const auto file_of = [&](std::string at) {
+        const auto projects = inputs.projects_listing(at);
+        return names::File{.uri = std::move(at),
+                           .graph = nullptr,
+                           .projects = {projects.begin(), projects.end()}};
+    };
+    const auto here = file_of(uri_from_path(state.normalized_path));
+    const MacroEntry* found = nullptr;
+    names::File from;
+    for (const auto* other : others) {
+        if (other->uri == uri)
+            continue;
+        // The shard of an open file is behind its buffer.
+        const auto& index = other->state && other->state->tree ? get_dynamic_index(*other->state)
+                                                               : other->index_ref();
+        for (const auto& macro : index.macros) {
+            if (macro.name != name.name || macro.line <= 0)
+                continue;
+            auto at = index.source_uri(macro.file_id);
+            auto file = file_of(at.empty() ? other->uri : std::move(at));
+            if (!found || here.is_nearer(file, from) ||
+                (file.uri == from.uri && macro.line > found->line)) {
+                found = &macro;
+                from = std::move(file);
+            }
+        }
+    }
+    if (found) {
+        const int line = to_lsp_line(found->line);
+        return MacroDefinition{Location{from.uri, line, found->col, line,
+                                        found->col + lsp_column_width(found->name)},
+                               found->body};
+    }
     if (std::ranges::any_of(tree.getDefinedMacros(), [&](const auto* macro) {
             return macro && macro->name.valueText() == name.name;
         }))
@@ -3070,16 +3041,12 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
     if (!state || !state->tree)
         return std::nullopt;
 
-    const auto ident = extract_ident(state->text, line, col);
-    if (ident.empty())
-        return std::nullopt;
-
     const auto written = name_in_state(*state, uri, line, col);
-    const auto extra_files = ranked_extra_files(*state);
     if (written && is_macro_name(*state, *written)) {
-        const auto macro = macro_definition(*state, uri, *written, *extra_files);
+        const auto macro =
+            macro_definition(*state, uri, *written, *ranked_extra_files(*state), *parse_inputs());
         if (!macro)
-            return SymbolInfo{.name = ident, .kind = "unknown", .line = line, .col = col};
+            return std::nullopt;
         return SymbolInfo{.name = written->name,
                           .kind = "macro",
                           .detail = macro->body.empty() ? "(empty)" : macro->body,
@@ -3102,7 +3069,7 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
                           .col = col};
     }
 
-    return SymbolInfo{.name = ident, .kind = "unknown", .line = line, .col = col};
+    return std::nullopt;
 }
 
 /// The Identifier token at a place; see identifier_token_at().
@@ -3300,7 +3267,8 @@ std::optional<Location> Analyzer::definition_of(const std::string& uri, int line
     const auto name = name_in_state(*state, uri, line, col);
     std::optional<Location> result;
     if (name && is_macro_name(*state, *name)) {
-        if (auto macro = macro_definition(*state, uri, *name, *ranked_extra_files(*state)))
+        if (auto macro = macro_definition(*state, uri, *name, *ranked_extra_files(*state),
+                                          *parse_inputs()))
             result = std::move(macro->at);
     } else if (name) {
         if (auto declaration = declaration_of(state, *name))
@@ -5764,6 +5732,8 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
         // more.  Which one a file means is for DesignUnits to say.
         for (size_t i = 0; i < index.modules.size(); ++i) {
             const auto& module = index.modules[i];
+            if (!module.enclosing.empty())
+                continue; // no other file can name it
             ProjectIndexModuleRef ref{
                 .shard = shard.index,
                 .module_index = i,

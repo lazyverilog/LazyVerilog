@@ -1,5 +1,7 @@
 #include "module_facts.hpp"
 
+#include "syntax_index_shared.hpp"
+
 #include <slang/parsing/Token.h>
 #include <slang/parsing/TokenKind.h>
 #include <slang/syntax/AllSyntax.h>
@@ -61,25 +63,48 @@ void add_edges(const EventExpressionSyntax& event, Clocking& out) {
     }
 }
 
+/// What a module declares, with the packed dimensions.
+using Signals = std::unordered_map<Name, std::string>;
+
 /// How often each name is read or written under a node.
-struct Occurrences : SyntaxVisitor<Occurrences> {
+struct Occurrences {
     std::unordered_map<Name, int> count;
 
-    void handle(const IdentifierNameSyntax& node) { ++count[node.identifier.valueText()]; }
-    void handle(const IdentifierSelectNameSyntax& node) {
-        ++count[node.identifier.valueText()];
-        visitDefault(node);
-    }
-    void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
     int of(Name name) const {
         const auto it = count.find(name);
         return it == count.end() ? 0 : it->second;
     }
 };
 
+struct OccurrenceReader : SyntaxVisitor<OccurrenceReader> {
+    const Signals& signals;
+    Occurrences out;
+
+    explicit OccurrenceReader(const Signals& signals) : signals(signals) {}
+
+    void handle(const IdentifierNameSyntax& node) { ++out.count[node.identifier.valueText()]; }
+    void handle(const IdentifierSelectNameSyntax& node) {
+        ++out.count[node.identifier.valueText()];
+        visitDefault(node);
+    }
+    void handle(const ScopedNameSyntax& node) {
+        node.left->visit(*this);
+        // `cfg.s1` of a struct is no `s1`; that of a generate block may be.
+        if (!signals.contains(root_name(*node.left)))
+            node.right->visit(*this);
+        else if (const auto* member = node.right->as_if<IdentifierSelectNameSyntax>())
+            visitDefault(*member);
+    }
+    void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
+};
+
 struct Assignment {
     const ExpressionSyntax* left{nullptr};
+    /// What the target gets, whole: null where that is worked out from it.
     const ExpressionSyntax* right{nullptr};
+    const ExpressionSyntax* added{nullptr}; ///< `b` of `a += b`
+    bool updates{false};                    ///< `a += b`, `a++`: `right` is null
+    bool counts_up{false};
     int process{-1}; ///< index into ModuleScan::clocked, -1 for combinational
     bool nonblocking{false};
     std::string conditions; ///< the `if`, `case` and loop heads around it
@@ -116,11 +141,23 @@ struct AssignmentReader : SyntaxVisitor<AssignmentReader> {
     }
     void handle(const ForLoopStatementSyntax& node) { under("for", *node.statement); }
     void handle(const ForeachLoopStatementSyntax& node) { under("foreach", *node.statement); }
-    void handle(const BinaryExpressionSyntax& node) {
-        if (node.kind == SyntaxKind::AssignmentExpression ||
-            node.kind == SyntaxKind::NonblockingAssignmentExpression)
-            out.push_back({strip_parens(node.left), strip_parens(node.right), process,
-                           node.kind == SyntaxKind::NonblockingAssignmentExpression, conditions});
+    void handle(const BinaryExpressionSyntax& node) { add(node); }
+    void handle(const PrefixUnaryExpressionSyntax& node) { add(node); }
+    void handle(const PostfixUnaryExpressionSyntax& node) { add(node); }
+
+    void add(const ExpressionSyntax& node) {
+        const auto written = written_assignment(node);
+        if (!written)
+            return;
+        const auto* value = strip_parens(written->value);
+        out.push_back({.left = strip_parens(written->target),
+                       .right = written->updates ? nullptr : value,
+                       .added = written->updates ? value : nullptr,
+                       .updates = written->updates,
+                       .counts_up = written->adds,
+                       .process = process,
+                       .nonblocking = written->nonblocking,
+                       .conditions = conditions});
     }
 };
 
@@ -134,7 +171,7 @@ struct ClockedBlock {
 /// block declares again means two things, so nothing is claimed about it.
 struct ModuleScan {
     ScopeNames scopes;
-    std::unordered_map<Name, std::string> dimensions; ///< packed; of ports and variables
+    Signals dimensions; ///< packed; of ports and variables
     std::unordered_set<Name> ports;
     std::unordered_set<Name> arrays;
     std::unordered_set<Name> twice;
@@ -256,7 +293,7 @@ struct ModuleScan {
                     const auto* right = strip_parens(assign->right);
                     if (const auto name = plain_identifier(left); !name.empty())
                         add_assign(name, right);
-                    assignments.push_back({left, right, -1, false, {}});
+                    assignments.push_back({.left = left, .right = right, .conditions = {}});
                 }
                 return;
             case SyntaxKind::AlwaysFFBlock:
@@ -310,12 +347,12 @@ struct ModuleScan {
         if (clocking.clock)
             entry.clock = plain_identifier(clocking.clock->expr);
         if (clocking.body) {
-            clocking.body->visit(entry.in_reset);
-            Occurrences running;
-            if (clocking.running)
-                clocking.running->visit(running);
-            for (const auto& [name, count] : running.count)
-                entry.in_reset.count[name] -= count;
+            entry.in_reset = occurrences(*clocking.body);
+            if (clocking.running) {
+                const auto running = occurrences(*clocking.running);
+                for (const auto& [name, count] : running.count)
+                    entry.in_reset.count[name] -= count;
+            }
         }
         entry.clocking = std::move(clocking);
         clocked.push_back(std::move(entry));
@@ -327,8 +364,7 @@ struct ModuleScan {
             auto& names = connected.emplace_back();
             int position = 0;
             for (const auto* connection : instance->connections) {
-                Occurrences used;
-                connection->visit(used);
+                const auto used = occurrences(*connection);
                 for (const auto& [name, count] : used.count)
                     names.push_back(name);
                 if (const auto* named = connection->as_if<NamedPortConnectionSyntax>()) {
@@ -348,6 +384,28 @@ struct ModuleScan {
                 }
             }
         }
+    }
+
+    Occurrences occurrences(const SyntaxNode& node) const {
+        OccurrenceReader reader(dimensions);
+        node.visit(reader);
+        return std::move(reader.out);
+    }
+    /// The same of every member of @p module.
+    Occurrences occurrences_in(const ModuleDeclarationSyntax& module) const {
+        OccurrenceReader reader(dimensions);
+        for (const auto* member : module.members)
+            member->visit(reader);
+        return std::move(reader.out);
+    }
+    /// What @p assignment is worked out from.
+    Occurrences sources(const Assignment& assignment) const {
+        OccurrenceReader reader(dimensions);
+        for (const auto* expr : {assignment.right, assignment.added,
+                                 assignment.updates ? assignment.left : nullptr})
+            if (expr)
+                expr->visit(reader);
+        return std::move(reader.out);
     }
 
     /// @p name behind the whole-signal assigns that lead to it.
@@ -415,8 +473,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
     std::vector<FlopChainFact> out;
     std::unordered_map<Name, int> driven; // assignments outside reset
     for (const auto& assignment : scan.assignments) {
-        Occurrences left;
-        assignment.left->visit(left);
+        const auto left = scan.occurrences(*assignment.left);
         for (const auto& [name, count] : left.count)
             driven[name] += count;
     }
@@ -488,7 +545,8 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 add_step(to, from);
                 continue;
             }
-            const auto* sources = assignment.right->as_if<ConcatenationExpressionSyntax>();
+            const auto* sources =
+                assignment.right ? assignment.right->as_if<ConcatenationExpressionSyntax>() : nullptr;
             if (!sources)
                 continue;
             if (const auto* targets = assignment.left->as_if<ConcatenationExpressionSyntax>()) {
@@ -612,7 +670,8 @@ private:
     }
     bool registered(Name name) const {
         return std::any_of(scan_.assignments.begin(), scan_.assignments.end(), [&](const auto& a) {
-            return a.process >= 0 && a.nonblocking && plain_identifier(a.left) == name;
+            return a.process >= 0 && (a.nonblocking || a.updates) &&
+                   plain_identifier(a.left) == name;
         });
     }
     const ExpressionSyntax* only_comb(Name name) const {
@@ -625,6 +684,14 @@ private:
             found = assignment.right;
         }
         return found;
+    }
+
+    /// What a pointer steps by: nothing for a constant, and for that of `w++`.
+    static std::string step_text(const ExpressionSyntax* step) {
+        step = strip_parens(step);
+        const bool constant = !step || step->kind == SyntaxKind::IntegerLiteralExpression ||
+                              step->kind == SyntaxKind::IntegerVectorExpression;
+        return constant ? std::string{} : compact_text(*step);
     }
 
     /// Adds to @p when the condition under which @p assignment is `name + 1`.
@@ -652,22 +719,32 @@ private:
                     visit_operands(node, *this);
                     return;
                 }
-                const auto* step = strip_parens(first->right);
-                const bool constant = step && (step->kind == SyntaxKind::IntegerLiteralExpression ||
-                                               step->kind == SyntaxKind::IntegerVectorExpression);
-                found = choice + (constant ? "" : compact_text(*step));
+                found = choice + step_text(first->right);
                 for (auto it = chain.rbegin() + 1; it != chain.rend(); ++it)
                     (*it)->right->visit(*this);
             }
         } finder;
         finder.name = name;
-        assignment.right->visit(finder);
+        if (assignment.right)
+            assignment.right->visit(finder);
+        else if (assignment.counts_up && plain_identifier(assignment.left) == name)
+            finder.found = step_text(assignment.added);
         if (finder.found)
             when += assignment.conditions + *finder.found;
     }
 
     const ModuleScan& scan_;
 };
+
+/// The names @p target writes, whole or in part.
+std::vector<Name> target_names(const ExpressionSyntax& target) {
+    std::vector<Name> out;
+    for_each_target(target, [&](const ExpressionSyntax& place) {
+        if (const auto name = root_name(place); !name.empty())
+            out.push_back(name);
+    });
+    return out;
+}
 
 /// Whether the module works out how far two pointers are apart: something that
 /// comes from one is compared with or subtracted from something that comes from
@@ -681,27 +758,14 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
             clocks.insert(plain_identifier(edge.expr));
     std::unordered_map<Name, std::vector<Name>> leads_to;
     for (const auto& assignment : scan.assignments) {
-        std::vector<Name> targets;
-        const std::function<void(const ExpressionSyntax*)> add = [&](const ExpressionSyntax* expr) {
-            expr = strip_parens(expr);
-            if (const auto name = plain_identifier(expr); !name.empty())
-                targets.push_back(name);
-            else if (const auto* select = expr->as_if<IdentifierSelectNameSyntax>())
-                targets.push_back(select->identifier.valueText());
-            else if (const auto* list = expr->as_if<ConcatenationExpressionSyntax>())
-                for (const auto* part : list->expressions)
-                    add(part);
-        };
-        add(assignment.left);
-        Occurrences used;
-        assignment.right->visit(used);
+        const auto targets = target_names(*assignment.left);
+        const auto used = scan.sources(assignment);
         for (const auto& [name, count] : used.count)
             for (const auto target : targets)
                 leads_to[name].push_back(target);
     }
     for (const auto& [target, value] : scan.net_values) {
-        Occurrences used;
-        value->visit(used);
+        const auto used = scan.occurrences(*value);
         for (const auto& [name, count] : used.count)
             leads_to[name].push_back(target);
     }
@@ -731,8 +795,10 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
     };
 
     struct Finder : SyntaxVisitor<Finder> {
+        const ModuleScan& scan;
         std::unordered_set<Name> from_write, from_read, up, down;
         bool met{false};
+        explicit Finder(const ModuleScan& scan) : scan(scan) {}
         static bool any(const Occurrences& names, const std::unordered_set<Name>& set) {
             return std::any_of(names.count.begin(), names.count.end(),
                                [&](const auto& entry) { return set.contains(entry.first); });
@@ -746,8 +812,7 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
                 std::vector<Name> to_up, to_down;
                 bool writes = false, reads = false;
                 const auto add = [&](const ExpressionSyntax& operand) {
-                    Occurrences names;
-                    operand.visit(names);
+                    const auto names = scan.occurrences(operand);
                     for (const auto& [name, count] : names.count) {
                         if (!left.count.try_emplace(name, count).second)
                             continue;
@@ -768,15 +833,32 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
                         to_down.clear();
                     }
                     if (compares(kind)) {
-                        Occurrences right;
-                        (*it)->right->visit(right);
+                        const auto right = scan.occurrences(*(*it)->right);
                         met = met || (writes && any(right, from_read)) ||
                               (reads && any(right, from_write));
                     }
                     add(*(*it)->right);
                 }
             }
+            count(node);
             visit_operands(node, *this);
+        }
+        void handle(const PrefixUnaryExpressionSyntax& node) {
+            count(node);
+            visitDefault(node);
+        }
+        void handle(const PostfixUnaryExpressionSyntax& node) {
+            count(node);
+            visitDefault(node);
+        }
+        /// `n++` and `n -= 1` count as `n + 1` and `n - 1` do.
+        void count(const ExpressionSyntax& node) {
+            if (const auto written = written_assignment(node); written && written->updates) {
+                if (written->adds)
+                    up.insert(root_name(*written->target));
+                if (written->subtracts)
+                    down.insert(root_name(*written->target));
+            }
         }
         static bool compares(SyntaxKind kind) {
             switch (kind) {
@@ -792,7 +874,7 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
                 default: return false;
             }
         }
-    } finder;
+    } finder(scan);
     finder.from_write = reached(write);
     finder.from_read = reached(read);
     for (const auto* member : module.members)
@@ -829,9 +911,7 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
             at = std::max(end, at + 1);
         }
     };
-    const auto read_from = [&](const ExpressionSyntax& value, Uses& uses) {
-        Occurrences used;
-        value.visit(used);
+    const auto read_from = [&](const Occurrences& used, Uses& uses) {
         for (const auto& [name, count] : used.count) {
             uses.from.insert(name);
             uses.reads_memory = uses.reads_memory || memory.contains(name);
@@ -839,26 +919,14 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
     };
     std::vector<Uses> all;
     for (const auto& assignment : scan.assignments) {
-        Uses uses{.targets = {}, .from = {}, .assignment = &assignment};
-        const std::function<void(const ExpressionSyntax*)> add = [&](const ExpressionSyntax* expr) {
-            expr = strip_parens(expr);
-            if (const auto name = plain_identifier(expr); !name.empty())
-                uses.targets.push_back(name);
-            else if (const auto* select = expr->as_if<IdentifierSelectNameSyntax>())
-                uses.targets.push_back(select->identifier.valueText());
-            else if (const auto* scoped = expr->as_if<ScopedNameSyntax>())
-                add(scoped->left);
-            else if (const auto* list = expr->as_if<ConcatenationExpressionSyntax>())
-                for (const auto* part : list->expressions)
-                    add(part);
-        };
-        add(assignment.left);
-        read_from(*assignment.right, uses);
+        Uses uses{
+            .targets = target_names(*assignment.left), .from = {}, .assignment = &assignment};
+        read_from(scan.sources(assignment), uses);
         all.push_back(std::move(uses));
     }
     for (const auto& [target, value] : scan.net_values) {
         Uses uses{.targets = {target}, .from = {}, .assignment = nullptr};
-        read_from(*value, uses);
+        read_from(scan.occurrences(*value), uses);
         all.push_back(std::move(uses));
     }
 
@@ -986,7 +1054,9 @@ ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& m
             else
                 entry.other = true;
         }
-        assignment.right->visit(reader);
+        for (const auto* value : {assignment.right, assignment.added})
+            if (value)
+                value->visit(reader);
     }
 
     const PointerFinder pointers(scan);
@@ -1074,6 +1144,86 @@ bool is_assignment(SyntaxKind kind) {
     }
 }
 
+std::optional<WrittenAssignment> written_assignment(const SyntaxNode& node) {
+    if (const auto* binary = node.as_if<BinaryExpressionSyntax>(); binary && is_assignment(node.kind)) {
+        const ExpressionSyntax* value = binary->right;
+        if (const auto* delayed = value->as_if<TimingControlExpressionSyntax>())
+            value = delayed->expr;
+        const bool nonblocking = node.kind == SyntaxKind::NonblockingAssignmentExpression;
+        return WrittenAssignment{.target = binary->left,
+                                 .value = value,
+                                 .nonblocking = nonblocking,
+                                 .updates = !nonblocking && node.kind != SyntaxKind::AssignmentExpression,
+                                 .adds = node.kind == SyntaxKind::AddAssignmentExpression,
+                                 .subtracts = node.kind == SyntaxKind::SubtractAssignmentExpression};
+    }
+    const bool adds = node.kind == SyntaxKind::UnaryPreincrementExpression ||
+                      node.kind == SyntaxKind::PostincrementExpression;
+    const bool subtracts = node.kind == SyntaxKind::UnaryPredecrementExpression ||
+                           node.kind == SyntaxKind::PostdecrementExpression;
+    if (!adds && !subtracts)
+        return std::nullopt;
+    const auto* before = node.as_if<PrefixUnaryExpressionSyntax>();
+    return WrittenAssignment{
+        .target = before ? before->operand : node.as<PostfixUnaryExpressionSyntax>().operand,
+        .value = nullptr,
+        .updates = true,
+        .adds = adds,
+        .subtracts = subtracts};
+}
+
+void for_each_target(const ExpressionSyntax& target,
+                     const std::function<void(const ExpressionSyntax&)>& write,
+                     const std::function<void(const SyntaxNode&)>& read) {
+    const auto each = [&](const ExpressionSyntax& part) { for_each_target(part, write, read); };
+    if (const auto* paren = target.as_if<ParenthesizedExpressionSyntax>()) {
+        each(*paren->expression);
+    } else if (const auto* list = target.as_if<ConcatenationExpressionSyntax>()) {
+        for (const auto* part : list->expressions)
+            each(*part);
+    } else if (const auto* stream = target.as_if<StreamingConcatenationExpressionSyntax>()) {
+        for (const auto* part : stream->expressions) {
+            each(*part->expression);
+            if (part->withRange && read)
+                read(*part->withRange);
+        }
+    } else if (const auto* pattern = target.as_if<AssignmentPatternExpressionSyntax>()) {
+        if (const auto* items = pattern->pattern->as_if<SimpleAssignmentPatternSyntax>())
+            for (const auto* part : items->items)
+                each(*part);
+        else if (const auto* keyed = pattern->pattern->as_if<StructuredAssignmentPatternSyntax>())
+            for (const auto* item : keyed->items)
+                each(*item->expr);
+    } else {
+        write(target);
+    }
+}
+
+std::string_view root_name(const ExpressionSyntax& place) {
+    const auto* at = &place;
+    for (;;) {
+        if (const auto* name = at->as_if<IdentifierNameSyntax>())
+            return name->identifier.valueText();
+        if (const auto* select = at->as_if<IdentifierSelectNameSyntax>())
+            return select->identifier.valueText();
+        if (const auto* element = at->as_if<ElementSelectExpressionSyntax>())
+            at = element->left;
+        else if (const auto* member = at->as_if<MemberAccessExpressionSyntax>())
+            at = member->left;
+        else if (const auto* scoped = at->as_if<ScopedNameSyntax>())
+            at = scoped->left;
+        else
+            return {};
+    }
+}
+
+bool asks_about_type(std::string_view system_function) {
+    static constexpr std::string_view names[] = {
+        "$bits", "$size",     "$left",      "$right",      "$low",                "$high",
+        "$typename", "$increment", "$dimensions", "$unpacked_dimensions", "$isunbounded"};
+    return std::ranges::find(names, system_function) != std::end(names);
+}
+
 std::vector<const BinaryExpressionSyntax*> operator_chain(const ExpressionSyntax& expr) {
     std::vector<const BinaryExpressionSyntax*> out;
     const auto* node = expr.as_if<BinaryExpressionSyntax>();
@@ -1082,12 +1232,6 @@ std::vector<const BinaryExpressionSyntax*> operator_chain(const ExpressionSyntax
         node = node->left->as_if<BinaryExpressionSyntax>();
     }
     return out;
-}
-
-const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
-    while (const auto* paren = expr ? expr->as_if<ParenthesizedExpressionSyntax>() : nullptr)
-        expr = paren->expression;
-    return expr;
 }
 
 std::optional<int64_t> number_value(const ExpressionSyntax& expr) {
@@ -1102,21 +1246,6 @@ std::optional<int64_t> number_value(const ExpressionSyntax& expr) {
     if (value.hasUnknown() || value.getActiveBits() > 31)
         return std::nullopt;
     return int64_t(*value.getRawPtr());
-}
-
-std::string_view plain_identifier(const ExpressionSyntax* expr) {
-    expr = strip_parens(expr);
-    if (const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr)
-        return name->identifier.valueText();
-    return {};
-}
-
-const ExpressionSyntax* connection_expression(const PropertyExprSyntax* expr) {
-    const auto* property = expr ? expr->as_if<SimplePropertyExprSyntax>() : nullptr;
-    const auto* sequence =
-        property ? property->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
-    return sequence && !sequence->repetition ? static_cast<const ExpressionSyntax*>(sequence->expr)
-                                             : nullptr;
 }
 
 namespace {
@@ -1145,7 +1274,7 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
     void handle(const AssignmentPatternItemSyntax& node) { node.expr->visit(*this); }
     void handle(const InvocationExpressionSyntax& node) {
         const auto name = compact_text(*node.left);
-        if (name != "$bits" && name != "$size") // of the type, not the value
+        if (!asks_about_type(name))
             visitDefault(node);
     }
     void handle(const ForLoopStatementSyntax& node) {
@@ -1456,9 +1585,7 @@ std::vector<FlopChainFact> read_flop_chains(const ModuleDeclarationSyntax& modul
     const ModuleScan scan(module);
     if (scan.clocked.empty())
         return {};
-    Occurrences all;
-    for (const auto* member : module.members)
-        member->visit(all);
+    const auto all = scan.occurrences_in(module);
     return flop_chains(scan, all);
 }
 
@@ -1502,9 +1629,7 @@ ModuleFacts read_module_facts(const ModuleDeclarationSyntax& module) {
     if (scan.clocked.empty() || scan.instances != 0 || scan.other_items != 0 ||
         scan.comb_blocks != 0)
         return facts;
-    Occurrences all;
-    for (const auto* member : module.members)
-        member->visit(all);
+    const auto all = scan.occurrences_in(module);
     const auto chains = flop_chains(scan, all);
     if (chains.size() != 1)
         return facts;

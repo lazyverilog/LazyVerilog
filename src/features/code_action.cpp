@@ -167,41 +167,21 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
     if (!state)
         return actions;
 
-    // Cross-file fallback for AutoInst.  The current file itself is resolved
-    // AST-first inside autoinst_named(); other open buffers and project files
-    // stay as separate index layers so code actions do not materialize a flat
-    // all-shard project index on request paths.
-    std::shared_ptr<const std::vector<OpenIndexShard>> opened_shards;
-    std::shared_ptr<const ProjectIndexSnapshot> project_index;
-    if (state->tree) {
-        opened_shards = analyzer.opened_file_index_shards(uri);
-        project_index = analyzer.project_index_snapshot();
-    }
-
     // The generators below produce module-level RTL, which a class body cannot
     // hold.  Offering them inside a class is noise on every UVM file.
     const bool in_class_body = state->tree && line_inside_class_body(*state->tree, line);
 
     // ── 1. AutoInst ──────────────────────────────────────────────────────────
     try {
-        if (state->tree && !config.autoinst.use_named_arguments) {
-            const auto parse_inputs = analyzer.parse_inputs();
-            const auto result = autoinst_positional(
-                *state, line, col,
-                opened_shards ? std::span<const OpenIndexShard>(*opened_shards)
-                              : std::span<const OpenIndexShard>{},
-                project_index.get(), [&](const std::string& path) {
-                    return parse_inputs ? parse_inputs->project_root_for(path).string()
-                                        : std::string{};
-                });
-            if (result)
-                actions.push_back(autoinst_action(*result, "AutoInst: no positional connections for ",
-                                                  uri, state->text, config.format));
-        } else if (state->tree) {
+        if (state->tree) {
             DesignUnits units(analyzer, state);
-            if (const auto result = autoinst_named(*state, line, col, units))
-                actions.push_back(autoinst_action(*result, "AutoInst: cannot expand ", uri,
-                                                  state->text, config.format));
+            const bool named = config.autoinst.use_named_arguments;
+            if (const auto result = named ? autoinst_named(*state, line, col, units)
+                                          : autoinst_positional(*state, line, col, units))
+                actions.push_back(autoinst_action(
+                    *result,
+                    named ? "AutoInst: cannot expand " : "AutoInst: no positional connections for ",
+                    uri, state->text, config.format));
         }
     } catch (const SafeModeError&) {
         throw;

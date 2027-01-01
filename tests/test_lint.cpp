@@ -48,6 +48,16 @@ TEST_CASE("lint: trailing tabs emit warning", "[lint]") {
     CHECK(diags[0].severity == 2);
 }
 
+TEST_CASE("lint: a trailing whitespace column counts UTF-16 units", "[lint]") {
+    LintConfig cfg;
+    cfg.style.trailing_whitespace = true;
+
+    auto diags = lint_text("module top; // 한글  \nendmodule\n", cfg);
+
+    REQUIRE(diags.size() == 1);
+    CHECK(diags[0].col == 17);
+}
+
 TEST_CASE("lint: clean text has no trailing whitespace diagnostics", "[lint]") {
     LintConfig cfg;
     cfg.style.trailing_whitespace = true;
@@ -137,6 +147,51 @@ TEST_CASE("lint: stale autoinst ignores parameter-only module entries", "[lint]"
     CHECK(!has_message_containing(diags, "unknown port"));
 
     std::filesystem::remove(extra_path);
+}
+
+// The ports an instance is held against are those of the module go-to-definition
+// names, in this file as in any other.
+TEST_CASE("lint: a stale instance is judged by the module its name means", "[lint]") {
+    LintConfig cfg;
+    cfg.instance.enable = true;
+    cfg.instance.stale_instance_diagnostic = true;
+    const auto judged = [&](const std::string& text) {
+        Analyzer analyzer;
+        const std::string uri = "file:///lint_same_name.sv";
+        analyzer.open(uri, text);
+        auto state = analyzer.get_state(uri);
+        REQUIRE(state != nullptr);
+        DesignUnits units(analyzer, state);
+        return run_lint(*state, cfg, &units);
+    };
+
+    SECTION("the first of two modules of one name") {
+        CHECK(judged("module c(input b, input c);\nendmodule\n"
+                     "module c(input a);\nendmodule\n"
+                     "module t;\n  c u(.b(1), .c(1));\nendmodule\n")
+                  .empty());
+    }
+    SECTION("a parameter is no port") {
+        const auto diags = judged("module c #(parameter W = 1)(input a);\nendmodule\n"
+                                  "module t;\n  c u(.W(1));\nendmodule\n");
+        CHECK(has_message_containing(diags, "unknown port 'W'"));
+        CHECK(has_message_containing(diags, "missing port 'a'"));
+    }
+}
+
+TEST_CASE("lint: a port that inherits its direction is named by that direction",
+          "[lint][naming]") {
+    LintConfig cfg;
+    cfg.naming.enable = true;
+    cfg.naming.input_port_pattern = "^i_.*";
+    cfg.naming.output_port_pattern = "^o_.*";
+
+    const auto diags =
+        lint_text("module t(input logic i_a, b, output logic o_c, d);\nendmodule\n", cfg);
+
+    CHECK(diags.size() == 2);
+    CHECK(has_message_containing(diags, "'b'"));
+    CHECK(has_message_containing(diags, "'d'"));
 }
 
 TEST_CASE("lint: statement rules emit diagnostics", "[lint]") {
@@ -450,6 +505,14 @@ static bool latch_flagged(const std::string& body) {
                            "  always_comb begin\n" + body + "  end\nendmodule\n",
                            latch_config());
     return has_message_containing(diags, "may infer a latch");
+}
+
+TEST_CASE("lint: latch_inference_detection reads every shape of a target", "[lint]") {
+    CHECK_FALSE(latch_flagged("(o) = '0; if (en) o = d;"));
+    CHECK_FALSE(latch_flagged("'{o, p} = '0; if (en) o = d;"));
+    CHECK_FALSE(latch_flagged("{>>{o}} = '0; if (en) o = d;"));
+    CHECK(latch_flagged("o[0] = '0; if (en) o = d;"));
+    CHECK(latch_flagged("o++; if (en) o = d;"));
 }
 
 TEST_CASE("lint: latch_inference_detection accepts a default assignment before the if",

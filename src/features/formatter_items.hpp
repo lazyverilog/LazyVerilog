@@ -121,8 +121,10 @@ public:
 
     void run() {
         frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false,
-                                npos, false, false, true});
+                                npos, false, false, true, 0});
         open_frames_ = {};
+        unanswered_.clear();
+        blocks_opened_ = 0;
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
@@ -140,6 +142,22 @@ public:
         loose_cases();
         macro_ends();
         item_roles();
+    }
+
+    // After run(): the blocks that close or open outside the stream, in order.
+    std::vector<BlockEdge> open_edges() const {
+        std::vector<BlockEdge> edges;
+        auto closer = unanswered_.begin();
+        for (const Frame& f : frames_) {
+            if (f.scope != Scope::Block && f.scope != Scope::Case)
+                continue;
+            for (; closer != unanswered_.end() && closer->opened < f.opened; ++closer)
+                edges.push_back({closer->closer, true});
+            edges.push_back({f.opener, false});
+        }
+        for (; closer != unanswered_.end(); ++closer)
+            edges.push_back({closer->closer, true});
+        return edges;
     }
 
 private:
@@ -179,6 +197,8 @@ private:
         bool in_unit;
         // A statement can follow a statement of the frame.
         bool statements;
+        // The blocks opened up to it, it included.
+        size_t opened;
     };
     struct Place {
         uint16_t level;
@@ -188,6 +208,13 @@ private:
     TokenStream& t_;
     std::vector<Frame> frames_;
     OpenBlocks open_frames_;  // the Block and Case frames
+    // The closers that no open block answered, each with the blocks opened before it.
+    struct Unanswered {
+        TK closer;
+        size_t opened;
+    };
+    std::vector<Unanswered> unanswered_;
+    size_t blocks_opened_ = 0;
     // The item being written: its first token, parent and level, and the
     // first of its tokens not written yet.
     size_t first_ = npos;
@@ -919,8 +946,8 @@ private:
     // a macro's item only after an invocation with arguments.
     static bool starts_declaration_keyword(TK k) {
         return has_trait(k, DeclarationLeading) || is_port_direction(k) || k == TK::VarKeyword ||
-               k == TK::StructKeyword || k == TK::EnumKeyword || k == TK::UnionKeyword || k == TK::TriKeyword ||
-               k == TK::UWireKeyword || k == TK::NetTypeKeyword;
+               k == TK::StructKeyword || k == TK::EnumKeyword || k == TK::UnionKeyword || has_trait(k, NetType) ||
+               k == TK::NetTypeKeyword;
     }
     // The macro at `macro` stands inside an item and ends its line: does the
     // token `next` on the line after it start an item of its own?  Two
@@ -1615,10 +1642,10 @@ private:
     // `module m (input logic [7:0] a = 1, b, bus_if.master c);` -- the ports
     // of a header take the roles of declarators, too.  A name alone is one
     // after a port that declares (`b`), and else a non-ANSI header's.  A macro
-    // that ends an item is the last token of its element, too: a row of its
-    // own (`` `PORTS ``; what it stands for is not known, so not whether the
-    // names after it declare), or a name (`` input logic `NM ``), which has
-    // the macro's role then, not a name's.
+    // alone is none (`` `PORTS ``, `` `P, ``): what it stands for is not known,
+    // so not whether the names after it declare.  One that ends an item is the
+    // last token of its element, too, and keeps the macro's role where it is a
+    // name (`` input logic `NM ``).
     void header_ports() {
         for (size_t open = 0; open < size(); ++open) {
             const size_t close = match(open);
@@ -1655,7 +1682,8 @@ private:
                     if (d.packed != npos && role(d.packed) == TokenRole::None)
                         set_role(d.packed, TokenRole::PackedDimensionOpen);
                     declarators(d.name, stop);
-                } else if (invocation_end(first) != macro) {
+                } else if (kind(first) != TK::MacroUsage ||
+                           next_code_before(invocation_end(first) + 1, stop) != npos) {
                     // Only a port that declares has a default: `(a = 1, b)`.
                     ansi = ansi || eq != npos;
                     if (ansi)
@@ -2380,11 +2408,11 @@ private:
             if (ends_with_item(i) && ends_with_item_ >= frames_.size())
                 ends_with_item_ = frames_.size() - 1;
         }
-        for (const TK r : t_[i].lex.disabled_region_scope_keywords) {
-            if (has_trait(r, ClosesBlock) || has_trait(r, OuterClose))
-                close_block(r, npos);
+        for (const BlockEdge& edge : t_[i].immutable.region_edges) {
+            if (edge.closes)
+                close_block(edge.keyword, npos);
             else
-                open_block(r, npos);
+                open_block(edge.keyword, npos);
         }
     }
     // The block of `opener`, written at `i` (npos: verbatim text hides it).
@@ -2468,8 +2496,10 @@ private:
     void close_block(TK closer, size_t after) {
         go_on();
         const size_t m = closed_block(open_frames_, closer);
-        if (m == npos)
+        if (m == npos) {
+            unanswered_.push_back({closer, blocks_opened_});
             return;
+        }
         at_ = closer_place(m, closer);
         closed_follow_ = frames_[m].follow;
         cut_frames(m);
@@ -2598,10 +2628,12 @@ private:
         const bool in_unit = below.in_unit || opens_unit(opener);
         // What follows a brace-less body stands where its header does.
         const bool statements = scope == Scope::Body ? below.statements : holds_statements(opener);
-        if (scope != Scope::Body)
+        if (scope != Scope::Body) {
             open_frames_.push(opener, frames_.size());
+            ++blocks_opened_;
+        }
         frames_.push_back(Frame{scope, follow, opener, first_, at_.parent, at_.level, items, false,
-                                case_at, case_items, in_unit, statements});
+                                case_at, case_items, in_unit, statements, blocks_opened_});
     }
     // The next item is the one the header being written owns.
     void push_body(Follow follow) {
@@ -2649,11 +2681,8 @@ private:
     // Verbatim text at `x` whose block keywords all open a block: a
     // format-off region that leaves them open for the code after it.
     bool region_opens_blocks(size_t x) const {
-        const auto& ks = t_[x].lex.disabled_region_scope_keywords;
-        for (const TK k : ks)
-            if (has_trait(k, ClosesBlock) || has_trait(k, OuterClose))
-                return false;
-        return !ks.empty();
+        const auto& edges = t_[x].immutable.region_edges;
+        return !edges.empty() && std::ranges::none_of(edges, &BlockEdge::closes);
     }
     // A code token at an item boundary.
     size_t item(size_t i) {
@@ -3102,7 +3131,7 @@ private:
         for (size_t x = k; x < size();) {
             const Tok& t = t_[x];
             if (!code(t)) {
-                if (x > k && !is_comment(t) && !t.lex.is_directive && !t.lex.disabled_region_scope_keywords.empty())
+                if (x > k && !is_comment(t) && !t.lex.is_directive && !t.immutable.region_edges.empty())
                     return finish(last, ItemKind::Unknown);
                 ++x;
                 continue;

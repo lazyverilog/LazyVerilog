@@ -70,11 +70,14 @@ module top;
 endmodule
 )");
 
-    const auto json = connect_info_json(analyzer, uri);
-    CHECK(json.find("\"producer\"") != std::string::npos);
-    CHECK(json.find("\"consumer\"") != std::string::npos);
-    CHECK(json.find("top.u_prod") != std::string::npos);
-    CHECK(json.find("top.u_cons") != std::string::npos);
+    const auto producer = connect_module_json(analyzer, uri, "producer");
+    CHECK(producer.find("\"name\":\"data\"") != std::string::npos);
+    CHECK(producer.find("top.u_prod") != std::string::npos);
+    CHECK(producer.find("top.u_cons") == std::string::npos);
+    CHECK(connect_module_json(analyzer, uri, "nowhere") ==
+          "{\"error\":\"module 'nowhere' not found\"}");
+    CHECK(connect_module_json(analyzer, uri, "top") ==
+          "{\"error\":\"no instances of 'top' found\"}");
 }
 
 TEST_CASE("connect: info over a recursive module stops at the repeat", "[connect]") {
@@ -94,37 +97,44 @@ module top;
 endmodule
 )");
 
-    const auto info = connect_info_json(analyzer, uri);
+    const auto info = connect_module_json(analyzer, uri, "tree");
     CHECK(info.find("\"top.u_tree\"") != std::string::npos);
     CHECK(info.find("\"top.u_tree.u_sub\"") != std::string::npos);
     CHECK(info.find("u_sub.u_sub") == std::string::npos);
 }
 
-TEST_CASE("connect: lazy info defers hierarchy expansion", "[connect]") {
+TEST_CASE("connect: the route names each boundary from the ends up", "[connect]") {
     Analyzer analyzer;
-    const std::string uri = "file:///tmp/connect_lazy_hierarchy_fixture.sv";
+    const std::string uri = "file:///tmp/connect_route_fixture.sv";
+    // An escaped name has a dot of its own, which is not one of the path.
     analyzer.open(uri, R"(
 module leaf(output logic data);
 endmodule
-module mid;
-    leaf u_leaf (.data());
+module mid(output logic up);
+    leaf \u.leaf (.data());
+endmodule
+module sink(input logic in);
 endmodule
 module top;
-    mid u_mid ();
+    mid \u.mid ();
+    sink u_sink (.in());
 endmodule
 )");
+    const std::string leaf = "top.\\u.mid .\\u.leaf ", sink = "top.u_sink";
+    CHECK(connect_module_json(analyzer, uri, "leaf").find(json_quoted(leaf)) !=
+          std::string::npos);
 
-    const auto info = connect_info_json(analyzer, uri, true);
-    CHECK(info.find("\"leaf\"") != std::string::npos);
-    CHECK(info.find("\"roots\"") != std::string::npos);
-    CHECK(info.find("top.u_mid.u_leaf") == std::string::npos);
+    const auto route = connect_route_json(analyzer, uri, leaf, sink);
+    CAPTURE(route);
+    CHECK(route.find("{\"source\":[{\"module_name\":\"mid\",\"hierarchical_path\":" +
+                     json_quoted("top.\\u.mid ")) == 0);
+    CHECK(route.find("\"name\":\"up\"") != std::string::npos);
+    CHECK(route.ends_with("\"dest\":[]}"));
 
-    const auto top_children = connect_hierarchy_children_json(analyzer, uri, "top");
-    CHECK(top_children.find("top.u_mid") != std::string::npos);
-    CHECK(top_children.find("top.u_mid.u_leaf") == std::string::npos);
-
-    const auto mid_children = connect_hierarchy_children_json(analyzer, uri, "top.u_mid");
-    CHECK(mid_children.find("top.u_mid.u_leaf") != std::string::npos);
+    const auto edit = connect_apply_edit_json(analyzer, uri, leaf, "data", sink, "in", "w", {"up"});
+    CAPTURE(edit);
+    CHECK(edit.find("\"changes\"") != std::string::npos);
+    CHECK(connect_route_json(analyzer, uri, "top", sink).find("\"error\"") != std::string::npos);
 }
 
 TEST_CASE("connect: preview and apply produce wiring edits", "[connect]") {

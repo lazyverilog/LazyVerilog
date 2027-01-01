@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <span>
 #include <unordered_set>
 
@@ -26,6 +27,11 @@ std::optional<DesignUnits::Unit> declared_in(DesignUnits::File file, const std::
 }
 
 } // namespace
+
+std::string DesignUnits::File::written_in(SourceFileID id) const {
+    auto at = index->source_uri(id);
+    return at.empty() || at == canonical ? uri : at;
+}
 
 DesignUnits::DesignUnits(const Analyzer& analyzer, std::shared_ptr<const DocumentState> state)
     : analyzer_(analyzer), state_(std::move(state)),
@@ -88,6 +94,64 @@ std::vector<DesignUnits::File> DesignUnits::files() {
     return all;
 }
 
+std::span<const ProjectIndexModuleRef> DesignUnits::published(const std::string& name) const {
+    if (const auto it = project_->module_duplicates.find(name);
+        it != project_->module_duplicates.end())
+        return it->second;
+    if (const auto one = project_->module_by_name.find(name);
+        one != project_->module_by_name.end())
+        return {&one->second, 1};
+    return {};
+}
+
+std::vector<DesignUnits::Unit> DesignUnits::declarations(const std::string& name) {
+    gather();
+    std::vector<Unit> all;
+    std::unordered_set<std::string> seen;
+    const auto add = [&](const File& file) {
+        if (!seen.insert(file.canonical).second)
+            return;
+        for (const auto& module : file.index->modules)
+            if (module.name == name && (module.enclosing.empty() || file.canonical == here_))
+                all.push_back({file, &module});
+        for (const auto& skipped : file.index->skipped_modules)
+            if (skipped.name == name)
+                all.push_back({file, nullptr});
+    };
+    add(open_file(state_, here_));
+    for (const auto& [uri, state] : open_)
+        add(open_file(state, uri));
+    for (const auto& ref : published(name)) // of an open file what is open says it
+        if (const auto uri = uri_from_path(project_->module_path(ref)); !open_.contains(uri))
+            add({ref.shard, uri, uri});
+    if (std::ranges::none_of(all, [](const Unit& unit) { return unit.module; }))
+        return {};
+    if (const auto it = project_->skipped_module_paths.find(name);
+        it != project_->skipped_module_paths.end())
+        for (const auto& path : it->second)
+            if (const auto uri = uri_from_path(path); !open_.contains(uri) && !seen.contains(uri))
+                all.push_back({{nullptr, uri, uri}, nullptr});
+
+    // A project is of what it lists and of what is in its directory.
+    const auto roots_of = [&](const std::string& canonical) {
+        const auto listing = inputs_->projects_listing(canonical);
+        std::set<std::string> roots(listing.begin(), listing.end());
+        if (auto home = inputs_->project_root_for(path_from_file_uri(canonical)).string();
+            !home.empty())
+            roots.insert(std::move(home));
+        return roots;
+    };
+    const auto own = roots_of(here_);
+    const auto foreign = std::stable_partition(all.begin(), all.end(), [&](const Unit& unit) {
+        const auto theirs = roots_of(unit.canonical);
+        return own.empty() || theirs.empty() ||
+               std::ranges::any_of(theirs, [&](const auto& root) { return own.contains(root); });
+    });
+    if (foreign != all.begin())
+        all.erase(foreign, all.end());
+    return all;
+}
+
 std::vector<std::string_view> DesignUnits::projects_of(const std::string& canonical) const {
     const auto own = inputs_->projects_listing(here_);
     const auto listing = inputs_->projects_listing(canonical);
@@ -113,16 +177,10 @@ std::optional<DesignUnits::Unit> DesignUnits::nearest(const std::string& name,
     };
     // The first of equals is taken: as in the resolver the open ones, then headers.
     for (const auto& [uri, state] : open_)
-        if (auto unit = declared_in(open_file(state, uri), name))
+        if (auto unit = declared_in(open_file(state, uri), name);
+            unit && unit->module->enclosing.empty())
             add(std::move(*unit), !project_->has_file(state->normalized_path));
-    std::span<const ProjectIndexModuleRef> published;
-    if (const auto it = project_->module_duplicates.find(name);
-        it != project_->module_duplicates.end())
-        published = it->second;
-    else if (const auto one = project_->module_by_name.find(name);
-             one != project_->module_by_name.end())
-        published = {&one->second, 1};
-    for (const auto& ref : published) {
+    for (const auto& ref : published(name)) {
         auto uri = uri_from_path(project_->module_path(ref));
         if (open_.contains(uri)) // what is open says it itself
             continue;

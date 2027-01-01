@@ -38,12 +38,6 @@ struct Call {
     std::vector<Argument> arguments;
 };
 
-const ExpressionSyntax* plain_expression(const PropertyExprSyntax& expr) {
-    const auto* property = expr.as_if<SimplePropertyExprSyntax>();
-    const auto* sequence = property ? property->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
-    return sequence && !sequence->repetition ? sequence->expr.get() : nullptr;
-}
-
 /// Whether @p callee may be `queue.insert(index, item)`, the one built-in method
 /// of an array with two arguments.  The type found for `queue` is that of its
 /// elements, whose class can have an `insert` too (uvm_queue has).
@@ -232,7 +226,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
                 call.arguments.push_back({});
                 continue;
             }
-            const auto* value = plain_expression(*ordered->expr);
+            const auto* value = connection_expression(ordered->expr);
             const auto first = ordered->getFirstToken();
             if (!value || !first || first.isMissing())
                 return;

@@ -21,8 +21,6 @@ std::optional<TextDocumentHover::Result> provide_hover(
     auto info = analyzer.symbol_at(uri, params.position.line, params.position.character);
     if (!info)
         return std::nullopt;
-    if (info->kind == "unknown")
-        return std::nullopt;
 
     std::string kind_label = info->kind;
     auto dot = kind_label.find_last_of('.');

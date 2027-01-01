@@ -54,7 +54,12 @@ class LazyVerilogServer {
     void harden_request_parsing();
     void publish_diagnostics(const std::string& uri);
     void clear_published_diagnostics_for_owner(const std::string& owner_uri);
-    void publish_config_diagnostic(const ConfigWarning* warning);
+    /// The diagnostic of the lazyverilog.toml at @p uri; null takes it down.
+    void publish_config_diagnostic(const std::string& uri, const ConfigWarning* warning);
+    /// Says what is wrong with each known project's lazyverilog.toml, once per
+    /// problem, and takes down what no longer is.  After every fold and reload,
+    /// so it does not matter which notification led there.
+    void report_config_warnings();
     void request_inlay_hint_refresh();
     /// One refresh once the parse queue goes idle (at once if it already is);
     /// any number of calls before then share it.
@@ -291,7 +296,11 @@ class LazyVerilogServer {
 
     mutable std::mutex config_cache_mutex_;
     /// Keyed by project root; the empty key is "no project", served defaults.
-    mutable std::unordered_map<std::string, std::shared_ptr<const Config>> config_cache_;
+    struct LoadedConfig {
+        Config config;
+        ConfigWarning warning; ///< its message is empty when nothing is wrong
+    };
+    mutable std::unordered_map<std::string, std::shared_ptr<const LoadedConfig>> config_cache_;
 
     /// The client's `rootUri`/`rootPath`, or the working directory when it
     /// sends neither.  A prefetch hint only: it names a project to fold at
@@ -299,7 +308,8 @@ class LazyVerilogServer {
     /// it fixes the head of reload_all_projects()' fold order.  Nothing is read
     /// from it -- every per-file answer goes through `root_resolver_`.
     std::filesystem::path root_;
-    std::string config_diagnostic_uri_;
+    /// What report_config_warnings() last said, per lazyverilog.toml.
+    std::map<std::string, std::string> reported_config_warnings_;
 
 
     Analyzer analyzer_;

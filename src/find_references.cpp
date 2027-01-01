@@ -149,6 +149,30 @@ void sort_places(std::vector<Location>& places) {
     places = std::move(once);
 }
 
+/// The index of a file as it is now: of an open one that of its buffer.
+struct IndexNow {
+    const SyntaxIndex& index;
+    std::string uri; ///< without symlinks, however the file was opened
+    const DocumentState* open{nullptr};
+
+    /// The uri of a file the index has something of.
+    std::string uri_of(SourceFileID file) const {
+        auto at = index.source_uri(file);
+        return at.empty() || (open && at == open->uri) ? uri : at;
+    }
+};
+template <typename Each>
+void each_index(const std::vector<std::shared_ptr<const DocumentState>>& states,
+                const std::vector<ExtraIndexInfo>& extra, Each&& f) {
+    std::unordered_set<std::string> open;
+    for (const auto& state : states)
+        if (auto uri = uri_from_path(state->normalized_path); open.insert(uri).second)
+            f(IndexNow{get_dynamic_index(*state), std::move(uri), state.get()});
+    for (const auto& each : extra)
+        if (each.index && !open.contains(each.uri))
+            f(IndexNow{*each.index, each.uri});
+}
+
 /// The macros of a project whose text writes a name, itself or by the macros it calls,
 /// whatever branch of a conditional defines them.
 class NameWriters {
@@ -327,16 +351,14 @@ class NameWriters {
             at.projects = project_.file(shards.front()).projects;
         return at;
     }
-    /// Of @p uris the one that @p file is read with when nothing else tells, as in
-    /// MacroDefinitions; the first of equals.
+    /// Of @p uris the one that @p file is read with when nothing else tells.
     template <typename Uris> const std::string* nearest(const names::File& file, const Uris& uris) {
         const std::string* found = nullptr;
-        std::optional<decltype(file.nearness(file))> best;
+        names::File best;
         for (const std::string& uri : uris)
-            if (const auto now = file.nearness(file_at(uri));
-                !best || now > *best || (now == *best && uri < *found)) {
+            if (auto now = file_at(uri); !found || file.is_nearer(now, best)) {
                 found = &uri;
-                best = now;
+                best = std::move(now);
             }
         return found;
     }
@@ -943,7 +965,7 @@ class MacroDefinitions {
         for (const auto& file : files)
             projects_.emplace(file.uri, file.projects);
         for (const auto& state : states)
-            open_.emplace(state->uri, state);
+            open_.emplace(uri_from_path(state->normalized_path), state);
     }
     /// Finds the macros @p lacking lack, and what those call.
     void find(const std::vector<names::File*>& lacking) {
@@ -967,13 +989,11 @@ class MacroDefinitions {
         while (!todo.empty()) { // and what those call
             const std::unordered_set<std::string> now(todo.begin(), todo.end());
             todo.clear();
-            const auto look = [&](const SyntaxIndex& index, const std::string& file) {
-                for (const auto& macro : index.macros) {
+            each_index(states_, extra_, [&](const IndexNow& file) {
+                for (const auto& macro : file.index.macros) {
                     if (!now.contains(macro.name))
                         continue;
-                    auto uri = index.source_uri(macro.file_id);
-                    if (uri.empty())
-                        uri = file;
+                    const auto uri = file.uri_of(macro.file_id);
                     auto& all = by_name_[macro.name];
                     if (std::ranges::any_of(all, [&](const Definition& each) {
                             return each.file.uri == uri && each.line == macro.line;
@@ -989,12 +1009,7 @@ class MacroDefinitions {
                     all.push_back({std::move(at), macro.line, std::move(text), calls});
                     std::ranges::for_each(calls, want);
                 }
-            };
-            for (const auto& state : states_)
-                look(get_dynamic_index(*state), state->uri);
-            for (const auto& each : extra_)
-                if (!open_.contains(each.uri))
-                    look(each.index_ref(), each.uri);
+            });
         }
     }
 
@@ -1029,12 +1044,8 @@ class MacroDefinitions {
                 continue;
             const auto best =
                 std::ranges::min_element(it->second, [&](const Definition& a, const Definition& b) {
-                    // A tie goes by path: which file is open must not decide it.
-                    const auto near_a = file.nearness(a.file);
-                    const auto near_b = file.nearness(b.file);
-                    return near_a == near_b
-                               ? std::tie(a.file.uri, a.line) < std::tie(b.file.uri, b.line)
-                               : near_a > near_b;
+                    return file.is_nearer(a.file, b.file) ||
+                           (a.file.uri == b.file.uri && a.line > b.line);
                 });
             result.parts.push_back({result.lines + 1, best->line, best->file.uri});
             result.text += best->text;
@@ -1502,9 +1513,9 @@ Analyzer::macro_sources(const std::vector<std::shared_ptr<const DocumentState>>&
                         const std::shared_ptr<const ProjectParseInputs>& inputs) {
     MacroSources sources;
     sources.inputs = inputs;
-    std::unordered_set<std::string_view> open;
+    std::unordered_set<std::string> open;
     for (const auto& state : states) {
-        open.insert(state->uri);
+        open.insert(uri_from_path(state->normalized_path));
         const auto& index = get_dynamic_index(*state);
         if (index.macros.empty())
             continue;
@@ -2685,24 +2696,19 @@ std::string Analyzer::macro_clash(const std::string& name, const std::string& ne
     if (names::is_directive(new_name))
         return "`" + new_name + "` is a directive; not renaming a macro to it";
     std::string found;
-    const auto look = [&](const SyntaxIndex& index, const std::string& file) {
+    each_index(states, extra, [&](const IndexNow& file) {
         const auto place = [&](SourceFileID id, int line) {
-            const auto uri = index.source_uri(id);
-            return path_from_file_uri(uri.empty() ? file : uri) + ":" + std::to_string(line);
+            return path_from_file_uri(file.uri_of(id)) + ":" + std::to_string(line);
         };
-        for (const auto& each : index.macro_references)
+        for (const auto& each : file.index.macro_references)
             if (found.empty() && each.name == new_name)
                 found = "`" + new_name + "` already names a macro at " + place(each.file_id, each.line);
-        for (const auto& each : index.macros)
+        for (const auto& each : file.index.macros)
             if (found.empty() && std::ranges::count(each.params, new_name) &&
                 std::ranges::count(names::macros_called(each.body), name))
                 found = "`" + new_name + "` names a parameter at " + place(each.file_id, each.line) +
                         ", where the macro `" + name + "` is called";
-    };
-    for (const auto& state : states)
-        look(get_dynamic_index(*state), state->uri);
-    for (const auto& each : extra)
-        look(each.index_ref(), each.uri);
+    });
     return found;
 }
 
@@ -2723,17 +2729,11 @@ std::string Analyzer::made_call(const std::string& name,
             (names::makes_macro(made, name, any) || made.starts_with(name + "``")))
             calls.push_back({std::string(made), std::string(uri), line});
     };
-    const auto add_index = [&](const SyntaxIndex& index, const std::string& file) {
-        for (const auto& each : index.macro_references) {
-            const auto uri = index.source_uri(each.file_id);
-            add(each.name, uri.empty() ? std::string_view(file) : uri, each.line);
-        }
-    };
-    for (const auto& state : states)
-        add_index(get_dynamic_index(*state), uri_from_path(state->normalized_path));
-    for (const auto& each : extra)
-        if (texts.try_emplace(each.uri, nullptr).second)
-            add_index(each.index_ref(), each.uri);
+    each_index(states, extra, [&](const IndexNow& file) {
+        texts.try_emplace(file.uri, nullptr);
+        for (const auto& each : file.index.macro_references)
+            add(each.name, file.uri_of(each.file_id), each.line);
+    });
     for (const auto& file : left.files) {
         texts.try_emplace(file.uri, nullptr);
         for (const auto& [made, line] : file.made)
@@ -2917,20 +2917,14 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     // Which of them can hold a use: what writes the name, or a macro that does.
     std::vector<LeftOut::Define> bodies;
     std::set<std::string> with_params; // the files whose text tells the defaults of these
-    const auto add_bodies = [&](const SyntaxIndex& index, const std::string& file) {
-        for (const auto& each : index.macros) {
-            auto uri = index.source_uri(each.file_id);
-            if (uri.empty())
-                uri = file;
+    const auto add_bodies = [&](const IndexNow& file) {
+        for (const auto& each : file.index.macros) {
             if (!each.params.empty())
-                with_params.insert(uri_from_path(path_from_file_uri(uri))); // as in `buffers`
+                with_params.insert(file.uri_of(each.file_id));
             bodies.push_back(LeftOut::define(each.name, each.body, each.params));
         }
     };
-    for (const auto& each : extra)
-        add_bodies(each.index_ref(), each.uri);
-    for (const auto& state : states)
-        add_bodies(get_dynamic_index(*state), state->uri);
+    each_index(states, extra, add_bodies);
     {
         const std::vector<std::string> uris(with_params.begin(), with_params.end());
         std::vector<std::vector<LeftOut::Define>> found(uris.size());
@@ -2994,7 +2988,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                 return "`" + name + "` can also be used in " + file->path +
                        ", which is not indexed and cannot be read; not renaming it";
             if (file->macros)
-                add_bodies(*file->macros, file->uri);
+                add_bodies({*file->macros, file->uri});
         }
         return {};
     };

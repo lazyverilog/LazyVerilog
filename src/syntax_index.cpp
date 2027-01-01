@@ -270,10 +270,20 @@ static std::string type_parameter_default(const TypeAssignmentSyntax& decl,
                            : std::string{};
 }
 
+static void process_member(const MemberSyntax& member, SyntaxIndex& index,
+                           SourceFileIdResolver& resolver, const slang::SourceManager& sm,
+                           const PortOrderReader& port_orders, const std::string& enclosing);
+
 static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& index,
-                           SourceFileIdResolver& resolver, const slang::SourceManager& sm) {
+                           SourceFileIdResolver& resolver, const slang::SourceManager& sm,
+                           const PortOrderReader& port_orders, const std::string& enclosing) {
     ModuleEntry entry;
     entry.name = token_value_text(module.header->name);
+    entry.enclosing = enclosing;
+    if (module.kind != SyntaxKind::PackageDeclaration) {
+        entry.port_order = port_orders.read(module);
+        entry.facts = read_module_facts(module);
+    }
     entry.file_id = resolver.for_declaration_token(index, sm, module.header->name);
     auto [line, col] = token_pos_line1_col0(sm, module.header->name);
     entry.line = line;
@@ -480,8 +490,18 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                                               /*named=*/false);
     }
 
-    index.module_by_name.try_emplace(entry.name, index.modules.size());
+    const std::string name = entry.name;
     index.modules.push_back(std::move(entry));
+    index.name_module(index.modules.size() - 1);
+    for (const auto* member : module.members)
+        if (member && member->as_if<ModuleDeclarationSyntax>())
+            process_member(*member, index, resolver, sm, port_orders, name);
+}
+
+void SyntaxIndex::name_module(size_t i) {
+    const auto [it, added] = module_by_name.try_emplace(modules[i].name, i);
+    if (!added && modules[i].enclosing.empty() && !modules[it->second].enclosing.empty())
+        it->second = i;
 }
 
 // ── New extraction functions ──────────────────────────────────────────────────
@@ -644,13 +664,14 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
 }
 
 static void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& index,
-                             SourceFileIdResolver& resolver, const slang::SourceManager& sm) {
+                             SourceFileIdResolver& resolver, const slang::SourceManager& sm,
+                            const PortOrderReader& port_orders, const std::string& enclosing) {
     const std::string pkg_name = token_value_text(pkg.header->name);
     // Register the package name before walking members: process_module() indexes
     // package parameters, typedefs, and classes, and the package-scoped lookup
     // maps are only filled for parent scopes already known to be packages.
     index.package_names.insert(pkg_name);
-    process_module(pkg, index, resolver, sm);
+    process_module(pkg, index, resolver, sm, port_orders, enclosing);
 
     // Collect exported symbol names only.
     //
@@ -705,15 +726,16 @@ static void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& ind
 }
 
 static void process_member(const MemberSyntax& member, SyntaxIndex& index,
-                            SourceFileIdResolver& resolver, const slang::SourceManager& sm) {
+                            SourceFileIdResolver& resolver, const slang::SourceManager& sm,
+                            const PortOrderReader& port_orders, const std::string& enclosing) {
     if (const auto* mod = member.as_if<ModuleDeclarationSyntax>()) {
         if (member.kind == SyntaxKind::InterfaceDeclaration) {
-            process_module(*mod, index, resolver, sm);
+            process_module(*mod, index, resolver, sm, port_orders, enclosing);
             index.interface_names.insert(token_value_text(mod->header->name));
         } else if (member.kind == SyntaxKind::PackageDeclaration) {
-            process_package(*mod, index, resolver, sm);
+            process_package(*mod, index, resolver, sm, port_orders, enclosing);
         } else {
-            process_module(*mod, index, resolver, sm);
+            process_module(*mod, index, resolver, sm, port_orders, enclosing);
         }
     } else if (const auto* cls = member.as_if<ClassDeclarationSyntax>()) {
         // A file-scope class from an `include`d header lives in the header's
@@ -816,22 +838,12 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree,
     if (!restrict_to_uri.empty() && own_uri == restrict_to_uri)
         resolver.set_mentions_provider(ensure_mentions);
 
-    // process_member() files a module, interface or program last.
     const PortOrderReader port_orders(tree);
-    const auto add_module_facts = [&](const MemberSyntax& member) {
-        const auto* module = member.as_if<ModuleDeclarationSyntax>();
-        if (module && member.kind != SyntaxKind::PackageDeclaration) {
-            index.modules.back().port_order = port_orders.read(*module);
-            index.modules.back().facts = read_module_facts(*module);
-        }
-    };
-
     if (const auto* compilation_unit = root.as_if<CompilationUnitSyntax>()) {
         for (const auto* member : compilation_unit->members) {
             if (!member)
                 continue;
-            process_member(*member, index, resolver, sm);
-            add_module_facts(*member);
+            process_member(*member, index, resolver, sm, port_orders, {});
         }
     } else if (const auto* member = root.as_if<MemberSyntax>()) {
         // slang can expose a single-file design element directly as the
@@ -849,8 +861,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree,
         // identity.  A direct-root member must use the same dispatch path;
         // otherwise live-open standalone files reached by go-to-definition can
         // be indexed differently from their disk extra-file snapshots.
-        process_member(*member, index, resolver, sm);
-        add_module_facts(*member);
+        process_member(*member, index, resolver, sm, port_orders, {});
     }
 
     add_skipped_modules(port_orders, index, resolver, sm);
@@ -957,8 +968,8 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         // and lookups are first-wins over it.
         if (const auto it = package_symbols.find(copy.name); it != package_symbols.end())
             shard.package_symbols.try_emplace(copy.name, it->second);
-        shard.module_by_name.try_emplace(copy.name, shard.modules.size());
         shard.modules.push_back(std::move(copy));
+        shard.name_module(shard.modules.size() - 1);
     }
 
     for (const auto& skipped : skipped_modules)

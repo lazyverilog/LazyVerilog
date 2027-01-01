@@ -18,7 +18,7 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `autoff.cpp/.hpp` | Auto-connect flip-flops (`lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, etc.) |
 | `autofunc.cpp/.hpp` | Auto-generate functions |
 | `autoarg.cpp/.hpp` | Auto-generate arguments |
-| `connect.cpp/.hpp` | Port connection utilities (`lazyverilog.connectInfo`, `lazyverilog.connectApply`, etc.) |
+| `connect.cpp/.hpp` | Port connection utilities (`lazyverilog.connectModule`, `lazyverilog.connectApply`, etc.) |
 | `diagram.cpp/.hpp` | `lazyverilog.diagram` — the buffer's modules as ASCII art |
 | `diagram_model.cpp/.hpp` | What the diagram draws: nets, blocks and pins read from the syntax tree and the index |
 | `diagram_render.cpp` | Placement, lanes and text of the diagram |
@@ -48,7 +48,7 @@ Formatting is **token-based** and **idempotent**: formatting twice must yield th
 Config options: `../../docs/formatter/options.md`
 
 ### Registered LSP executeCommand Commands
-`lazyverilog.rtlTree`, `lazyverilog.rtlTreeReverse`, `lazyverilog.autowire`, `lazyverilog.autowirepreview`, `lazyverilog.connectInfo`, `lazyverilog.connectApply`, `lazyverilog.connectApplyPreview`, `lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, `lazyverilog.autoffAllPreview`, `lazyverilog.autoffAllApply`, `lazyverilog.interface`, `lazyverilog.interfaceConnect`, `lazyverilog.interfaceDisconnect`, `lazyverilog.singleInterface`, `lazyverilog.lint`, `lazyverilog.diagram`
+`lazyverilog.rtlTree`, `lazyverilog.rtlTreeReverse`, `lazyverilog.autowire`, `lazyverilog.autowirepreview`, `lazyverilog.connectModule`, `lazyverilog.connectApply`, `lazyverilog.connectApplyPreview`, `lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, `lazyverilog.autoffAllPreview`, `lazyverilog.autoffAllApply`, `lazyverilog.interface`, `lazyverilog.interfaceConnect`, `lazyverilog.interfaceDisconnect`, `lazyverilog.singleInterface`, `lazyverilog.lint`, `lazyverilog.diagram`
 
 ### Working In This Directory
 - New feature: add `feature.cpp` + `feature.hpp`, register handler in `../server.cpp`, add `../../tests/test_feature.cpp`

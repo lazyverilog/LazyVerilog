@@ -431,11 +431,6 @@ inline std::vector<size_t> brace_less_body_starts(const TokenStream& tokens) {
     return out;
 }
 
-inline bool is_declaration_keyword(TK k) {
-    return is_port_direction(k) || is_type_keyword(k) || k == TK::ParameterKeyword ||
-           k == TK::LocalParamKeyword || k == TK::VarKeyword || k == TK::ConstKeyword;
-}
-
 inline bool starts_module_like_header(TK k) { return has_trait(k, ModuleLikeHeader); }
 
 // Drive and charge strength keywords: `(strong0, weak1)`, `trireg (small)`.
@@ -782,6 +777,14 @@ struct ListItem {
     size_t last{npos};   // inclusive
     size_t comma{npos};
 };
+
+// The element's token with `role`, or npos.
+inline size_t find_role(const TokenStream& tokens, const ListItem& item, TokenRole role) {
+    for (size_t k = item.first; k <= item.last; ++k)
+        if (tokens[k].immutable.syntax.role == role)
+            return k;
+    return npos;
+}
 
 inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i);
 
@@ -2026,7 +2029,8 @@ public:
     // owns it.
     enum class Items { Parse, Skip };
 
-    void run(TokenStream& tokens, Items items = Items::Parse) {
+    // Answers the blocks that close or open outside the stream.
+    std::vector<BlockEdge> run(TokenStream& tokens, Items items = Items::Parse) {
         for (Tok& t : tokens) {
             t.immutable.syntax.bracket = BracketKind::None;
             t.immutable.syntax.role = TokenRole::None;
@@ -2554,9 +2558,12 @@ public:
         // GateTerminals, a `,`'s ItemComma or ListComma, an EventSeparator, a header's item_body,
         // and a brace-body member's member_kind.
         if (items == Items::Parse) {
-            StructureParser(tokens).run();
+            StructureParser parser(tokens);
+            parser.run();
             mark_operand_comments(tokens);
+            return parser.open_edges();
         }
+        return {};
     }
 
     // The block comments between a binary operator and its operand are the operand's
@@ -3111,11 +3118,12 @@ public:
                             forces_break_inside(tokens, i, true) || t.mutable_.wrap.breaks_block))
                     t.mutable_.wrap.must_break_after = true;
             }
-            if (opts_.statement.wrap_end_else_clauses && !block_keyword_in_argument && kind_is(t, TK::ElseKeyword) && i > 0 && (kind_is(tokens[i - 1], TK::EndKeyword) || kind_is(tokens[i - 1], TK::CloseBrace))) t.mutable_.wrap.must_break_before = true;
-            // else always breaks unless wrap_end_else_clauses handled it above
+            // `else` starts its line, but for one that shares the line of the
+            // block it follows (close_before_inline_else above).
             if (kind_is(t, TK::ElseKeyword) && !property_keyword && !block_keyword_in_argument) {
-                bool prev_is_end_or_brace = (i > 0 && (kind_is(tokens[i-1], TK::EndKeyword) || kind_is(tokens[i-1], TK::CloseBrace)));
-                if (!prev_is_end_or_brace)
+                const size_t before = layout_prev(tokens, i);
+                if (opts_.statement.wrap_end_else_clauses || before == npos ||
+                    !(kind_is(tokens[before], TK::EndKeyword) || kind_is(tokens[before], TK::CloseBrace)))
                     t.mutable_.wrap.must_break_before = true;
             }
 
@@ -3196,34 +3204,15 @@ public:
             if (line_break_slot(tokens, open) != open)
                 request_break_after(tokens, open);
 
-            // A port declared without a keyword still declares: `bus_if.mp m`,
-            // `pkg::cfg_t cfg`, `my_t [3:0] v` -- a name straight after a
-            // name or a `]`.  Non-ANSI items are bare port expressions (`a`,
-            // `a[3:0]`, `.a(b)`, `{a, b}`) and never have that shape.
-            auto declares_port = [&](size_t first, size_t last) {
-                // `interface g` / `interface.mp g` -- a generic interface port.
-                if (is_declaration_keyword(tokens[first].lex.kind) || kind_is(tokens[first], TK::InterfaceKeyword))
-                    return true;
-                // A group is one step, read as its closer: `my_t [3:0] v`.
-                size_t prev = npos;
-                for (size_t k = first; k <= last; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenParenthesis) || kind_is(tokens[k], TK::OpenBracket) ||
-                        kind_is(tokens[k], TK::OpenBrace)) {
-                        k = group_close_before(tokens, k, last + 1);
-                        if (k == npos)
-                            break;
-                    }
-                    if (prev != npos && is_identifier_like(tokens[k]) &&
-                        (is_identifier_like(tokens[prev]) || kind_is(tokens[prev], TK::CloseBracket)))
-                        return true;
-                    prev = k;
-                }
-                return false;
+            // A port declares when the item parser read a declarator in it, or
+            // when it has a direction (`input .a(x)` declares no name).
+            auto declares_port = [&](const ListItem& item) {
+                return is_port_direction(tokens[item.first].lex.kind) ||
+                       find_role(tokens, item, TokenRole::DeclaratorName) != npos;
             };
             bool non_ansi_ports = kind == WrapListKind::ModulePorts && !items.empty();
             for (size_t n = 0; non_ansi_ports && n < items.size(); ++n)
-                if (declares_port(items[n].first, items[n].last))
+                if (declares_port(items[n]))
                     non_ansi_ports = false;
             if (non_ansi_ports) {
                 int per_line = 1;
@@ -3271,24 +3260,14 @@ public:
             // start with a keyword (`bus_if.master bus, input logic clk, rst_n`).
             const bool ansi_ports = kind == WrapListKind::ModulePorts && !items.empty() && !non_ansi_ports;
             if (ansi_ports || kind == WrapListKind::ModportBody) {
+                // A modport port expression `.d(data)` continues the direction
+                // before it the same way a name does.
                 auto is_bare_name = [&](const ListItem& item) {
-                    // A modport port expression `.d(data)` continues the
-                    // direction before it the same way a name does.
-                    if (kind == WrapListKind::ModportBody && kind_is(tokens[item.first], TK::Dot)) {
-                        const size_t name = layout_next(tokens, item.first + 1, item.last + 1);
-                        const size_t open = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
-                        return open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
-                               tokens[open].immutable.syntax.matching_token != npos &&
-                               layout_next(tokens, tokens[open].immutable.syntax.matching_token + 1,
-                                         item.last + 1) == npos;
-                    }
-                    if (!kind_is(tokens[item.first], TK::Identifier))
-                        return false;
-                    size_t k = layout_next(tokens, item.first + 1, item.last + 1);
-                    while (k != npos && kind_is(tokens[k], TK::OpenBracket) &&
-                           tokens[k].immutable.syntax.matching_token != npos)
-                        k = layout_next(tokens, tokens[k].immutable.syntax.matching_token + 1, item.last + 1);
-                    return k == npos || kind_is(tokens[k], TK::Equals);
+                    const Tok& first = tokens[item.first];
+                    if (kind == WrapListKind::ModportBody)
+                        return kind_is(first, TK::Identifier) ||
+                               first.immutable.syntax.role == TokenRole::NamedItemDot;
+                    return first.immutable.syntax.role == TokenRole::DeclaratorName;
                 };
                 bool continues = false; // an earlier item on this line declared
                 for (size_t n = 0; n < items.size(); ++n) {
@@ -3300,8 +3279,7 @@ public:
                     } else {
                         // A non-ANSI expression (`.a(x)`) declares nothing a
                         // name could continue.
-                        continues = !bare && (kind == WrapListKind::ModportBody ||
-                                              declares_port(items[n].first, items[n].last));
+                        continues = !bare && (kind == WrapListKind::ModportBody || declares_port(items[n]));
                     }
                 }
             }
@@ -5138,13 +5116,6 @@ private:
         const bool comma = before != npos && before >= line && separates(tokens[before].immutable.syntax.role);
         (comma ? row.cells[0].prefix : row.lead) = lead_width(tokens, line, first, row.indent);
         return row;
-    }
-    // The element's token with `role`, or npos.
-    static size_t find_role(const TokenStream& tokens, const ListItem& item, TokenRole role) {
-        for (size_t k = item.first; k <= item.last; ++k)
-            if (tokens[k].immutable.syntax.role == role)
-                return k;
-        return npos;
     }
     // The columns `first` and what follows it take before `end` on the row at
     // `indent`.

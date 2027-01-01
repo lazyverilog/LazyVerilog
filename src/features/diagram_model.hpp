@@ -38,6 +38,7 @@ struct Pin {
     PinDir dir{PinDir::Unknown};
     std::string name; ///< port of an instance; empty for logic
     std::string text; ///< what is connected, when it is not just the net
+    bool path{false}; ///< `text` names the net or a part of it: `a[i+1]`, not `a+b`
     uint8_t roles{0}; ///< of EdgeRole
 };
 

@@ -46,7 +46,7 @@ class RtlHierarchy {
         node.name = name;
         if (!unit)
             return node;
-        node.file = unit->uri;
+        node.file = unit->written_in(unit->module->file_id);
         node.line = unit->module->line;
         node.col = unit->module->col;
         node.recursive = above_.contains(unit->module);
@@ -72,7 +72,7 @@ class RtlHierarchy {
             auto child = this->node(next, far, depth + 1);
             child.inst = entry->instance_name;
             if (direction_ == Direction::Up && child.file.empty())
-                child.file = file->uri;
+                child.file = file->written_in(entry->file_id);
             node.children.push_back(std::move(child));
         }
         above_.erase(unit->module);

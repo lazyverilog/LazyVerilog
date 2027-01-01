@@ -323,22 +323,17 @@ private:
             const auto& root = net(root_[size_t(pin.net)]);
             return {root.name, root.range};
         }
-        if (pin.text.starts_with(own.name) && pin.text.size() > own.name.size() &&
-            (pin.text[own.name.size()] == '[' || pin.text[own.name.size()] == '.') &&
-            pin.text.find_first_of(" ,{}?&|^~+*/<>=") == std::string::npos)
-            return {own.name, pin.text.substr(own.name.size())};
-        if (const auto label = path_label(own.name, pin.text); !label.name.empty())
-            return label;
+        if (pin.path)
+            if (const auto label = path_label(own.name, pin.text); !label.name.empty())
+                return label;
         part_ = true;
         return {net(root_[size_t(pin.net)]).name + "*", {}};
     }
 
     /// `g[0].w[1]` where the net is `g.w`: the name as written, whole and with
     /// the scope it is in, and the select or member behind it.  Empty when
-    /// @p text is anything but the path of a net @p name.
+    /// the path @p text is not that of the net @p name: the `i` of `w[i]`.
     static Label path_label(const std::string& name, const std::string& text) {
-        if (text.find_first_of(" ,{}?&|^~!+*/<>='\"()") != std::string::npos)
-            return {};
         const auto plain = without_selects(name);
         Label out;
         int depth = 0;

@@ -83,7 +83,6 @@ enum class PortOrderStatus : uint8_t {
     Broken,            ///< not read, or the header has a syntax error or unknown macro
     Known,             ///< `slots` is the header's list
     ConditionalPorts,  ///< an `ifdef in the port list
-    ConditionalModule, ///< an `ifdef branch that was not taken declares the module
     IncludedPorts,     ///< an `include in the port list
     MacroPorts,        ///< a macro writes a port or a separator, or nothing, in the list
     PragmaPorts,       ///< a translate_off or translate_on comment in the port list
@@ -152,6 +151,7 @@ struct ModuleFacts {
 
 struct ModuleEntry {
     std::string name;
+    std::string enclosing; ///< the module this one is declared in, where alone its name is known
     SourceFileID file_id{kInvalidSourceFileID};
     int line{0}; // 1-based, 0 if unknown
     int col{0};  // 0-based
@@ -332,6 +332,9 @@ struct SyntaxIndex {
 
     // Modules (also used for interface/package declarations — see interface_names / package_names)
     std::vector<ModuleEntry>   modules;
+    /// Files the module in modules[@p i] under its name: the first of a name, and one of
+    /// the file before one that is declared in another module.
+    void name_module(size_t i);
     std::vector<InstanceEntry> instances;
     std::unordered_map<std::string, size_t> module_by_name;
 
@@ -626,34 +629,4 @@ std::vector<const T*> by_path_proximity(std::span<const T> items, std::string_vi
                (*score)[static_cast<size_t>(b - items.data())];
     });
     return ranked;
-}
-
-/// @copydoc by_path_proximity
-///
-/// In-place variant, for a caller that owns its candidates and hands them to
-/// consumers by reference.
-template <typename T>
-void order_by_path_proximity(std::vector<T>& items, std::string_view from_path) {
-    // Nothing to move when the candidates are already in the order we would
-    // produce -- see path_proximity_scores(), which is the one place that
-    // decides it.  `items` is the caller's own elements (Connect's are one
-    // FileView per open buffer *and* per project shard), so rebuilding the
-    // vector to reproduce its current order would be the whole cost of the call
-    // in the common session.
-    const auto score = path_proximity_scores(std::span<const T>(items), from_path);
-    if (!score)
-        return;
-
-    std::vector<size_t> order;
-    order.reserve(items.size());
-    for (size_t i = 0; i < items.size(); ++i)
-        order.push_back(i);
-    std::stable_sort(order.begin(), order.end(),
-                     [&](size_t a, size_t b) { return (*score)[a] > (*score)[b]; });
-
-    std::vector<T> reordered;
-    reordered.reserve(items.size());
-    for (size_t i : order)
-        reordered.push_back(std::move(items[i]));
-    items = std::move(reordered);
 }

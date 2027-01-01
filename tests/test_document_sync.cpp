@@ -1229,3 +1229,24 @@ TEST_CASE("an edit whose parse failed is announced when the background indexer p
     CHECK(announced == 1);
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("a `define in a comment or string of a header does not hide the includer's macro",
+          "[sync][includer-context]") {
+    const std::string text = "// `define ITEM_W 8  is set by the includer\n"
+                             "/* `undef ITEM_LOG */\n"
+                             "localparam string s = \"`define ITEM_W 8\";\n" +
+                             IncluderTree::item_text();
+    IncluderTree tree("commented");
+    IncluderTree::write(tree.item(), text);
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({tree.pkg().string()});
+    a.wait_for_background_index_idle();
+
+    const auto item_uri = uri_from_path(tree.item());
+    a.open(item_uri, text);
+    const auto state = a.get_state(item_uri);
+    REQUIRE(state != nullptr);
+    CHECK(unknown_macro_count(*state) == 0);
+}

@@ -13,7 +13,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -553,13 +555,20 @@ bool strip_line_continuation(std::string& line) {
     return true;
 }
 
-bool option_takes_non_source_argument(std::string_view option) {
-    static const std::unordered_set<std::string_view> options = {
-        "-assert", "-cm",       "-fprofile-dir", "-kdb",    "-l",
-        "-libmap", "-Mdir",     "-ntb_opts",     "-o",      "-P",
-        "-top",    "-timescale", "-work",         "-y",
+/// What follows a compiler option that names no source: null for an option that
+/// is not known, else whether its argument is the next word.
+std::optional<bool> option_takes_argument(std::string_view option) {
+    // The ones without an argument are here only where they would otherwise be
+    // read as `-fFILE`.
+    static const std::unordered_map<std::string_view, bool> options = {
+        {"-assert", true}, {"-cm", true},       {"-fprofile-dir", true}, {"-kdb", true},
+        {"-l", true},      {"-libmap", true},   {"-Mdir", true},         {"-ntb_opts", true},
+        {"-o", true},      {"-P", true},        {"-top", true},          {"-timescale", true},
+        {"-work", true},   {"-y", true},        {"-full64", false},      {"-fsdb", false},
+        {"-fast", false},  {"-fPIC", false},    {"-fopenmp", false},
     };
-    return options.contains(option);
+    const auto found = options.find(option);
+    return found == options.end() ? std::nullopt : std::optional(found->second);
 }
 
 struct VcodeLoader {
@@ -636,6 +645,13 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
         if (token.empty())
             continue;
 
+        // An option that is known is that option, whatever it begins with.
+        if (const auto takes_argument = option_takes_argument(token)) {
+            if (*takes_argument)
+                ++i;
+            continue;
+        }
+
         // Nested filelists:
         //   -f child.f
         //   -F child.f
@@ -705,15 +721,8 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
             continue;
         }
 
-        // Skip other compiler options / flags.  Some options have a
-        // following non-source argument; consume those explicitly so they
-        // are not accidentally treated as source paths.
-        if (token.starts_with("-")) {
-            if (option_takes_non_source_argument(token) && i + 1 < tokens.size())
-                ++i;
-            continue;
-        }
-        if (token.starts_with("+"))
+        // Any other option or flag names no source.
+        if (token.starts_with("-") || token.starts_with("+"))
             continue;
 
         for (const auto& file : resolve_filelist_entry(base_dir, token, GlobKind::Source, *loader.design))
@@ -740,19 +749,16 @@ void load_vcode_file(const std::filesystem::path& filelist, VcodeLoader& loader)
     std::string line;
     std::string logical_line;
     while (std::getline(input, line)) {
-        if (strip_line_continuation(line)) {
-            logical_line += line;
+        const bool continued = strip_line_continuation(line);
+        logical_line += line;
+        if (continued) {
             logical_line += ' ';
             continue;
         }
-        if (!logical_line.empty()) {
-            logical_line += line;
-            line = std::move(logical_line);
-            logical_line.clear();
-        }
-
-        load_vcode_line(std::move(line), filelist_dir, filelist, loader);
+        load_vcode_line(std::exchange(logical_line, {}), filelist_dir, filelist, loader);
     }
+    // The last line can end in `\` too.
+    load_vcode_line(std::move(logical_line), filelist_dir, filelist, loader);
 }
 
 } // namespace

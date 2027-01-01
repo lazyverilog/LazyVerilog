@@ -61,7 +61,8 @@ struct ParseDiagInfo {
 /// macro body becomes N identical diagnostics stacked on one position.  The
 /// user has one line to fix, so they are told once.  Two different problems at
 /// the same position, and the same message at different positions, both stay:
-/// the key is the whole (position, severity, message) triple.
+/// the key is the whole (file, position, severity, message).  A problem in a
+/// header is reported by every file that `include`s it, and is one too.
 inline void dedup_parse_diagnostics(std::vector<ParseDiagInfo>& diags) {
     if (diags.size() < 2)
         return;
@@ -70,7 +71,9 @@ inline void dedup_parse_diagnostics(std::vector<ParseDiagInfo>& diags) {
     std::vector<ParseDiagInfo> unique;
     unique.reserve(diags.size());
     for (auto& diag : diags) {
-        std::string key = std::to_string(diag.line);
+        std::string key = diag.uri;
+        key += '\n';
+        key += std::to_string(diag.line);
         key += ':';
         key += std::to_string(diag.col);
         key += ':';
@@ -82,6 +85,17 @@ inline void dedup_parse_diagnostics(std::vector<ParseDiagInfo>& diags) {
         unique.push_back(std::move(diag));
     }
     diags.swap(unique);
+}
+
+/// Appends @p from, what one check says about the file at @p owner_uri, with
+/// the file each diagnostic is in filled in.
+inline void add_diagnostics_of(const std::string& owner_uri, std::vector<ParseDiagInfo> from,
+                               std::vector<ParseDiagInfo>& to) {
+    for (auto& diag : from) {
+        if (diag.uri.empty())
+            diag.uri = owner_uri;
+        to.push_back(std::move(diag));
+    }
 }
 
 /// A macro an includer defined before it `include`d a header.

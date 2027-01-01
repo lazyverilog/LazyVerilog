@@ -946,6 +946,27 @@ endmodule
     CHECK(tree->children[1].inst == "u_wide");
 }
 
+TEST_CASE("rtltree: a module from an include is in the file that declares it", "[rtltree]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_rtltree_include";
+    std::filesystem::create_directories(dir);
+    const auto write = [&](const char* name, const char* text) {
+        std::ofstream(dir / name) << text;
+        return (dir / name).string();
+    };
+    write("hm.svh", "module hm;\nendmodule\n");
+    const std::string text = "module top;\n  hm u_hm();\nendmodule\n`include \"hm.svh\"\n";
+    const auto top = write("top.sv", text.c_str());
+
+    Analyzer analyzer;
+    const auto uri = uri_from_path(top);
+    analyzer.open(uri, text);
+    const auto tree = provide_rtl_tree(analyzer, uri);
+    REQUIRE(tree.has_value());
+    REQUIRE(tree->children.size() == 1);
+    CHECK(tree->children[0].file.find("hm.svh") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("rtltree: builds reverse hierarchy through extra files", "[rtltree]") {
     const auto top_path = std::filesystem::temp_directory_path() / "lazyverilog_rtltree_top.sv";
     {

@@ -306,15 +306,16 @@ subroutine_formals(const slang::syntax::FunctionPrototypeSyntax& proto);
 std::vector<FormalEntry>
 formal_entries(const slang::syntax::FunctionPrototypeSyntax& proto);
 
-/// Return the plain identifier name represented by a syntax expression, or an
-/// empty string if the expression is more complex than a single identifier.
-std::string simple_identifier_from_expr(const slang::syntax::ExpressionSyntax* expr);
+/// @p expr without parentheses around it, or null.
+const slang::syntax::ExpressionSyntax*
+strip_parens(const slang::syntax::ExpressionSyntax* expr);
 
-/// Property-expression wrapper used by named port / parameter connections.
-/// It intentionally accepts only the simple property -> simple sequence ->
-/// identifier shape so callers do not accidentally treat arbitrary expressions
-/// as connection signal names.
-std::string simple_identifier_from_expr(const slang::syntax::PropertyExprSyntax* expr);
+/// The identifier @p expr is, or empty when it is anything else.
+std::string_view plain_identifier(const slang::syntax::ExpressionSyntax* expr);
+
+/// The plain expression of a port connection or an argument, or null for a property.
+const slang::syntax::ExpressionSyntax*
+connection_expression(const slang::syntax::PropertyExprSyntax* expr);
 std::vector<std::string> collect_include_dependency_uris(const slang::SourceManager& sm,
                                                          const std::string& owning_uri);
 

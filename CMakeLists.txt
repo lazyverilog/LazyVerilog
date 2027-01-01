@@ -1000,6 +1000,10 @@ set(LAZYVERILOG_TEST_SOURCES
 add_executable(lazyverilog-tests ${LAZYVERILOG_TEST_SOURCES})
 target_compile_definitions(lazyverilog-tests PRIVATE LAZYVERILOG_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_include_directories(lazyverilog-tests PRIVATE tests)
+if(MSVC)
+    # test_formatter_regressions.cpp has too many test cases for the default one.
+    target_compile_options(lazyverilog-tests PRIVATE /bigobj)
+endif()
 target_link_libraries(lazyverilog-tests PRIVATE lazyverilog-core Catch2::Catch2WithMain)
 
 # -DLAZYVERILOG_COVERAGE=ON: line and branch coverage of our own code (the
@@ -1131,7 +1135,7 @@ add_test(
 # installed.
 find_program(LAZYVERILOG_NVIM nvim)
 if(LAZYVERILOG_NVIM)
-    foreach(smoke client watch autoinst diagram)
+    foreach(smoke client watch autoinst diagram commands)
         add_test(
             NAME nvim-${smoke}-smoke
             COMMAND ${LAZYVERILOG_NVIM} --headless -u NONE -i NONE
@@ -1232,6 +1236,12 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(argument-hints-smoke PROPERTIES TIMEOUT 300)
+    add_test(
+        NAME config-report-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/config_report_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(config-report-smoke PROPERTIES TIMEOUT 120)
     add_test(
         NAME autoinst-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoinst_smoke.py

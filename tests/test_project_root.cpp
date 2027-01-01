@@ -3,6 +3,7 @@
 #include "background_compiler.hpp"
 #include "features/autoinst.hpp"
 #include "features/autowire.hpp"
+#include "features/code_action.hpp"
 #include "features/completion.hpp"
 #include "features/connect.hpp"
 #include "features/inlay_hints.hpp"
@@ -794,61 +795,23 @@ TEST_CASE("hover describes the asking file's module", "[project-root][module-pro
 }
 
 TEST_CASE("connect resolves the asking project's module", "[project-root][module-proximity]") {
-    // Connect builds its own view of the design in collect_files(), which had
-    // neither the ranking nor a stable order -- open buffers arrived in
-    // unordered_map bucket order.  The two `fifo`s differ in one port, so the
+    // The two `fifo`s differ in one port, so the
     // ports Connect reports name which project it resolved into.
     TwoProjectTree fixture("dup-connect");
     Analyzer analyzer;
     fixture.index(analyzer);
 
-    // Expanding `top.u_fifo` resolves the instance to a module and reports what
-    // that module instantiates.  Each project's fifo holds its own leaf, so the
-    // child that comes back names which fifo Connect resolved into.  A listing
-    // of every module in the design could not tell them apart -- both are in
-    // the union index, and both are meant to be.
-    const auto leaf_under_fifo_from = [&](const std::string& project) {
-        const std::string uri = fixture.open_top(analyzer, project);
-        return connect_hierarchy_children_json(analyzer, uri, "top.u_fifo");
-    };
-
-    const auto from_b = leaf_under_fifo_from("chip_b");
-    CHECK(from_b.find("leaf_b") != std::string::npos);
-    CHECK(from_b.find("leaf_a") == std::string::npos);
-
-    const auto from_a = leaf_under_fifo_from("chip_a");
-    CHECK(from_a.find("leaf_a") != std::string::npos);
-    CHECK(from_a.find("leaf_b") == std::string::npos);
-}
-
-TEST_CASE("connect lists each module name once, as the asking project has it",
-          "[project-root][module-proximity][connect]") {
-    // It listed both `fifo`s under one key of the JSON object, and the client
-    // kept the last: the other project's.
-    TwoProjectTree fixture("dup-connect-info");
-    Analyzer analyzer;
-    fixture.index(analyzer);
-    const bool lazy = GENERATE(false, true);
-    const std::string project = GENERATE("chip_a", "chip_b");
-    CAPTURE(lazy, project);
-    const std::string own = project == "chip_a" ? "leaf_a" : "leaf_b";
-    const std::string other = project == "chip_a" ? "leaf_b" : "leaf_a";
-
-    const auto info = connect_info_json(analyzer, fixture.open_top(analyzer, project), lazy);
-    CAPTURE(info);
-    const auto first = info.find("\"fifo\":{");
-    REQUIRE(first != std::string::npos);
-    CHECK(info.find("\"fifo\":{", first + 1) == std::string::npos);
-    const auto ports = info.substr(first, info.find("\"instances\"", first) - first);
-    CHECK((ports.find("\"logic [1:0]\"") != std::string::npos) == (project == "chip_b"));
-    if (!lazy) {
-        // And what is below it is what that one instantiates.
-        const auto below = [&](const std::string& leaf) {
-            return info.find("\"module_name\":\"" + leaf +
-                             "\",\"hierarchical_path\":\"top.u_fifo.") != std::string::npos;
-        };
-        CHECK(below(own));
-        CHECK_FALSE(below(other));
+    // Each project's fifo holds its own leaf, so the instances below it name which
+    // fifo Connect resolved into.
+    for (const std::string project : {"chip_a", "chip_b"}) {
+        CAPTURE(project);
+        const auto uri = fixture.open_top(analyzer, project);
+        const std::string own = project == "chip_a" ? "leaf_a" : "leaf_b";
+        const std::string other = project == "chip_a" ? "leaf_b" : "leaf_a";
+        CHECK(connect_module_json(analyzer, uri, own).find("top.u_fifo.") != std::string::npos);
+        CHECK(connect_module_json(analyzer, uri, other).find("\"error\"") != std::string::npos);
+        const auto fifo = connect_module_json(analyzer, uri, "fifo");
+        CHECK((fifo.find("\"logic [1:0]\"") != std::string::npos) == (project == "chip_b"));
     }
 }
 
@@ -939,6 +902,51 @@ TEST_CASE("every feature reads the ports of the module go-to-definition goes to"
         found += diag.message + "\n";
     CHECK(found.find("missing port '" + p + "_clk'") != std::string::npos);
     CHECK(found.find(other + "_") == std::string::npos);
+}
+
+TEST_CASE("a module of another directory is this project's when its filelist has it",
+          "[project-root][module-proximity][design-units]") {
+    // chip/files.f names lib/fifo.sv; chip/nested, a project of its own, is nearer.
+    TempTree tree("listed-elsewhere");
+    tree.write("chip/lazyverilog.toml", "[design]\n");
+    tree.write("chip/nested/lazyverilog.toml", "[design]\n");
+    const auto good = tree.write("lib/fifo.sv", "module fifo (input logic good);\nendmodule\n");
+    const auto wrong =
+        tree.write("chip/nested/fifo.sv", "module fifo (input logic wrong);\nendmodule\n");
+    const std::string text = "module top;\n  logic w;\n  fifo u_f (w);\nendmodule\n";
+    const auto top = tree.write("chip/top.sv", text);
+
+    std::vector<ProjectCompilationInputs> projects(2);
+    projects[0].root = tree.root / "chip";
+    projects[0].files = {top.string(), good.string()};
+    projects[1].root = tree.root / "chip/nested";
+    projects[1].files = {wrong.string()};
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs(std::move(projects));
+    analyzer.set_extra_files({top.string(), good.string(), wrong.string()});
+    const auto uri = uri_from_path(top);
+    analyzer.open(uri, text);
+    analyzer.wait_for_background_index_idle();
+
+    const auto def = analyzer.definition_of(uri, 2, 3);
+    REQUIRE(def);
+    CHECK(def->uri == uri_from_path(good));
+    const auto rows = single_interface_json(analyzer, uri, "u_f");
+    CHECK(rows.find("good") != std::string::npos);
+    CHECK(rows.find("wrong") == std::string::npos);
+
+    // Positional AutoInst must not guess between declarations: only one is this project's.
+    lsCodeActionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.range.start = params.range.end = lsPosition(2, 8);
+    Config config;
+    config.autoinst.use_named_arguments = false;
+    const auto actions = provide_code_actions(analyzer, config, params);
+    CHECK(std::ranges::any_of(actions, [](const auto& action) {
+        return action.title.starts_with("AutoInst") && action.edit.has_value();
+    }));
 }
 
 TEST_CASE("the RTL tree stays in the project it is asked in",
@@ -1081,14 +1089,6 @@ TEST_CASE("nearest-first ordering ranks without filtering", "[module-proximity]"
     CHECK(paths(by_path_proximity(std::span<const Candidate>(one_project),
                                   "/w/chip_a/rtl/top.sv")) ==
           std::vector<std::string>{"/w/chip_a/rtl/a.sv", "/w/chip_a/rtl/b.sv"});
-
-    // The in-place variant moves the same elements into the same order.
-    std::vector<Candidate> owned = files;
-    order_by_path_proximity(owned, "/w/chip_b/rtl/top.sv");
-    std::vector<std::string> owned_paths;
-    for (const auto& c : owned)
-        owned_paths.push_back(c.path);
-    CHECK(owned_paths == from_b);
 }
 
 TEST_CASE("project root: the File hint answers exactly as the stat would", "[project-root]") {

@@ -11,10 +11,15 @@
 /// strings manually. Keeping that boundary here avoids leaking LspCpp protocol
 /// types into the feature logic and makes the code easy to unit-test by parsing
 /// the returned JSON if needed.
-std::string connect_info_json(const Analyzer& analyzer, const std::string& uri,
-                              bool lazy_hierarchy = false);
-std::string connect_hierarchy_children_json(const Analyzer& analyzer, const std::string& uri,
-                                            const std::string& parent_path);
+/// The ports of the module @p name and its instances in the hierarchy, to choose from:
+/// `{"ports":[..],"instances":[{"inst_name","module_name","hierarchical_path"}]}`.
+std::string connect_module_json(const Analyzer& analyzer, const std::string& uri,
+                                const std::string& name);
+/// The instances a connection of these two passes through, each with its ports, in the
+/// order connect_apply takes the names of theirs: from the end up.
+/// `{"source":[{"module_name","hierarchical_path","ports"}],"dest":[..]}`.
+std::string connect_route_json(const Analyzer& analyzer, const std::string& uri,
+                               const std::string& source_path, const std::string& dest_path);
 std::string connect_apply_preview_json(const Analyzer& analyzer, const std::string& uri,
                                        const std::string& source_path,
                                        const std::string& source_port,
