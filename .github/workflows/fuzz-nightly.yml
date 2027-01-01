@@ -22,9 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # Only the two designs the corpus uses; the other corpora are large.
+      # The designs the steps below use; the other corpora are large.
       - name: Fetch corpora
-        run: scripts/fetch-corpora.sh cva6 ibex
+        run: scripts/fetch-corpora.sh cva6 ibex cv32e40p Cores-VeeR-EL2
 
       - name: Configure
         run: cmake -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=address,undefined
@@ -59,7 +59,7 @@ jobs:
         run: build-asan/lazyverilog-tests "~[scaling]~[invariants]"
 
       # RTL only: the invariant pass costs about 1.5 s per file, so the whole of
-      # both repositories would not fit next to the fuzz hour.
+      # these repositories would not fit next to the fuzz hour.
       - name: Invariants
         if: ${{ !cancelled() }}
         timeout-minutes: 40
@@ -67,6 +67,8 @@ jobs:
           mkdir -p /tmp/invariants
           ln -s "$PWD/tests/rtl/cva6/core" /tmp/invariants/cva6
           ln -s "$PWD/tests/rtl/ibex/rtl" /tmp/invariants/ibex
+          ln -s "$PWD/tests/rtl/cv32e40p/rtl" /tmp/invariants/cv32e40p
+          ln -s "$PWD/tests/rtl/Cores-VeeR-EL2/design" /tmp/invariants/veer
           LAZYVERILOG_INVARIANT_CORPUS=/tmp/invariants build-asan/lazyverilog-tests "[invariants]"
 
       - name: Upload failing sessions

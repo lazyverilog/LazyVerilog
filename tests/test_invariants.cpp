@@ -3,6 +3,7 @@
 // override with LAZYVERILOG_INVARIANT_CORPUS.  Known violations live in
 // tests/invariants_exclusions.txt as `<invariant> <path relative to corpus>  # reason`.
 #include "analyzer.hpp"
+#include "features/completion.hpp"
 #include "features/folding_range.hpp"
 #include "features/formatter.hpp"
 #include "features/rename.hpp"
@@ -168,7 +169,8 @@ bool same_place(const std::optional<Location>& a, const std::optional<Location>&
 
 } // namespace
 
-TEST_CASE("invariants: format, folding, rename/references, definition over a corpus",
+TEST_CASE("invariants: format, folding, rename/references, definition, hover, completion over a "
+          "corpus",
           "[invariants]") {
     const char* env = std::getenv("LAZYVERILOG_INVARIANT_CORPUS");
     const fs::path corpus = env && *env ? fs::path(env)
@@ -254,6 +256,28 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                     ref_spans.emplace(r.uri, r.line, r.col, r.end_line, r.end_col);
 
                 const auto name = analyzer.identifier_at(uri, line, col)->name;
+                // What leads somewhere says what it is, and is offered where it is written.
+                if (const auto leads = analyzer.definition_of(uri, line, col);
+                    leads && name != "include") {
+                    INFO("invariant shown, file " << rel << ", position " << line << ":" << col
+                                                  << " (" << name << ")");
+                    CHECK(analyzer.symbol_at(uri, line, col));
+                    const auto before = text_at(files[i], line, 0).substr(0, size_t(col));
+                    // In the text of a macro what its parameters are and where it is called
+                    // can tell, which only the definition asks for.
+                    const bool in_macro = !define_around(*analyzer.get_state(uri), line).empty();
+                    if (!in_macro && before.size() > 1 && before.back() == '.' &&
+                        (is_word(before[before.size() - 2]) || before[before.size() - 2] == ']')) {
+                        lsTextDocumentPositionParams at;
+                        at.textDocument.uri.raw_uri_ = uri;
+                        at.position = lsPosition(line, col);
+                        const auto offered = complete(at, completion_document_state(analyzer, at),
+                                                      analyzer, DesignConfig{});
+                        CHECK(std::ranges::any_of(
+                            offered.items, [&](const auto& each) { return each.label == name; }));
+                    }
+                }
+
                 if (!skip("rename-references")) {
                     TextDocumentRename::Params params;
                     params.textDocument.uri.raw_uri_ = uri;

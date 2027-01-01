@@ -301,7 +301,9 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                     if (!decl)
                         continue;
                     add_port(entry.ports, index, resolver, sm, decl->name, direction, "type", "type",
-                             {}, type_parameter_default(*decl, sm));
+                             decl->assignment ? render_type(sm, *decl->assignment->type)
+                                              : TypeText{},
+                             type_parameter_default(*decl, sm));
                     add_type_parameter_typedef(*decl, index, resolver, sm, entry.name);
                 }
                 continue;

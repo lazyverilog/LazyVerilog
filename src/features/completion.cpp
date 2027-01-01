@@ -959,7 +959,7 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
                           std::chrono::milliseconds budget) {
     const auto& uri = params.textDocument.uri.raw_uri_;
     auto latest = analyzer.get_state(uri);
-    if (!latest || latest->tree)
+    if (!latest)
         return latest;
     // Plain identifier typing answers from the placeholder, as it always did:
     // only a `.`, `::` or `` ` `` context reads the tree, and nvim-cmp asks on
@@ -973,6 +973,13 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
     // `include "defs. -- a path, answered without the tree.
     if (before == '.' && include_path_start(latest->text, pos))
         return latest;
+    // What a dot leads to is asked of a parse that read it: one more, when the file's own
+    // did not.
+    const auto reading = [&](std::shared_ptr<const DocumentState> state) {
+        return before == '`' || state->parse_time > budget ? state : analyzer.read_at(state, pos);
+    };
+    if (latest->tree)
+        return reading(latest);
     // Waiting only pays when the parse can land inside the budget, counted
     // from the oldest edit still unparsed: a file whose last parse took longer,
     // or a worker already that far behind, would only add the budget to the
@@ -987,7 +994,7 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
                                : budget;
     auto parsed = analyzer.get_parsed_state(uri, remaining);
     latest = analyzer.get_state(uri);
-    return parsed && latest && parsed->text == latest->text ? parsed : latest;
+    return parsed && latest && parsed->text == latest->text ? reading(parsed) : latest;
 }
 
 // ── Project macros ────────────────────────────────────────────────────────────

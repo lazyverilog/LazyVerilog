@@ -1,6 +1,7 @@
 #include "autowire.hpp"
 #include "../design_units.hpp"
-#include "../lsp_position.hpp"
+#include "../port_type.hpp"
+#include "../project_names.hpp"
 #include "../syntax_index_shared.hpp"
 #include <algorithm>
 #include <set>
@@ -22,12 +23,19 @@ struct SignalDecl {
 
 // ── The missing signals ──────────────────────────────────────────────────────
 
-/// The declaration of @p signal, connected to @p port_name of @p module_name.
-/// Nullopt when that port does not drive it.
-static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::string& module_name,
-                                                const std::string& port_name, std::string signal) {
-    SignalDecl decl{std::move(signal), {"logic", ""}, "", module_name};
-    const auto* unit = units.find(module_name);
+/// A signal the module drives, and where.
+struct Driven {
+    SignalDecl decl;
+    slang::parsing::Token name;
+};
+
+/// The declaration of a signal connected to @p port_name of the @p unit called
+/// @p module_name.  Nullopt when that port does not drive it.
+static std::optional<SignalDecl> driven_by_port(const DesignUnits::Unit* unit,
+                                                const OutsideInstance* outside,
+                                                const std::string& module_name,
+                                                const std::string& port_name) {
+    SignalDecl decl{{}, {"logic", ""}, "", module_name};
     if (!unit)
         return decl;
     const auto it = unit->module->port_by_name.find(port_name);
@@ -36,45 +44,51 @@ static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::s
     const auto& port = unit->module->ports[it->second];
     if (!port.direction.empty() && port.direction != "output" && port.direction != "inout")
         return std::nullopt;
-    decl.unpacked = port.unpacked_dimensions;
-    if (!port.signal_type.empty())
-        decl.type = port.signal_type;
+    auto signal = (*outside)({port.signal_type, port.unpacked_dimensions});
+    decl.unpacked = std::move(signal.unpacked);
+    if (!signal.type.empty())
+        decl.type = std::move(signal.type);
     return decl;
 }
 
-static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& module,
+static std::vector<SignalDecl> missing_signals(const DocumentState& state, const Document& doc,
+                                               const ModuleDeclarationSyntax& module,
                                                DesignUnits& units) {
-    std::vector<SignalDecl> instances, assigns, combs;
-    const auto target = [](const ExpressionSyntax& node) {
-        return node.kind == SyntaxKind::AssignmentExpression
-                   ? std::string(plain_identifier(node.as<BinaryExpressionSyntax>().left))
-                   : std::string{};
+    std::vector<Driven> instances, assigns, combs;
+    const auto assigned = [](std::vector<Driven>& to, const ExpressionSyntax& node,
+                             const char* group) {
+        if (node.kind == SyntaxKind::AssignmentExpression)
+            if (const auto name = plain_name(node.as<BinaryExpressionSyntax>().left))
+                to.push_back({{{}, {"logic", ""}, "", group}, name});
     };
     bool in_comb = false;
     auto visitor = makeSyntaxVisitor(
         [&](auto&, const HierarchyInstantiationSyntax& node) {
             const std::string module_name(node.type.valueText());
+            const auto* unit = units.find(module_name);
+            std::optional<OutsideInstance> outside;
+            if (unit)
+                outside.emplace(*unit->module, node.parameters, doc.sm);
             for (const auto* inst : node.instances) {
                 for (const auto* connection : inst->connections) {
                     const auto* named = connection->as_if<NamedPortConnectionSyntax>();
                     if (!named)
                         continue;
-                    const std::string port(named->name.valueText());
                     // `.b` connects the signal of that name.
-                    auto signal =
-                        named->openParen
-                            ? std::string(plain_identifier(connection_expression(named->expr)))
-                            : port;
-                    if (signal.empty())
+                    const auto signal = named->openParen
+                                            ? plain_name(connection_expression(named->expr))
+                                            : named->name;
+                    if (!signal)
                         continue;
-                    if (auto decl = driven_by_port(units, module_name, port, std::move(signal)))
-                        instances.push_back(std::move(*decl));
+                    if (auto decl = driven_by_port(unit, outside ? &*outside : nullptr, module_name,
+                                                   std::string(named->name.valueText())))
+                        instances.push_back({std::move(*decl), signal});
                 }
             }
         },
         [&](auto&, const ContinuousAssignSyntax& node) {
             for (const auto* assignment : node.assignments)
-                assigns.push_back({target(*assignment), {"logic", ""}, "", "__assign__"});
+                assigned(assigns, *assignment, "__assign__");
         },
         [&](auto& self, const ProceduralBlockSyntax& node) {
             in_comb = node.kind == SyntaxKind::AlwaysCombBlock;
@@ -83,7 +97,7 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
         },
         [&](auto& self, const BinaryExpressionSyntax& node) {
             if (in_comb)
-                combs.push_back({target(node), {"logic", ""}, "", "__always_comb__"});
+                assigned(combs, node, "__always_comb__");
             self.visitDefault(node);
         },
         [&](auto& self, const ModuleDeclarationSyntax& node) {
@@ -92,12 +106,25 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
         });
     module.visit(visitor);
 
-    auto known = syntax_edit::declared_names(module);
+    OwnNames own(state);
+    const auto place = [&](const slang::parsing::Token& name) {
+        // What an `include file writes stands where the module does.
+        auto at = doc.spelled(name);
+        if (!at)
+            at = doc.typed(module.header->name);
+        return doc.position(at->begin);
+    };
+    std::set<std::string> taken;
     std::vector<SignalDecl> result;
     for (auto* signals : {&instances, &assigns, &combs})
-        for (auto& signal : *signals)
-            if (!signal.name.empty() && known.insert(signal.name).second)
-                result.push_back(std::move(signal));
+        for (auto& [decl, name] : *signals) {
+            decl.name = name.valueText();
+            if (decl.name.empty() || taken.contains(decl.name) ||
+                own.declares(decl.name, place(name)))
+                continue;
+            taken.insert(decl.name);
+            result.push_back(std::move(decl));
+        }
     return result;
 }
 
@@ -154,7 +181,7 @@ std::optional<AutowireResult> autowire(const DocumentState& state, DesignUnits& 
     const auto* module = doc ? syntax_edit::module_at(*doc, state.tree->root(), target_line) : nullptr;
     if (!module)
         return std::nullopt;
-    auto signals = missing_signals(*module, units);
+    auto signals = missing_signals(state, *doc, *module, units);
     if (signals.empty())
         return std::nullopt;
     std::set<std::string> names;

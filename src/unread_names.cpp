@@ -926,6 +926,9 @@ void blank(std::string& in, size_t start, size_t end) {
 
 struct Chain {
     std::vector<std::pair<size_t, size_t>> branches;
+    std::vector<std::string_view> conditions; ///< of each; empty for an `else
+    bool inverted{false};                     ///< the first is an `ifndef
+    size_t start{0}, end{0};                  ///< with its directives
 };
 /// Where each branch of each conditional in @p text is, and where the directives are.
 std::pair<std::vector<Chain>, std::vector<std::pair<size_t, size_t>>>
@@ -933,6 +936,11 @@ conditionals(std::string_view text) {
     std::vector<Chain> chains;
     std::vector<size_t> open;
     std::vector<std::pair<size_t, size_t>> directives;
+    /// What the directive from @p tick to @p end asks for.
+    const auto condition = [&](size_t tick, size_t end) {
+        const auto start = std::min(past_gap(text, past_word(text, tick + 1)), end);
+        return text.substr(start, end - start);
+    };
     for (size_t at = 0; at < text.size();) {
         if (const auto past = past_quiet(text, at); past != at) {
             at = past;
@@ -949,7 +957,11 @@ conditionals(std::string_view text) {
         case Directive::If:
             at = past_condition(text, at);
             open.push_back(chains.size());
-            chains.push_back({{{at, text.size()}}});
+            chains.push_back({.branches = {{at, text.size()}},
+                              .conditions = {condition(tick, at)},
+                              .inverted = name == "ifndef",
+                              .start = tick,
+                              .end = text.size()});
             directives.emplace_back(tick, at);
             break;
         case Directive::Else:
@@ -959,12 +971,15 @@ conditionals(std::string_view text) {
                 auto& branches = chains[open.back()].branches;
                 branches.back().second = tick;
                 branches.emplace_back(at, text.size());
+                chains[open.back()].conditions.push_back(
+                    name == "elsif" ? condition(tick, at) : std::string_view{});
                 directives.emplace_back(tick, at);
             }
             break;
         case Directive::End:
             if (!open.empty()) {
                 chains[open.back()].branches.back().second = tick;
+                chains[open.back()].end = at;
                 open.pop_back();
                 directives.emplace_back(tick, at);
             }
@@ -1136,6 +1151,66 @@ std::string reading_around(std::string_view text, size_t at, const std::vector<s
             if (it != taken)
                 blank(result, it->first, it->second);
     }
+    return result;
+}
+
+std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line,
+                                      size_t at) {
+    std::optional<std::string> result;
+    std::vector<UnreadName> here(1);
+    here.front().offset = at;
+    here.front().line = line;
+    only_not_taken(text, graph, here);
+    if (!here.empty()) {
+        result.emplace(text);
+        const auto chains = conditionals(text).first;
+        const auto holds = [&](const auto& branch) {
+            return branch.first <= at && at < branch.second;
+        };
+        // What the branches around the place say of the macros they ask for.
+        std::map<std::string_view, bool> defined;
+        for (const auto& chain : chains)
+            if (std::ranges::any_of(chain.branches, holds))
+                for (size_t i = 0; i < chain.branches.size(); ++i) {
+                    const bool taken = holds(chain.branches[i]);
+                    if (!chain.conditions[i].empty())
+                        defined.emplace(chain.conditions[i], taken != (i == 0 && chain.inverted));
+                    if (taken)
+                        break;
+                }
+        // The same everywhere; of any other macro the parse knows.
+        for (const auto& chain : chains) {
+            size_t taken = 0;
+            bool known = true;
+            for (; taken < chain.branches.size(); ++taken) {
+                if (holds(chain.branches[taken]) || chain.conditions[taken].empty())
+                    break;
+                const auto it = defined.find(chain.conditions[taken]);
+                known = it != defined.end();
+                if (!known || it->second != (taken == 0 && chain.inverted))
+                    break;
+            }
+            if (!known)
+                continue;
+            const bool any = taken < chain.branches.size();
+            blank(*result, chain.start, any ? chain.branches[taken].first : chain.end);
+            if (any)
+                blank(*result, chain.branches[taken].second, chain.end);
+        }
+    }
+    const auto code = without_comments(result ? std::string_view(*result) : text);
+    each_define(code, [&](const DefineText& define) {
+        const auto start = size_t(define.body.data() - code.data());
+        const auto end = start + define.body.size();
+        if (at < start || at > end)
+            return;
+        if (!result)
+            result.emplace(text);
+        blank(*result, code.rfind('`', size_t(define.name.data() - code.data())), start);
+        for (auto i = start; i < end; ++i)
+            if (code[i] == '\\' && (code[i + 1] == '\n' || code[i + 1] == '\r'))
+                (*result)[i] = ' ';
+    });
     return result;
 }
 

@@ -65,6 +65,28 @@ std::shared_ptr<const std::vector<names::File>> document_names(const DocumentSta
     return state.names_cache_;
 }
 
+OwnNames::OwnNames(const DocumentState& state)
+    : project_(*document_names(state)), own_(uri_from_path(state.normalized_path)) {}
+
+bool OwnNames::declares(std::string_view name, std::pair<int, int> place) {
+    ++place.first;
+    return std::ranges::any_of(project_.shards_of(own_), [&](uint32_t shard) {
+        const auto& graph = project_.graph(shard);
+        const names::Use use{.name = graph.find(name),
+                             .scope = graph.scope_at(place),
+                             .line = place.first,
+                             .col = place.second};
+        if (use.name == names::kNone)
+            return false;
+        const auto meaning = resolver_.resolve(shard, use);
+        return std::ranges::any_of(meaning.decls, [&](names::DeclRef decl) {
+            const auto kind = project_.decl(decl).kind;
+            return kind != names::DeclKind::Module && kind != names::DeclKind::Interface &&
+                   kind != names::DeclKind::Package;
+        });
+    });
+}
+
 bool is_macro_name(const DocumentState& state, const IdentifierAtPosition& name) {
     return std::ranges::any_of(get_dynamic_index(state).macro_references, [&](const auto& ref) {
         return ref.name == name.name && ref.line == name.line + 1 && ref.col == name.col;
@@ -1421,31 +1443,20 @@ bool Analyzer::expand_macros(std::span<names::File> read, const std::vector<name
     return left;
 }
 
-Analyzer::ProjectNames::ProjectNames(
-    std::vector<names::File> files, const std::vector<std::shared_ptr<const DocumentState>>& states,
-    const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-    std::shared_ptr<const ProjectParseInputs> inputs, MacroSources sources)
-    : open(states.begin(), states.end()), extra(extra),
-      place(std::make_shared<const std::unordered_map<std::string, size_t>>(places_of(*extra))),
-      inputs(std::move(inputs)), sources(std::move(sources)), project(std::move(files)) {
+Analyzer::KeptNames::KeptNames(
+    std::shared_ptr<ProjectNames> names,
+    const std::vector<std::shared_ptr<const DocumentState>>& states,
+    const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra, MacroSources sources,
+    bool lacks_macros)
+    : names(std::move(names)), open(states.begin(), states.end()), extra(extra),
+      sources(std::move(sources)), lacks_macros(lacks_macros) {
     for (const auto& each : *extra)
         indexes.push_back(each.index);
     for (const auto& state : states)
         written.push_back(document_names(*state));
 }
 
-Analyzer::ProjectNames::ProjectNames(
-    std::vector<names::File> files, const std::vector<std::shared_ptr<const DocumentState>>& states,
-    const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra, const ProjectNames& before)
-    : open(states.begin(), states.end()), extra(extra), place(before.place),
-      inputs(before.inputs), sources(before.sources), project(std::move(files), before.project) {
-    for (const auto& each : *extra)
-        indexes.push_back(each.index);
-    for (const auto& state : states)
-        written.push_back(document_names(*state));
-}
-
-bool Analyzer::ProjectNames::same_closed(
+bool Analyzer::KeptNames::same_closed(
     const std::vector<std::shared_ptr<const DocumentState>>& states,
     const std::vector<ExtraIndexInfo>& snapshot) const {
     std::unordered_set<std::string> buffers;
@@ -1454,11 +1465,11 @@ bool Analyzer::ProjectNames::same_closed(
     return std::ranges::equal(snapshot, indexes, [&](const auto& is, const auto& was) {
         return is.index == was.lock() ||
                (buffers.contains(is.uri) &&
-                place->contains(is.uri) == (is.index && is.index->names));
+                names->place->contains(is.uri) == (is.index && is.index->names));
     });
 }
 
-std::optional<std::vector<names::File>> Analyzer::ProjectNames::edited(
+std::optional<std::vector<names::File>> Analyzer::KeptNames::edited(
     const std::vector<std::shared_ptr<const DocumentState>>& states,
     const std::vector<ExtraIndexInfo>& snapshot, const MacroSources& now) const {
     if (open.size() != states.size() || !(sources == now) || !same_closed(states, snapshot))
@@ -1479,7 +1490,7 @@ std::optional<std::vector<names::File>> Analyzer::ProjectNames::edited(
                                     return then.uri == is.uri &&
                                            (is.uri == own
                                                 ? names::same_outline(*then.graph, *is.graph)
-                                                : place->contains(is.uri) ||
+                                                : names->place->contains(is.uri) ||
                                                       *then.graph == *is.graph);
                                 }))
             return std::nullopt;
@@ -1490,11 +1501,11 @@ std::optional<std::vector<names::File>> Analyzer::ProjectNames::edited(
     return result;
 }
 
-bool Analyzer::ProjectNames::is_of(
+bool Analyzer::KeptNames::is_of(
     const std::vector<std::shared_ptr<const DocumentState>>& states,
     const std::shared_ptr<const std::vector<ExtraIndexInfo>>& snapshot,
     const std::shared_ptr<const ProjectParseInputs>& now) const {
-    return extra.lock() == snapshot && inputs == now &&
+    return extra.lock() == snapshot && names->inputs == now &&
            std::ranges::equal(open, states,
                               [](const auto& was, const auto& is) { return was.lock() == is; });
 }
@@ -1567,14 +1578,14 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
     if (expand == Expand::All)
         expanding.lock();
     ExpandedByUri expanded;
-    std::shared_ptr<const ProjectNames> before;
+    std::shared_ptr<const KeptNames> before;
     auto sources = macro_sources(states, *extra, inputs);
     bool current = false;
     {
         std::lock_guard<std::mutex> lock(project_names_mutex_);
         if (project_names_ && project_names_->is_of(states, extra, inputs) &&
             (expand == Expand::Known || !project_names_->lacks_macros))
-            return project_names_;
+            return project_names_->names;
         before = project_names_;
         expanded = expanded_names_;
         current = expanded_from_ == sources;
@@ -1584,28 +1595,33 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
     if (const auto edited = before && expand == Expand::Known
                                 ? before->edited(states, *extra, sources)
                                 : std::nullopt) {
-        auto files = before->project.files();
+        const auto& was = before->names->project;
+        auto files = was.files();
         left = before->lacks_macros;
         for (const auto& each : *edited) {
-            auto& now = files[before->project.shards()[before->project.shards_of(each.uri).front()].file];
+            auto& now = files[was.shards()[was.shards_of(each.uri).front()].file];
             now.graph = each.graph;
             now.gave_up_with = nullptr;
             left |= expand_macros({&now, 1}, files, states, *extra, expand, current, expanded);
         }
-        names = std::make_shared<ProjectNames>(std::move(files), states, extra, *before);
+        names = std::make_shared<ProjectNames>(names::Project(std::move(files), was),
+                                               before->names->place, inputs);
     } else {
-        auto files = project_files(states, *extra, places_of(*extra));
+        auto place =
+            std::make_shared<const std::unordered_map<std::string, size_t>>(places_of(*extra));
+        auto files = project_files(states, *extra, *place);
         for (auto& file : files)
             std::ranges::copy(inputs->projects_listing(file.uri),
                               std::back_inserter(file.projects));
         names::hand_down_projects(files);
         left = expand_macros(files, files, states, *extra, expand, current, expanded);
-        names = std::make_shared<ProjectNames>(std::move(files), states, extra, inputs, sources);
+        names = std::make_shared<ProjectNames>(names::Project(std::move(files)), std::move(place),
+                                               inputs);
     }
-    names->lacks_macros = left;
+    auto kept = std::make_shared<const KeptNames>(names, states, extra, sources, left);
     {
         std::lock_guard<std::mutex> lock(project_names_mutex_);
-        project_names_ = names;
+        project_names_ = std::move(kept);
         if (expand == Expand::All) {
             expanded_names_ = std::move(expanded);
             expanded_from_ = std::move(sources);

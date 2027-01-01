@@ -129,10 +129,6 @@ std::string as_expression(std::string_view name);
 const slang::syntax::ModuleDeclarationSyntax*
 module_at(const Document& doc, const slang::syntax::SyntaxNode& root, int line, int col = -1);
 
-/// Every name @p module declares, its ports and parameters included, at any
-/// depth but in no nested module.
-std::set<std::string> declared_names(const slang::syntax::ModuleDeclarationSyntax& module);
-
 /// How often @p node refers to @p names: in expressions, and as `.name`.
 size_t count_uses(const slang::syntax::SyntaxNode& node, const std::set<std::string>& names);
 

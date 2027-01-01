@@ -139,6 +139,8 @@ Analyzer::declared_by(const std::shared_ptr<const DocumentState>& state,
             location.line == name.line && location.col == name.col)
             if (const auto unit = names->definition.unit_of(decl); !unit.decls.empty())
                 decl = unit.decls.front();
+        if (project.decl(decl).kind == names::DeclKind::ForwardTypedef)
+            decl = names->definition.defined_by(decl).value_or(decl);
         return {true, decl};
     };
     auto [written, decl] = look();

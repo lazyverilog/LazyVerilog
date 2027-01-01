@@ -405,6 +405,35 @@ endmodule
     CHECK(text.find(".i_b2(a_to_b_w)") != std::string::npos);
 }
 
+TEST_CASE("connect: a type is said with what each module on the way knows", "[connect]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/connect_outward_type_fixture.sv";
+    analyzer.open(uri, R"(
+module A #(parameter int W = 4, parameter type T = logic)(output T [W-1:0] o_a, output T q);
+endmodule
+module B(input logic [3:0] i_b);
+endmodule
+module A2 #(parameter int N = 2);
+    A #(.W(N)) u_a (.o_a());
+endmodule
+module top;
+    A2 #(.N(7)) u_a2 ();
+    B u_b (.i_b());
+    A #(.T(req_t)) u_c (.q());
+endmodule
+)");
+    const auto routed = edited(analyzer,
+                               connect_apply_edit_json(analyzer, uri, "top.u_a2.u_a", "o_a",
+                                                       "top.u_b", "i_b", "w", {"o_a2"}, {}),
+                               uri);
+    CHECK(routed.find("output logic [N-1:0] o_a2") != std::string::npos);
+    CHECK(routed.find("logic [7-1:0] w;") != std::string::npos);
+    const auto wired = edited(
+        analyzer,
+        interface_connect_edit_json(analyzer, uri, "u_c", "u_b", "q", "i_b", "w", "T"), uri);
+    CHECK(wired.find("  req_t w;") != std::string::npos);
+}
+
 TEST_CASE("connect: same child module under two parents routes through existing boundary ports", "[connect]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/connect_same_child_existing_ports.sv";

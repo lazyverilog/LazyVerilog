@@ -924,14 +924,8 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
     case DeclKind::Package:
         return {Type::Space, opening({ref.shard, decl.inner}), 0, {}, {}, {}};
     case DeclKind::ForwardTypedef: {
-        // The class can be in another file of the package.
-        for (const auto& each : declared(scope, graph.text(decl.name), true, nullptr).decls)
-            if (project_.decl(each).kind != DeclKind::ForwardTypedef)
-                return named_type(each, env);
-        for (const auto& each : project_.unit(graph.text(decl.name)))
-            if (project_.decl(each).kind != DeclKind::ForwardTypedef &&
-                is_type(project_.decl(each).kind))
-                return named_type(each, env);
+        if (const auto defined = defined_by(ref))
+            return named_type(*defined, env);
         return {Type::Outside, {}, 0, {}, {}, {}};
     }
     case DeclKind::TypeParameter: {
@@ -1472,6 +1466,22 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     return result;
 }
 
+std::optional<DeclRef> Resolver::defined_by(DeclRef forward) {
+    const auto name = project_.name(forward);
+    const auto is_defined = [&](const DeclRef& each) {
+        const auto kind = project_.decl(each).kind;
+        return kind != DeclKind::ForwardTypedef && is_type(kind);
+    };
+    // The class can be in another file of the package.
+    const auto around = opening({forward.shard, project_.decl(forward).scope});
+    for (const auto& each : declared(around, name, true, nullptr).decls)
+        if (is_defined(each))
+            return each;
+    const auto unit = project_.unit(name);
+    const auto it = std::ranges::find_if(unit, is_defined);
+    return it == unit.end() ? std::nullopt : std::optional(*it);
+}
+
 Meaning Resolver::unit_of(DeclRef instance) {
     const auto& graph = project_.graph(instance.shard);
     const auto& decl = project_.decl(instance);
@@ -1486,8 +1496,8 @@ Meaning Resolver::unit_of(DeclRef instance) {
 
 // ── what a dot can be followed by ───────────────────────────────────────────
 
-void Resolver::add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen) {
-    if (!seen.insert(scope).second)
+void Resolver::add_scope(Members& result, ScopeRef scope, Listed& listed) {
+    if (!listed.scopes.insert(scope).second)
         return;
     std::vector<DeclRef> decls;
     for (const auto& part : project_.parts(scope)) {
@@ -1500,14 +1510,14 @@ void Resolver::add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& se
 }
 
 void Resolver::add_package(Members& result, std::string_view package, const Context& at,
-                           std::set<ScopeRef>& seen) {
+                           Listed& listed) {
     for (const auto& decl : in_unit(at, package, true).decls) {
         if (project_.decl(decl).kind != DeclKind::Package)
             continue;
         const auto scope = opening({decl.shard, project_.decl(decl).inner});
-        if (seen.contains(scope))
+        if (listed.scopes.contains(scope))
             continue;
-        add_scope(result, scope, seen);
+        add_scope(result, scope, listed);
         std::vector<const Import*> imports;
         bool everything = false; // `export *::*;`
         for (const auto& part : project_.parts(scope)) {
@@ -1523,7 +1533,7 @@ void Resolver::add_package(Members& result, std::string_view package, const Cont
                 if (each->package == kNone || !(each->exported || everything))
                     continue;
                 if (each->item == kNone)
-                    add_package(result, graph.text(each->package), at, seen);
+                    add_package(result, graph.text(each->package), at, listed);
                 else {
                     std::set<ScopeRef> none;
                     result.levels.push_back(in_package(graph.text(each->package),
@@ -1535,7 +1545,7 @@ void Resolver::add_package(Members& result, std::string_view package, const Cont
     }
 }
 
-void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& seen) {
+void Resolver::add_members(Members& result, const Type& of, Listed& listed) {
     if (of.dims > 0) {
         result.array = true;
         return;
@@ -1548,30 +1558,32 @@ void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& 
     case Type::Any:
     case Type::Given:
         for (const auto& each : of.types)
-            add_members(result, each, seen);
+            add_members(result, each, listed);
         return;
     case Type::Open:
+        if (!listed.parameters.insert(of.parameter).second)
+            return;
         for (const auto& each : possible(of.parameter))
-            add_members(result, each, seen);
+            add_members(result, each, listed);
         return;
     case Type::Space:
-        add_scope(result, of.scope, seen);
+        add_scope(result, of.scope, listed);
         if (project_.scope(of.scope).kind == ScopeKind::Modport) // see member()
-            add_scope(result, parent(of.scope), seen);
+            add_scope(result, parent(of.scope), listed);
         return;
     case Type::Class: {
         const auto all = lineage(of);
         for (const auto& each : all.classes)
-            add_scope(result, each.scope, seen);
+            add_scope(result, each.scope, listed);
         if (!all.ends)
-            add_members(result, all.end, seen);
+            add_members(result, all.end, listed);
         return;
     }
     }
 }
 
 void Resolver::add_imports(Members& result, ScopeRef scope, const Context& at,
-                           std::set<ScopeRef>& seen) {
+                           Listed& listed) {
     for (const bool wildcard : {false, true})
         for (const auto& part : project_.parts(scope)) {
             const auto& graph = project_.graph(part.shard);
@@ -1584,7 +1596,7 @@ void Resolver::add_imports(Members& result, ScopeRef scope, const Context& at,
                 const auto package = graph.text(import->package);
                 std::set<ScopeRef> none;
                 if (wildcard)
-                    add_package(result, package, at, seen);
+                    add_package(result, package, at, listed);
                 else
                     result.levels.push_back(
                         in_package(package, graph.text(import->item), false, at, none).decls);
@@ -1593,7 +1605,7 @@ void Resolver::add_imports(Members& result, ScopeRef scope, const Context& at,
 }
 
 /// The names lookup() finds from @p at, in its order.
-void Resolver::add_visible(Members& result, const Context& at, std::set<ScopeRef>& seen) {
+void Resolver::add_visible(Members& result, const Context& at, Listed& listed) {
     bool in_point = false;
     for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
         const auto& here = project_.scope(scope);
@@ -1604,21 +1616,21 @@ void Resolver::add_visible(Members& result, const Context& at, std::set<ScopeRef
             continue;
         case ScopeKind::With:
         case ScopeKind::Bind:
-            add_members(result, value(around, here.base), seen);
+            add_members(result, value(around, here.base), listed);
             continue;
         case ScopeKind::Class:
-            add_members(result, {Type::Class, scope, 0, env_of(scope, at.env), {}, {}}, seen);
+            add_members(result, {Type::Class, scope, 0, env_of(scope, at.env), {}, {}}, listed);
             continue;
         default:
             break;
         }
-        if (seen.contains(scope))
+        if (listed.scopes.contains(scope))
             continue;
         if (here.kind == ScopeKind::Covergroup)
             for (const auto& sample : declared(scope, "sample", false, nullptr).decls)
                 if (const auto inner = project_.decl(sample).inner; inner != kNone)
-                    add_scope(result, {sample.shard, inner}, seen);
-        add_scope(result, scope, seen);
+                    add_scope(result, {sample.shard, inner}, listed);
+        add_scope(result, scope, listed);
         in_point |= here.kind == ScopeKind::Coverpoint;
         std::erase_if(result.levels.back(), [&](const DeclRef& ref) {
             const auto& decl = project_.decl(ref);
@@ -1627,22 +1639,22 @@ void Resolver::add_visible(Members& result, const Context& at, std::set<ScopeRef
                     ref.shard == at.shard &&
                     std::pair{at.line, at.col} < std::pair{decl.line, decl.col});
         });
-        add_imports(result, scope, at, seen);
+        add_imports(result, scope, at, listed);
         if (here.kind == ScopeKind::Subroutine && here.base != kNone)
             if (const auto cls = type(around, here.base); cls.kind == Type::Class)
-                add_visible(result, {cls.scope.shard, cls.scope.scope, {}, 0, 0}, seen);
+                add_visible(result, {cls.scope.shard, cls.scope.scope, {}, 0, 0}, listed);
     }
 }
 
 Resolver::Members Resolver::visible(uint32_t shard, std::pair<int, int> place,
                                     std::span<const uint32_t> units) {
     Members result;
-    std::set<ScopeRef> seen;
+    Listed listed;
     add_visible(result,
-                {shard, project_.graph(shard).scope_at(place), {}, place.first, place.second}, seen);
+                {shard, project_.graph(shard).scope_at(place), {}, place.first, place.second}, listed);
     for (const auto unit : units)
         if (const auto whole = opening({unit, 0}); whole.scope == 0)
-            add_scope(result, whole, seen);
+            add_scope(result, whole, listed);
     result.array = false; // of an array `with`, which has no names of its own
     return result;
 }
@@ -1661,25 +1673,25 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
     if (of == kNone)
         return result;
     const Context at{shard, use.scope, {}, use.line, use.col};
-    std::set<ScopeRef> seen;
+    Listed listed;
     if (dot) {
-        add_members(result, receiver(at, of), seen);
+        add_members(result, receiver(at, of), listed);
         return result;
     }
     const auto& expr = graph.exprs[of];
     if (expr.kind == ExprKind::Local) {
-        add_visible(result, at, seen);
+        add_visible(result, at, listed);
     } else if (expr.kind == ExprKind::Unit) {
-        add_scope(result, opening({shard, 0}), seen);
+        add_scope(result, opening({shard, 0}), listed);
     } else if (expr.kind == ExprKind::Name || expr.kind == ExprKind::TypeName) {
         const auto name = graph.text(expr.name);
         const auto holder = lookup(at, name, true);
         if (!holder.decls.empty() && project_.decl(holder.decls.front()).kind == DeclKind::Package)
-            add_package(result, name, at, seen);
+            add_package(result, name, at, listed);
         else
-            add_members(result, type_of(holder), seen);
+            add_members(result, type_of(holder), listed);
     } else
-        add_members(result, type(at, of), seen);
+        add_members(result, type(at, of), listed);
     return result;
 }
 

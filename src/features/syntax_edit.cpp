@@ -276,22 +276,6 @@ const ModuleDeclarationSyntax* module_at(const Document& doc, const SyntaxNode& 
     return found;
 }
 
-std::set<std::string> declared_names(const ModuleDeclarationSyntax& module) {
-    std::set<std::string> names;
-    auto visitor = makeSyntaxVisitor(
-        [&](auto& self, const DeclaratorSyntax& node) {
-            names.emplace(node.name.valueText());
-            self.visitDefault(node);
-        },
-        [&](auto&, const ExplicitAnsiPortSyntax& node) { names.emplace(node.name.valueText()); },
-        [&](auto& self, const ModuleDeclarationSyntax& node) {
-            if (&node == &module)
-                self.visitDefault(node);
-        });
-    module.visit(visitor);
-    return names;
-}
-
 namespace {
 
 bool is_declaration(const MemberSyntax& member) {

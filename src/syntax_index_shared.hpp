@@ -310,7 +310,9 @@ formal_entries(const slang::syntax::FunctionPrototypeSyntax& proto);
 const slang::syntax::ExpressionSyntax*
 strip_parens(const slang::syntax::ExpressionSyntax* expr);
 
-/// The identifier @p expr is, or empty when it is anything else.
+/// The identifier @p expr is, or none when it is anything else.
+slang::parsing::Token plain_name(const slang::syntax::ExpressionSyntax* expr);
+/// What that says, or empty.
 std::string_view plain_identifier(const slang::syntax::ExpressionSyntax* expr);
 
 /// The plain expression of a port connection or an argument, or null for a property.

@@ -750,11 +750,15 @@ const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
     return expr;
 }
 
-std::string_view plain_identifier(const ExpressionSyntax* expr) {
+slang::parsing::Token plain_name(const ExpressionSyntax* expr) {
     expr = strip_parens(expr);
-    if (const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr)
-        return name->identifier.valueText();
-    return {};
+    const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr;
+    return name ? name->identifier : slang::parsing::Token{};
+}
+
+std::string_view plain_identifier(const ExpressionSyntax* expr) {
+    const auto name = plain_name(expr);
+    return name ? name.valueText() : std::string_view{};
 }
 
 const ExpressionSyntax* connection_expression(const PropertyExprSyntax* expr) {

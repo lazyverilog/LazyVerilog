@@ -858,6 +858,7 @@ add_library(lazyverilog-core STATIC
     src/design_units.cpp
     src/members.cpp
     src/port_order.cpp
+    src/port_type.cpp
     src/declaration_text.cpp
     src/module_facts.cpp
     src/index_cache.cpp

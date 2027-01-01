@@ -2730,6 +2730,30 @@ TEST_CASE("definition: clocking blocks, clockvars and DPI imports resolve",
     std::filesystem::remove(path);
 }
 
+// What the branch writes is read for the request alone, and hover then asked those names
+// for what only the kept ones had: the server ended.
+TEST_CASE("definition: a module of another file in a branch that is off", "[definition]") {
+    Analyzer analyzer;
+    const auto path = write_temp_sv("lazyverilog_definition_branch.sv",
+                                    "module spare (input logic clk);\nendmodule\n");
+    const std::string uri = "file:///tmp/lazyverilog_definition_branch_top.sv";
+    analyzer.set_extra_files({path.string()});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(uri, "module top (input logic clk);\n"
+                       "`ifdef SPARE\n"
+                       "  spare u_spare (.clk(clk));\n"
+                       "`endif\n"
+                       "endmodule\n");
+    const auto loc = analyzer.definition_of(uri, 2, 4);
+    REQUIRE(loc);
+    CHECK(loc->uri == uri_from_path(path));
+    const auto shown = analyzer.symbol_at(uri, 2, 4);
+    REQUIRE(shown);
+    CHECK(shown->kind == "module");
+    CHECK(shown->doc.find("clk") != std::string::npos);
+    std::filesystem::remove(path);
+}
+
 // References listed these places while go-to-definition answered nothing there.
 TEST_CASE("definition: every place that references list leads to the declaration",
           "[definition]") {
@@ -2977,4 +3001,42 @@ TEST_CASE("hover: is where go-to-definition is, on an escaped name and an includ
         CHECK(analyzer.symbol_at(uri, 2, col).has_value());
     }
     CHECK_FALSE(analyzer.symbol_at(uri, 0, 2)); // a keyword
+}
+
+TEST_CASE("definition: of a class that a typedef announces is the class", "[definition]") {
+    Analyzer analyzer;
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_forward_typedef";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto write = [&](const std::string& name, const std::string& text) {
+        std::ofstream(dir / name, std::ios::binary) << text;
+        return (dir / name).string();
+    };
+    const std::string early = "typedef class comp;\nclass obj; comp c; endclass\n";
+    const std::string env = "class env extends comp; endclass\n";
+    const auto a = write("a.svh", early);
+    const auto b = write("b.svh", "class comp extends obj; endclass\n");
+    const auto c = write("c.svh", env);
+    std::string top;
+    SECTION("in a package") {
+        top = "package p;\n`include \"a.svh\"\n`include \"b.svh\"\n`include \"c.svh\"\nendpackage\n";
+    }
+    SECTION("outside of any") {
+        top = "`include \"a.svh\"\n`include \"b.svh\"\n`include \"c.svh\"\n";
+    }
+    analyzer.set_extra_files({write("p.sv", top)});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(uri_from_path(a), early);
+    analyzer.open(uri_from_path(c), env);
+    for (const auto& [file, line, col] : {std::tuple{a, 0, 14}, {a, 1, 11}, {c, 0, 18}}) {
+        CAPTURE(file, line);
+        const auto at = analyzer.definition_of(uri_from_path(file), line, col);
+        REQUIRE(at);
+        CHECK(at->uri == uri_from_path(b));
+        CHECK(at->col == 6);
+        const auto info = analyzer.symbol_at(uri_from_path(file), line, col);
+        REQUIRE(info);
+        CHECK(info->kind == "class");
+    }
+    std::filesystem::remove_all(dir);
 }

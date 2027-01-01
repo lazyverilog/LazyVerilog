@@ -61,8 +61,17 @@ something else by it, or a use of it the target. A rename asks before it edits.
 What shows one answer (`Analyzer::callees()`: signature help, argument hints) asks a
 resolver made `For::Display`. A type parameter is then its default, where a rename has to
 reach every type the project gives it; and a class that the text does not see is the one
-that a single package has, for a file no package `include`s yet. Both resolvers read the
-same graphs.
+that a single package has, for a file no package `include`s yet. Where a name leads, and what
+can follow one (go-to-definition, hover, completion), asks one made `For::Definition`. All
+three read the same graphs.
+
+What the parse did not read (a branch that is off, the text of a `` `define ``) has no names in
+the graph. Hover and definition read such a place again (`names::read_unread()`), and
+completion answers from a parse that has the branch on, or the text of the macro as code
+(`Analyzer::read_at()`).
+
+An edit that declares a signal asks `OwnNames` whether the name is declared where it is used.
+It is this resolver over the text that is edited and what that `include`s.
 
 Completion lists what is in scope (`Resolver::visible()`): the walk of `lookup()`, from the
 scope around the cursor (`Scope::begin`, `end`) outwards. It then asks which of the names it
