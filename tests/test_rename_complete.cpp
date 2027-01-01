@@ -3778,3 +3778,36 @@ TEST_CASE("a macro that nothing in the project defines is not renamed",
     CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("a.sv"), at)),
                       Catch::Matchers::ContainsSubstring("nothing in the project defines"));
 }
+
+TEST_CASE("a conditional's condition and the gap of a call do not hide whose a name is",
+          "[rename-complete]") {
+    for (const std::string text :
+         {"module t(input logic <A>, output logic q);\n`ifdef (A && B)\n`elsif (A || !B)\n`endif\n"
+          "  assign q = <A>;\nendmodule\n",
+          "module t(input logic <A>);\n`ifdef OFF\n  `UNK /* c */ (<A>)\n`endif\nendmodule\n"}) {
+        CAPTURE(text);
+        const Project project("A", {{"a.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+        REQUIRE(edit.changes);
+        CHECK(edit.changes->at(project.uri("a.sv")).size() == project.files[0].marks.size());
+    }
+}
+
+TEST_CASE("a macro can take a name that only the saved text of an open file defines",
+          "[rename-complete][macro-rename]") {
+    const Project project("OP", {{"a.sv", "`define <OP> 1\nint a = `<OP>;\n"},
+                                 {"d+e.sv", "`define GONE 1\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    auto uri = project.uri("d+e.sv");
+    if (const auto at = uri.find("d+e"); at != uri.npos)
+        uri.replace(at, 3, "d%2Be"); // as some editors send it
+    analyzer.open(uri, "int d;\n");
+    auto params = rename_params(project.uri("a.sv"),
+                                Project::position(project.files[0].text, project.files[0].marks[0]));
+    params.newName = "GONE";
+    CHECK(provide_rename(analyzer, params).changes);
+}

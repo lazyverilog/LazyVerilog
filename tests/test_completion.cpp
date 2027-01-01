@@ -4771,3 +4771,14 @@ TEST_CASE("completion: names follow each edit of a listed file", "[completion]")
     CHECK_FALSE(has_label(offered("module top;\n  assign aaa = \nendmodule\n", "assign aaa = "),
                           "aaa"));
 }
+
+TEST_CASE("completion: what is declared outside of any unit follows $unit::", "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_unit_scope.sv";
+    const std::string text = "int unit_v;\nmodule t;\n  int own;\n  initial own = $unit::;\nendmodule\n";
+    analyzer.open(uri, text);
+    const auto [line, col] = pos_after(text, "$unit::");
+    const auto result = complete_at(analyzer, uri, line, col);
+    CHECK(has_label(result, "unit_v"));
+    CHECK_FALSE(has_label(result, "own"));
+}

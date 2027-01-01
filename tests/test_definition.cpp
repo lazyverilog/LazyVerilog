@@ -2932,3 +2932,49 @@ TEST_CASE("definition: a localparam takes none of the types a class is given", "
         CHECK(found->line == 4);
     }
 }
+
+TEST_CASE("definition: which file is open does not decide what a macro is",
+          "[definition][hover]") {
+    Analyzer analyzer;
+    const auto dir = std::filesystem::path(
+        std::filesystem::temp_directory_path() / "lazyverilog_definition_near_macro");
+    std::filesystem::create_directories(dir / "zz");
+    std::filesystem::create_directories(dir / "ip/near");
+    const auto write = [&](const std::string& name, const std::string& text) {
+        std::ofstream(dir / name, std::ios::binary) << text;
+        return (dir / name).string();
+    };
+    const auto far = write("zz/far.sv", "`define W 99\n");
+    const auto near = write("ip/near/defs.sv", "`define W 1\n`undef W\n`define W 8\n");
+    const auto use = write("ip/near/use.sv", "module u; logic [`W:0] a; endmodule\n");
+    analyzer.set_extra_files({far, near, use});
+    analyzer.wait_for_background_index_idle();
+    const auto uri = uri_from_path(use);
+    analyzer.open(uri, "module u; logic [`W:0] a; endmodule\n");
+    const auto check = [&] {
+        const auto at = analyzer.definition_of(uri, 0, 18);
+        REQUIRE(at);
+        CHECK(at->uri == uri_from_path(near));
+        CHECK(at->line == 2);
+        const auto info = analyzer.symbol_at(uri, 0, 18);
+        REQUIRE(info);
+        CHECK(info->detail == "8");
+    };
+    check();
+    analyzer.open(uri_from_path(far), "`define W 99\n");
+    check();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("hover: is where go-to-definition is, on an escaped name and an include", "[hover]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/hover_escaped.sv";
+    const std::string text = "module t;\n  wire \\a+b ;\n  assign c = \\a+b ;\nendmodule\n";
+    analyzer.open(uri, text);
+    for (const int col : {13, 14, 15, 16}) {
+        CAPTURE(col);
+        CHECK(analyzer.definition_of(uri, 2, col).has_value());
+        CHECK(analyzer.symbol_at(uri, 2, col).has_value());
+    }
+    CHECK_FALSE(analyzer.symbol_at(uri, 0, 2)); // a keyword
+}

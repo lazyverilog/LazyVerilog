@@ -233,6 +233,12 @@ static size_t past_parentheses(std::string_view text, size_t at,
     return at;
 }
 
+/// Past what the directive that ends at @p at asks for: a name, or `(A && B)`.
+static size_t past_condition(std::string_view text, size_t at) {
+    at = past_gap(text, at);
+    return text.compare(at, 1, "(") == 0 ? past_parentheses(text, at) : past_word(text, at);
+}
+
 struct Params {
     std::vector<std::string_view> params, defaults; ///< as in DefineText
     size_t end{0};
@@ -839,11 +845,11 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             switch (directive(name)) {
             case Directive::If:
             case Directive::Name:
-                at = past_word(text, past_space(text, at));
+                at = past_condition(text, at);
                 break;
             case Directive::Else:
                 if (name == "elsif")
-                    at = past_word(text, past_space(text, at));
+                    at = past_condition(text, at);
                 break;
             case Directive::End:
                 break;
@@ -853,8 +859,7 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                 break;
             case Directive::None: {
                 const bool wrote = !writers.empty() && called(name, tick, end);
-                if (const auto open = past_space(text, at);
-                    open < text.size() && text[open] == '(') {
+                if (const auto open = past_gap(text, at); text.compare(open, 1, "(") == 0) {
                     calls.push_back({name, tick, ++depth, 0, wrote});
                     at = open + 1;
                 }
@@ -942,14 +947,14 @@ conditionals(std::string_view text) {
         const auto name = text.substr(tick + 1, at - tick - 1);
         switch (directive(name)) {
         case Directive::If:
-            at = past_word(text, past_space(text, at));
+            at = past_condition(text, at);
             open.push_back(chains.size());
             chains.push_back({{{at, text.size()}}});
             directives.emplace_back(tick, at);
             break;
         case Directive::Else:
             if (name == "elsif")
-                at = past_word(text, past_space(text, at));
+                at = past_condition(text, at);
             if (!open.empty()) {
                 auto& branches = chains[open.back()].branches;
                 branches.back().second = tick;
@@ -1015,17 +1020,9 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
     for (const auto tick : calls)
         base[tick] = '$';
     const auto end_of_call = [&](std::string_view in, size_t tick) {
-        auto end = past_space(in, past_word(in, tick));
-        for (size_t depth = 0; end < in.size(); ++end) {
-            if (const auto past = past_quiet(in, end); past != end) {
-                end = past - 1;
-                continue;
-            }
-            depth += in[end] == '(';
-            if (in[end] == ')' && --depth == 0)
-                return end + 1;
-        }
-        return end;
+        const auto end = past_word(in, tick);
+        const auto open = past_gap(in, end);
+        return in.compare(open, 1, "(") == 0 ? past_parentheses(in, open) : end;
     };
     const auto calls_of = [&](std::string_view in) {
         std::vector<CallText> found;

@@ -16,6 +16,11 @@ std::pair<bool, PathProximityScore> File::nearness(const File& other) const {
     return {together, path_proximity_score(uri, other.uri)};
 }
 
+bool File::is_nearer(const File& a, const File& b) const {
+    const auto near_a = nearness(a), near_b = nearness(b);
+    return near_a == near_b ? a.uri < b.uri : near_a > near_b;
+}
+
 bool File::is_of(std::string_view project) const {
     return std::ranges::binary_search(projects, project);
 }
@@ -1662,7 +1667,11 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
         return result;
     }
     const auto& expr = graph.exprs[of];
-    if (expr.kind == ExprKind::Name || expr.kind == ExprKind::TypeName) {
+    if (expr.kind == ExprKind::Local) {
+        add_visible(result, at, seen);
+    } else if (expr.kind == ExprKind::Unit) {
+        add_scope(result, opening({shard, 0}), seen);
+    } else if (expr.kind == ExprKind::Name || expr.kind == ExprKind::TypeName) {
         const auto name = graph.text(expr.name);
         const auto holder = lookup(at, name, true);
         if (!holder.decls.empty() && project_.decl(holder.decls.front()).kind == DeclKind::Package)

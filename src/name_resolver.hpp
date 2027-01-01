@@ -37,6 +37,9 @@ struct File {
     /// How near a declaration in @p other is, of several files that have one: a
     /// filelist both are in decides, then the path, as for go-to-definition.
     std::pair<bool, PathProximityScore> nearness(const File& other) const;
+    /// Whether @p a is nearer than @p b.  A tie goes by path: which of them is open must
+    /// not decide it.
+    bool is_nearer(const File& a, const File& b) const;
     bool is_of(std::string_view project) const;
 };
 
