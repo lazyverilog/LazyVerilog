@@ -64,7 +64,10 @@ struct Document {
     std::optional<ByteRange> spelled(const slang::parsing::Token& token) const;
     std::optional<ByteRange> find(const slang::syntax::SyntaxNode& node) const;
 
-    /// The same, refusing where there is none.
+    /// Where @p node starts in the document: at the `include` for one of an include file.
+    size_t start_of(const slang::syntax::SyntaxNode& node) const;
+
+    /// The same as find(), refusing where there is none.
     ByteRange spelled(const slang::syntax::SyntaxNode& node) const;
     /// A token that has to be typed right here, not come out of a macro.
     ByteRange typed(const slang::parsing::Token& token) const;

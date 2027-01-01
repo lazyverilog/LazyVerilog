@@ -436,7 +436,7 @@ class Editor {
         OwnNames own(*source.state);
         if (std::ranges::any_of(users, [&](const Instance& user) {
                 return user.file->uri == file.uri &&
-                       own.declares(*names.begin(), source.doc.position(user.offset));
+                       own.declares(*names.begin(), user.node->decl->name.location());
             }))
             return std::nullopt;
         const auto uses = [&](const MemberSyntax& member) {

@@ -9,6 +9,7 @@
 #include "project_filter.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
+#include "syntax_index_shared.hpp"
 #include "thread.hpp"
 #include "unread_names.hpp"
 
@@ -66,11 +67,15 @@ std::shared_ptr<const std::vector<names::File>> document_names(const DocumentSta
 }
 
 OwnNames::OwnNames(const DocumentState& state)
-    : project_(*document_names(state)), own_(uri_from_path(state.normalized_path)) {}
+    : state_(state), project_(*document_names(state)) {}
 
-bool OwnNames::declares(std::string_view name, std::pair<int, int> place) {
-    ++place.first;
-    return std::ranges::any_of(project_.shards_of(own_), [&](uint32_t shard) {
+bool OwnNames::declares(std::string_view name, slang::SourceLocation at) {
+    const auto& sm = state_.tree->sourceManager();
+    const auto place = spelled_pos_line1_col0(sm, at, {}, false);
+    auto file = uri_from_source_location(sm, at);
+    if (file == state_.uri) // it can be open under a symlinked path
+        file = uri_from_path(state_.normalized_path);
+    return std::ranges::any_of(project_.shards_of(file), [&](uint32_t shard) {
         const auto& graph = project_.graph(shard);
         const names::Use use{.name = graph.find(name),
                              .scope = graph.scope_at(place),

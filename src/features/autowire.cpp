@@ -107,20 +107,13 @@ static std::vector<SignalDecl> missing_signals(const DocumentState& state, const
     module.visit(visitor);
 
     OwnNames own(state);
-    const auto place = [&](const slang::parsing::Token& name) {
-        // What an `include file writes stands where the module does.
-        auto at = doc.spelled(name);
-        if (!at)
-            at = doc.typed(module.header->name);
-        return doc.position(at->begin);
-    };
     std::set<std::string> taken;
     std::vector<SignalDecl> result;
     for (auto* signals : {&instances, &assigns, &combs})
         for (auto& [decl, name] : *signals) {
             decl.name = name.valueText();
             if (decl.name.empty() || taken.contains(decl.name) ||
-                own.declares(decl.name, place(name)))
+                own.declares(decl.name, name.location()))
                 continue;
             taken.insert(decl.name);
             result.push_back(std::move(decl));

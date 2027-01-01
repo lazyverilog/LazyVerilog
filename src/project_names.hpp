@@ -20,14 +20,14 @@ std::shared_ptr<const std::vector<names::File>> document_names(const DocumentSta
 class OwnNames {
   public:
     explicit OwnNames(const DocumentState& state);
-    /// Whether a signal, a type or the like called @p name is declared where (@p line,
-    /// @p col), from 0, stands.
-    bool declares(std::string_view name, std::pair<int, int> place);
+    /// Whether a signal, a type or the like called @p name is declared where @p at stands, in
+    /// the text of the state or of what it `include`s.
+    bool declares(std::string_view name, slang::SourceLocation at);
 
   private:
+    const DocumentState& state_;
     const names::Project project_;
     names::Resolver resolver_{project_, names::Resolver::For::Display};
-    std::string own_;
 };
 
 /// Where @p decl is written, in the buffer it is open in if it is one of @p states.

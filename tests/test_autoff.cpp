@@ -339,6 +339,34 @@ TEST_CASE("autowire: a name that is declared where it cannot be used is missing"
           head + "  logic parity;\n  logic y;\n  logic m;\n\n" + body);
 }
 
+// An `include file's text stands in the module, next to what that file declares.
+TEST_CASE("autowire: a name that an include file drives", "[autowire]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_autowire_include";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "drives.svh") << "logic there;\n"
+                                         "assign there = 1'b0;\n"
+                                         "assign above = 1'b0;\n"
+                                         "assign nowhere = 1'b0;\n"
+                                         "`define DRIVE(n) assign n = 1'b1; assign fixed = n;\n"
+                                         "if (1) begin : g logic in_g; assign in_g = 1'b0; end\n";
+    const std::string uri = uri_from_path(dir / "m.sv");
+    const std::string head = "module m;\n  logic above;\n  logic given;\n";
+    const std::string text = head + "  `include \"drives.svh\"\n"
+                                    "  `DRIVE(given)\n"
+                                    "  assign there = 1'b1;\n"
+                                    "endmodule\n";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    DesignUnits units(analyzer, state);
+    const auto edit = autowire(*state, units, AutowireOptions{});
+    REQUIRE(edit);
+    CHECK(syntax_edit::apply(text, {edit->edit}) ==
+          head + "  logic nowhere;\n  logic fixed;\n\n" + text.substr(head.size()));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("autowire: a type that the parameters of the module give", "[autowire]") {
     const std::string child =
         "module child #(parameter int W = 8, parameter type T = logic [W-1:0], int N = W + 1,\n"
