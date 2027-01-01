@@ -47,7 +47,7 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
     std::vector<SignalDecl> instances, assigns, combs;
     const auto target = [](const ExpressionSyntax& node) {
         return node.kind == SyntaxKind::AssignmentExpression
-                   ? simple_identifier_from_expr(node.as<BinaryExpressionSyntax>().left)
+                   ? std::string(plain_identifier(node.as<BinaryExpressionSyntax>().left))
                    : std::string{};
     };
     bool in_comb = false;
@@ -61,7 +61,10 @@ static std::vector<SignalDecl> missing_signals(const ModuleDeclarationSyntax& mo
                         continue;
                     const std::string port(named->name.valueText());
                     // `.b` connects the signal of that name.
-                    auto signal = named->openParen ? simple_identifier_from_expr(named->expr) : port;
+                    auto signal =
+                        named->openParen
+                            ? std::string(plain_identifier(connection_expression(named->expr)))
+                            : port;
                     if (signal.empty())
                         continue;
                     if (auto decl = driven_by_port(units, module_name, port, std::move(signal)))

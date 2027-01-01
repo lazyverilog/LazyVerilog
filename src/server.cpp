@@ -1870,8 +1870,8 @@ void LazyVerilogServer::register_handlers() {
                 "lazyverilog.rtlTreeReverse",
                 "lazyverilog.autowire",
                 "lazyverilog.autowirepreview",
-                "lazyverilog.connectInfo",
-                "lazyverilog.connectHierarchyChildren",
+                "lazyverilog.connectModule",
+                "lazyverilog.connectRoute",
                 "lazyverilog.connectApply",
                 "lazyverilog.connectApplyPreview",
                 "lazyverilog.autoffPreview",
@@ -2855,16 +2855,14 @@ void LazyVerilogServer::register_handlers() {
                             lsp::Any::kObjectType);
                     }
                 }
-            } else if (cmd == "lazyverilog.connectInfo") {
-                std::string uri = get_string(0);
-                const bool lazy_hierarchy = get_string(1) == "lazy";
-                rsp.result.SetJsonString(connect_info_json(analyzer_, uri, lazy_hierarchy),
-                                         lsp::Any::kObjectType);
-            } else if (cmd == "lazyverilog.connectHierarchyChildren") {
-                std::string uri = get_string(0);
-                std::string parent_path = get_string(1);
-                rsp.result.SetJsonString(connect_hierarchy_children_json(analyzer_, uri, parent_path),
-                                         lsp::Any::kObjectType);
+            } else if (cmd == "lazyverilog.connectModule") {
+                rsp.result.SetJsonString(
+                    connect_module_json(analyzer_, get_string(0), get_string(1)),
+                    lsp::Any::kObjectType);
+            } else if (cmd == "lazyverilog.connectRoute") {
+                rsp.result.SetJsonString(
+                    connect_route_json(analyzer_, get_string(0), get_string(1), get_string(2)),
+                    lsp::Any::kObjectType);
             } else if (cmd == "lazyverilog.connectApplyPreview" ||
                        cmd == "lazyverilog.connectApply") {
                 std::string uri = get_string(0);

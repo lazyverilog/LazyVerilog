@@ -873,11 +873,7 @@ struct Builder : SyntaxVisitor<Builder> {
     static const SyntaxNode* bare(const SyntaxNode* node) {
         if (const auto* ordered = node ? node->as_if<OrderedArgumentSyntax>() : nullptr)
             node = ordered->expr;
-        if (const auto* property = node ? node->as_if<SimplePropertyExprSyntax>() : nullptr)
-            if (const auto* sequence = property->expr->as_if<SimpleSequenceExprSyntax>();
-                sequence && !sequence->repetition)
-                return sequence->expr;
-        return nullptr;
+        return connection_expression(node ? node->as_if<PropertyExprSyntax>() : nullptr);
     }
     void handle(const InvocationExpressionSyntax& node) {
         walk(node.left.get());

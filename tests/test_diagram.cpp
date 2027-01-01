@@ -838,6 +838,30 @@ TEST_CASE("diagram: a block that drives a part of a net still reads the rest", "
               .contains("comb i b:b_if"));
 }
 
+TEST_CASE("diagram: a clock handed down in parentheses is one in any file", "[diagram]") {
+    const std::string mid = "module mid (input c, d, output q);\n"
+                            "  leaf u (.ck((c)), .d(d), .q(q));\nendmodule\n"
+                            "module leaf (input ck, d, output reg q);\n"
+                            "  always @(posedge ck) q <= d;\nendmodule\n";
+    const std::string top = "module top (input k, a, output z);\n"
+                            "  mid m (.c(k), .d(a), .q(z));\nendmodule\n";
+    const auto path = fs::temp_directory_path() / "lazyverilog-diagram-paren.sv";
+    std::ofstream(path, std::ios::binary) << mid;
+    const auto drawn = [](const std::vector<diagram::Module>& modules) {
+        const auto picture = diagram::render(modules, {.width = 120, .full = true});
+        INFO(joined(picture));
+        return wires(diagram_trace::trace(picture, 0));
+    };
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({path.string()});
+    analyzer.wait_for_background_index_idle();
+    const Set expected{"m.c clk k", "m.d i a", "m.q o z => z"};
+    CHECK(drawn(model(top, analyzer)) == expected);
+    CHECK(drawn(model(top + mid)) == expected);
+    fs::remove(path);
+}
+
 TEST_CASE("diagram: data beside a clock of the same net", "[diagram]") {
     const std::string text = "interface b_if; logic clk, rst_n, data; endinterface\n"
                              "module m (b_if b, output reg q);\n"

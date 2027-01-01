@@ -95,7 +95,7 @@ static std::vector<ParseDiagInfo> lint_trailing_whitespace(const std::string& te
         if (trailing_start < content_end) {
             ParseDiagInfo d;
             d.line = line;
-            d.col = static_cast<int>(trailing_start - line_start);
+            d.col = lsp_column_from_byte_offset(text, line_start, trailing_start);
             d.severity = 2;
             d.code = std::string(lint_code_info(LintCode::StyleTrailingWhitespace).code);
             d.message = "[style] trailing whitespace";
@@ -112,22 +112,6 @@ static std::vector<ParseDiagInfo> lint_trailing_whitespace(const std::string& te
 }
 
 // ── Naming helpers ────────────────────────────────────────────────────────────
-
-enum class PortDir { None, Input, Output, InOut };
-
-static PortDir get_port_direction(const PortHeaderSyntax& hdr) {
-    Token dir;
-    if (const auto* v = hdr.as_if<VariablePortHeaderSyntax>()) dir = v->direction;
-    else if (const auto* n = hdr.as_if<NetPortHeaderSyntax>()) dir = n->direction;
-    else return PortDir::None;
-    if (!dir.valid()) return PortDir::None;
-    switch (dir.kind) {
-        case TokenKind::InputKeyword:  return PortDir::Input;
-        case TokenKind::OutputKeyword: return PortDir::Output;
-        case TokenKind::InOutKeyword:  return PortDir::InOut;
-        default: return PortDir::None;
-    }
-}
 
 static int severity_from(const std::string& severity) {
     if (severity == "error") return 1;
@@ -285,83 +269,15 @@ static bool has_latch_risk(const SyntaxNode& node) {
     return has_latch_risk(node, covered);
 }
 
-struct CurrentModulePorts {
-    std::vector<std::string> ports;
-    std::unordered_set<std::string> port_by_name;
-    const ModuleDeclarationSyntax* module{nullptr};
-
-    void add(std::string name) {
-        if (name.empty() || !port_by_name.insert(name).second)
-            return;
-        ports.push_back(std::move(name));
-    }
-};
-
-using CurrentModulePortMap = std::unordered_map<std::string, CurrentModulePorts>;
-
-struct CurrentModulePortCollector : public SyntaxVisitor<CurrentModulePortCollector> {
-    CurrentModulePortMap modules;
-
-    void add_ansi_ports(const AnsiPortListSyntax* port_list, CurrentModulePorts& out) {
-        if (!port_list)
-            return;
-        for (const auto* member : port_list->ports) {
-            if (!member)
-                continue;
-            if (const auto* implicit = member->as_if<ImplicitAnsiPortSyntax>()) {
-                if (implicit->declarator && implicit->declarator->name)
-                    out.add(std::string(implicit->declarator->name.valueText()));
-            } else if (const auto* explicit_port = member->as_if<ExplicitAnsiPortSyntax>()) {
-                if (explicit_port->name)
-                    out.add(std::string(explicit_port->name.valueText()));
-            }
-        }
-    }
-
-    void add_port_declarations(const SyntaxList<MemberSyntax>& members, CurrentModulePorts& out) {
-        for (const auto* member : members) {
-            if (!member)
-                continue;
-            const auto* declaration = member->as_if<PortDeclarationSyntax>();
-            if (!declaration)
-                continue;
-            for (const auto* declarator : declaration->declarators) {
-                if (declarator && declarator->name)
-                    out.add(std::string(declarator->name.valueText()));
-            }
-        }
-    }
-
-    void handle(const ModuleDeclarationSyntax& node) {
-        if (!node.header || !node.header->name)
-            return;
-
-        CurrentModulePorts ports;
-        ports.module = &node;
-        if (node.header->ports && node.header->ports->kind == SyntaxKind::AnsiPortList)
-            add_ansi_ports(node.header->ports->as_if<AnsiPortListSyntax>(), ports);
-        add_port_declarations(node.members, ports);
-        modules[std::string(node.header->name.valueText())] = std::move(ports);
-
-        // Do not call visitDefault(node): SystemVerilog modules are not nested,
-        // and this prepass only needs top-level module declarations from the
-        // current live AST snapshot.  Keeping it shallow avoids extra work on
-        // every diagnostics refresh.
-    }
-};
-
 struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     const LintConfig&          cfg;
-    const SyntaxTree&          tree;
-    const CurrentModulePortMap& current_modules;
+    const DocumentState&       state;
     DesignUnits*               units; ///< null: only the modules of this file are known
     SourceManager&             sm;
     std::vector<ParseDiagInfo> diags;
     bool in_always_ff_{false};
     bool in_always_comb_{false};
     int module_count_{0};
-    std::optional<PortOrderReader> port_orders_;
-    std::unordered_map<const ModuleDeclarationSyntax*, std::optional<size_t>> position_counts_;
     std::string file_stem_;
 
     // Null for a rule that is off or whose pattern is not valid.
@@ -442,10 +358,9 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         SyntaxVisitor<LintVisitor>::visit(node);
     }
 
-    LintVisitor(const LintConfig& c, const SyntaxTree& t, const CurrentModulePortMap& current,
-                DesignUnits* others, SourceManager& s, std::string file_stem,
+    LintVisitor(const LintConfig& c, const DocumentState& of, DesignUnits* others, SourceManager& s, std::string file_stem,
                 std::span<const slang::BufferID> own_buffers)
-        : cfg(c), tree(t), current_modules(current), units(others), sm(s),
+        : cfg(c), state(of), units(others), sm(s),
           file_stem_(std::move(file_stem)), own_buffers_(own_buffers) {
         if (cfg.naming.enable) {
             module_re_      = UserPattern::compile(cfg.naming.module_pattern);
@@ -486,12 +401,12 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 std::string("[naming] ") + cat + " '" + name + "' does not match pattern '" + pat + "'");
     }
 
-    void chk_port(const std::string& name, SourceLocation loc, PortDir dir) {
+    void chk_port(const std::string& name, SourceLocation loc, std::string_view direction) {
         if (!cfg.naming.enable) return;
-        if (dir == PortDir::Input)
+        if (direction == "input")
             chk_name(name, loc, input_port_re_, cfg.naming.input_port_pattern, "input port",
                      LintCode::NamingInputPort);
-        else if (dir == PortDir::Output)
+        else if (direction == "output")
             chk_name(name, loc, output_port_re_, cfg.naming.output_port_pattern, "output port",
                      LintCode::NamingOutputPort);
     }
@@ -613,14 +528,15 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         visitDefault(node);
     }
 
-    const CurrentModulePorts* find_current_module_ports(std::string_view module_name) const {
-        const auto it = current_modules.find(std::string(module_name));
-        return it == current_modules.end() ? nullptr : &it->second;
-    }
-
-    const ModuleEntry* module_of_another_file(std::string_view module_name) const {
-        const auto* unit = units ? units->find(std::string(module_name)) : nullptr;
-        return unit ? unit->module : nullptr;
+    /// The module @p name means here, or null.
+    const ModuleEntry* module_named(const std::string& name) const {
+        if (units) {
+            const auto* unit = units->find(name);
+            return unit ? unit->module : nullptr;
+        }
+        const auto& own = get_structural_index(state);
+        const auto it = own.module_by_name.find(name);
+        return it == own.module_by_name.end() ? nullptr : &own.modules[it->second];
     }
 
     /// How many positions a header's list has, which is not the number of ports
@@ -631,22 +547,8 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         return order.slots.size();
     }
 
-    /// position_count() of a module of this file, read when an instance needs it.
-    std::optional<size_t> current_position_count(const ModuleDeclarationSyntax& module) {
-        const auto [it, added] = position_counts_.try_emplace(&module);
-        if (added) {
-            if (!port_orders_)
-                port_orders_.emplace(tree);
-            it->second = position_count(port_orders_->read(module));
-        }
-        return it->second;
-    }
-
-    template <typename PositionCount, typename HasPort, typename ForEachPort>
     void check_stale_autoinst_connections(const HierarchyInstantiationSyntax& node,
-                                          PositionCount&& position_count_of_module,
-                                          HasPort&& has_port,
-                                          ForEachPort&& for_each_port) {
+                                          const ModuleEntry& module) {
         for (uint32_t i = 0; i < node.instances.size(); ++i) {
             const auto* inst = node.instances[i];
             if (!inst)
@@ -663,7 +565,8 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                     push_diag(diags, sm, named->name.location(), instance_sev(),
                         LintCode::InstanceDuplicateConnection,
                         "[instance] duplicate autoinst connection for port '" + port + "'");
-                else if (!has_port(port))
+                else if (const auto it = module.port_by_name.find(port);
+                         it == module.port_by_name.end() || module.ports[it->second].is_parameter())
                     push_diag(diags, sm, named->name.location(), instance_sev(),
                         LintCode::InstanceStaleConnection,
                         "[instance] stale autoinst connection for unknown port '" + port + "'");
@@ -680,7 +583,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 named_list = named_list || !position;
             }
             if (positional > 0 && !named_list) {
-                const std::optional<size_t> ports = position_count_of_module();
+                const std::optional<size_t> ports = position_count(module.port_order);
                 if (!ports)
                     continue;
                 // Without its `)` the list may have taken in the next line.
@@ -692,12 +595,11 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 if (positional >= *ports)
                     continue;
             }
-            for_each_port([&](const std::string& port_name) {
-                if (!seen.count(port_name) && inst->decl)
+            for (const auto& port : module.ports)
+                if (!port.is_parameter() && !seen.contains(port.name) && inst->decl)
                     push_diag(diags, sm, inst->decl->name.location(), instance_sev(),
                         LintCode::InstanceMissingConnection,
-                        "[instance] autoinst connection missing port '" + port_name + "'");
-            });
+                        "[instance] autoinst connection missing port '" + port.name + "'");
         }
     }
 
@@ -731,32 +633,9 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                         "[instance] instance mixes positional and named port connections");
             }
         }
-        if (instance_rules_on() && cfg.instance.stale_instance_diagnostic) {
-            const auto module_name = std::string_view(node.type.valueText());
-            if (const auto* current = find_current_module_ports(module_name)) {
-                // Of this file, from its live AST.
-                check_stale_autoinst_connections(
-                    node,
-                    [&] { return current_position_count(*current->module); },
-                    [&](const std::string& port) { return current->port_by_name.count(port) != 0; },
-                    [&](auto&& fn) {
-                        for (const auto& port : current->ports)
-                            fn(port);
-                    });
-            } else if (const auto* project = module_of_another_file(module_name)) {
-                check_stale_autoinst_connections(
-                    node,
-                    [&] { return position_count(project->port_order); },
-                    [&](const std::string& port) { return project->port_by_name.count(port) != 0; },
-                    [&](auto&& fn) {
-                        for (const auto& port : project->ports) {
-                            if (port.is_parameter())
-                                continue;
-                            fn(port.name);
-                        }
-                    });
-            }
-        }
+        if (instance_rules_on() && cfg.instance.stale_instance_diagnostic)
+            if (const auto* module = module_named(std::string(node.type.valueText())))
+                check_stale_autoinst_connections(node, *module);
         visitDefault(node);
     }
 
@@ -792,11 +671,16 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     }
 
     // ── naming: ANSI port names ───────────────────────────────────────────────
-    void handle(const ImplicitAnsiPortSyntax& node) {
+    void handle(const AnsiPortListSyntax& node) {
         if (cfg.naming.enable && (input_port_re_ || output_port_re_)) {
-            PortDir dir = get_port_direction(*node.header);
-            auto name = std::string(node.declarator->name.valueText());
-            chk_port(name, node.declarator->name.location(), dir);
+            PortHeaderFacts header;
+            for (const auto* port : node.ports)
+                if (const auto* implicit = port->as_if<ImplicitAnsiPortSyntax>()) {
+                    header = ansi_port_header_facts(sm, *implicit->header, header);
+                    const auto& name = implicit->declarator->name;
+                    if (!skip_subtree(*implicit))
+                        chk_port(std::string(name.valueText()), name.location(), header.direction);
+                }
         }
         visitDefault(node);
     }
@@ -804,12 +688,12 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     // ── naming: non-ANSI port declarations ───────────────────────────────────
     void handle(const PortDeclarationSyntax& node) {
         if (cfg.naming.enable && (input_port_re_ || output_port_re_)) {
-            PortDir dir = get_port_direction(*node.header);
+            const auto direction = port_header_facts(sm, *node.header).direction;
             for (uint32_t i = 0; i < node.declarators.size(); ++i) {
                 const auto* decl = node.declarators[i];
                 if (!decl) continue;
                 auto name = std::string(decl->name.valueText());
-                chk_port(name, decl->name.location(), dir);
+                chk_port(name, decl->name.location(), direction);
             }
         }
         visitDefault(node);
@@ -1018,21 +902,10 @@ std::vector<ParseDiagInfo> run_lint(const DocumentState& state, const LintConfig
         return diags;
 
     auto& sm = state.tree->sourceManager();
-    // Most lint rules are pure SyntaxTree walks.  Do not synthesize a broad
-    // file index just because lint is running on didChange; that puts indexing
-    // back on the editing hot path.  The stale-autoinst rule needs module port
-    // declarations, but current/open-file facts are derived from the live AST
-    // below while those of other files come from units.
-    CurrentModulePortMap current_modules;
-    if (config.instance.enable && config.instance.stale_instance_diagnostic) {
-        CurrentModulePortCollector collector;
-        state.tree->root().visit(collector);
-        current_modules = std::move(collector.modules);
-    }
     // slang v12 lists every `include`d buffer after the tree's own; a document
     // is parsed from one buffer, so its own is the first.
     const auto buffers = state.tree->getSourceBufferIds();
-    LintVisitor v(config, *state.tree, current_modules, units, sm, file_stem_from_uri(state.uri),
+    LintVisitor v(config, state, units, sm, file_stem_from_uri(state.uri),
                   buffers.first(std::min<size_t>(buffers.size(), 1)));
     state.tree->root().visit(v);
     v.diags.erase(std::remove_if(v.diags.begin(), v.diags.end(), [&](const auto& diag) {

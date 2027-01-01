@@ -14,22 +14,26 @@ interface PortInfo {
   type?: string;
 }
 
-interface ModuleInfo {
-  ports?: PortInfo[];
-  instances?: { hierarchical_path?: string; inst_name?: string; module_name?: string }[];
-}
-
 interface HierarchyNode {
-  hierarchical_path?: string;
-  inst_name?: string;
-  module_name?: string;
-  root?: boolean;
+  hierarchical_path: string;
+  inst_name: string;
+  module_name: string;
 }
 
-interface ConnectInfoResult {
-  modules?: Record<string, ModuleInfo>;
-  roots?: HierarchyNode[];
-  error?: string;
+interface ConnectModuleResult {
+  ports: PortInfo[];
+  instances: HierarchyNode[];
+}
+
+interface Boundary {
+  hierarchical_path: string;
+  module_name: string;
+  ports: PortInfo[];
+}
+
+interface ConnectRouteResult {
+  source: Boundary[];
+  dest: Boundary[];
 }
 
 interface ConnectPreview {
@@ -188,115 +192,51 @@ async function connectWorkspaceEditFromChanges(
 }
 
 // ---------------------------------------------------------------------------
-// Path helpers (mirrors Lua _connect_boundary_paths)
+// Server commands and pickers
 // ---------------------------------------------------------------------------
 
-function splitPath(path: string): string[] {
-  return path.split(".");
-}
-
-function joinPath(parts: string[], count: number): string {
-  return parts.slice(0, count).join(".");
-}
-
-function lcaLen(pathA: string, pathB: string): [number, string[], string[]] {
-  const a = splitPath(pathA);
-  const b = splitPath(pathB);
-  const n = Math.min(a.length, b.length);
-  let i = 0;
-  while (i < n && a[i] === b[i]) i++;
-  return [i, a, b];
-}
-
-// Returns [sourceUp, destDown] boundary paths between two leaf paths.
-// Matches Lua _connect_boundary_paths exactly (1-indexed → 0-indexed translated).
-function boundaryPaths(sourcePath: string, destPath: string): [string[], string[]] {
-  const [lca, src, dst] = lcaLen(sourcePath, destPath);
-  const sourceUp: string[] = [];
-  for (let i = src.length - 1; i >= lca + 1; i--) {
-    sourceUp.push(joinPath(src, i));
-  }
-  const destDown: string[] = [];
-  for (let i = lca + 1; i <= dst.length - 1; i++) {
-    destDown.push(joinPath(dst, i));
-  }
-  return [sourceUp, destDown];
-}
-
-// ---------------------------------------------------------------------------
-// Instance selection — BFS hierarchy traversal
-// ---------------------------------------------------------------------------
-
-async function selectInstance(
+// What the server answers, or undefined once what went wrong has been shown.
+async function execute<T>(
   client: LanguageClient,
-  uri: string,
-  roots: HierarchyNode[],
-  targetModule: string,
-  pathToModule: Record<string, string>,
+  command: string,
+  args: unknown[],
+): Promise<T | undefined> {
+  let message = "no data";
+  try {
+    const result = (await client.sendRequest("workspace/executeCommand", {
+      command: `lazyverilog.${command}`,
+      arguments: args,
+    })) as (T & { error?: string }) | null;
+    if (result && !result.error) return result;
+    message = result?.error ?? message;
+  } catch (e) {
+    message = (e as Error).message;
+  }
+  void vscode.window.showErrorMessage(`[LazyVerilog] Connect: ${message}`);
+  return undefined;
+}
+
+async function pickInstance(
+  module: string,
+  instances: HierarchyNode[],
 ): Promise<HierarchyNode | undefined> {
-  const queue: HierarchyNode[] = [...roots];
-  const seen = new Set<string>();
-  const matches: HierarchyNode[] = [];
-  let visited = 0;
-  const MAX = 10000;
-
-  while (queue.length > 0) {
-    if (visited >= MAX) {
-      void vscode.window.showWarningMessage(
-        `[LazyVerilog] Connect: stopped after ${MAX} nodes — narrow the project/filelist`,
-      );
-      break;
-    }
-    const node = queue.shift()!;
-    const path = node.hierarchical_path ?? "";
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    visited++;
-    if (node.module_name) pathToModule[path] = node.module_name;
-
-    if (!node.root && node.module_name === targetModule) {
-      matches.push(node);
-      continue; // don't expand past target
-    }
-
-    let result: { children?: HierarchyNode[]; error?: string } | null;
-    try {
-      result = (await client.sendRequest("workspace/executeCommand", {
-        command: "lazyverilog.connectHierarchyChildren",
-        arguments: [uri, path],
-      })) as { children?: HierarchyNode[] } | null;
-    } catch {
-      break;
-    }
-    for (const child of result?.children ?? []) {
-      if (child.hierarchical_path && !seen.has(child.hierarchical_path)) {
-        if (child.module_name) pathToModule[child.hierarchical_path] = child.module_name;
-        queue.push(child);
-      }
-    }
-  }
-
-  if (matches.length === 0) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: no instances of '${targetModule}' found`,
-    );
-    return undefined;
-  }
-
-  matches.sort((a, b) =>
-    (a.hierarchical_path ?? "").localeCompare(b.hierarchical_path ?? ""),
-  );
-  if (matches.length === 1) return matches[0];
-
-  const items = matches.map((m) => ({
-    label: m.inst_name ?? m.hierarchical_path ?? "",
-    description: m.hierarchical_path ?? "",
-    node: m,
+  if (instances.length === 1) return instances[0];
+  const items = instances.map((node) => ({
+    label: node.inst_name,
+    description: node.hierarchical_path,
+    node,
   }));
   const picked = await vscode.window.showQuickPick(items, {
-    placeHolder: `Select ${targetModule} instance`,
+    placeHolder: `Select ${module} instance`,
   });
   return picked?.node;
+}
+
+function portNames(ports: PortInfo[], direction: string): string[] {
+  return ports
+    .filter((p) => p.direction === direction)
+    .map((p) => p.name)
+    .sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -323,26 +263,6 @@ async function pickOrType(
 }
 
 // ---------------------------------------------------------------------------
-// Port candidates for a boundary path
-// ---------------------------------------------------------------------------
-
-function portCandidates(
-  modules: Record<string, ModuleInfo>,
-  pathToModule: Record<string, string>,
-  boundaryPath: string,
-  direction: string,
-): [string[], string | undefined] {
-  const moduleName = pathToModule[boundaryPath];
-  const mod = moduleName ? modules[moduleName] : undefined;
-  if (!mod) return [[], moduleName];
-  const names = (mod.ports ?? [])
-    .filter((p) => !direction || p.direction === direction)
-    .map((p) => p.name)
-    .sort();
-  return [names, moduleName];
-}
-
-// ---------------------------------------------------------------------------
 // Main connect wizard
 // ---------------------------------------------------------------------------
 
@@ -353,168 +273,80 @@ async function connectFlow(
   module2: string,
 ): Promise<void> {
 
-  // Step 1: fetch connect info
-  let info: ConnectInfoResult | null;
-  try {
-    info = (await client.sendRequest("workspace/executeCommand", {
-      command: "lazyverilog.connectInfo",
-      arguments: [uri, "lazy"],
-    })) as ConnectInfoResult | null;
-  } catch (e) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: ${(e as Error).message}`,
-    );
-    return;
-  }
-  if (!info || info.error) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: ${info?.error ?? "no data"}`,
-    );
-    return;
-  }
+  // Step 1: the ports and the instances of both modules
+  const info1 = await execute<ConnectModuleResult>(client, "connectModule", [uri, module1]);
+  if (!info1) return;
+  const info2 = await execute<ConnectModuleResult>(client, "connectModule", [uri, module2]);
+  if (!info2) return;
 
-  const modules = info.modules ?? {};
-  const roots = info.roots ?? [];
-
-  if (!modules[module1]) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: module '${module1}' not found`,
-    );
-    return;
-  }
-  if (!modules[module2]) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: module '${module2}' not found`,
-    );
-    return;
-  }
-
-  if (roots.length === 0) {
-    void vscode.window.showErrorMessage(
-      "[LazyVerilog] Connect: no hierarchy roots found",
-    );
-    return;
-  }
-
-  const pathToModule: Record<string, string> = {};
-  for (const [name, mod] of Object.entries(modules)) {
-    for (const inst of mod.instances ?? []) {
-      if (inst.hierarchical_path) pathToModule[inst.hierarchical_path] = name;
-    }
-  }
-
-  // Step 2: pick inst1
-  const inst1 = await selectInstance(client, uri, roots, module1, pathToModule);
-  if (!inst1) {
-    return;
-  }
-
-  // Step 3: pick output port of module1
-  const outPorts1 = (modules[module1].ports ?? [])
-    .filter((p) => p.direction === "output")
-    .map((p) => p.name)
-    .sort();
+  // Steps 2, 3: the source instance and its port
+  const inst1 = await pickInstance(module1, info1.instances);
+  if (!inst1) return;
   const port1Name = await pickOrType(
     `Source output port of ${module1}:`,
-    outPorts1,
+    portNames(info1.ports, "output"),
   );
-  if (!port1Name) {
-    return;
-  }
+  if (!port1Name) return;
 
-  // Step 4: pick inst2
-  const inst2 = await selectInstance(client, uri, roots, module2, pathToModule);
-  if (!inst2) {
-    return;
-  }
-
-  // Step 5: pick input port of module2
-  const inPorts2 = (modules[module2].ports ?? [])
-    .filter((p) => p.direction === "input")
-    .map((p) => p.name)
-    .sort();
+  // Steps 4, 5: the destination instance and its port
+  const inst2 = await pickInstance(module2, info2.instances);
+  if (!inst2) return;
   const port2Name = await pickOrType(
     `Destination input port of ${module2}:`,
-    inPorts2,
+    portNames(info2.ports, "input"),
   );
-  if (!port2Name) {
-    return;
-  }
+  if (!port2Name) return;
 
   // Step 6: wire name
   const connectRoute = `${inst1.hierarchical_path}.${port1Name} -> ${inst2.hierarchical_path}.${port2Name}`;
   const wireName = await vscode.window.showInputBox({
     prompt: `Wire name at common root  [${connectRoute}]`,
   });
-  if (!wireName) {
-    return;
-  }
+  if (!wireName) return;
 
-  // Step 7: boundary port prompts
-  const [sourceUp, destDown] = boundaryPaths(
-    inst1.hierarchical_path ?? "",
-    inst2.hierarchical_path ?? "",
-  );
+  // Step 7: a port of each instance between the ends, asked from source to
+  // destination.  The server lists them, and takes the names, from the ends up.
+  const route = await execute<ConnectRouteResult>(client, "connectRoute", [
+    uri,
+    inst1.hierarchical_path,
+    inst2.hierarchical_path,
+  ]);
+  if (!route) return;
 
   const sourcePorts: string[] = [];
-  for (const bPath of sourceUp) {
-    const [cands, bMod] = portCandidates(modules, pathToModule, bPath, "output");
-    const label = bMod ? `${bPath} [${bMod}]` : bPath;
+  for (const boundary of route.source) {
     const name = await pickOrType(
-      `Output port on ${label} to export ${port1Name}:`,
-      cands,
+      `Output port on ${boundary.hierarchical_path} [${boundary.module_name}] to export ${port1Name}:`,
+      portNames(boundary.ports, "output"),
       port1Name,
     );
     if (!name) return;
     sourcePorts.push(name);
   }
-
-  // dest boundary prompts are asked source→dest (down), but applied leaf-up
-  const destPortsDown: string[] = [];
-  for (const bPath of destDown) {
-    const [cands, bMod] = portCandidates(modules, pathToModule, bPath, "input");
-    const label = bMod ? `${bPath} [${bMod}]` : bPath;
+  const destPorts: string[] = [];
+  for (const boundary of [...route.dest].reverse()) {
     const name = await pickOrType(
-      `Input port on ${label} to import ${port2Name}:`,
-      cands,
+      `Input port on ${boundary.hierarchical_path} [${boundary.module_name}] to import ${port2Name}:`,
+      portNames(boundary.ports, "input"),
       port2Name,
     );
     if (!name) return;
-    destPortsDown.push(name);
+    destPorts.unshift(name);
   }
-  const destPortsLeafUp = [...destPortsDown].reverse();
 
   // Step 8: preview
   const applyArgs = [
     uri,
-    inst1.hierarchical_path ?? "",
+    inst1.hierarchical_path,
     port1Name,
-    inst2.hierarchical_path ?? "",
+    inst2.hierarchical_path,
     port2Name,
     wireName,
     sourcePorts.join("\n"),
-    destPortsLeafUp.join("\n"),
+    destPorts.join("\n"),
   ];
-
-
-  let preview: ConnectPreview | null;
-  try {
-    preview = (await client.sendRequest("workspace/executeCommand", {
-      command: "lazyverilog.connectApplyPreview",
-      arguments: applyArgs,
-    })) as ConnectPreview | null;
-  } catch (e) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: ${(e as Error).message}`,
-    );
-    return;
-  }
-  if (!preview || preview.error) {
-    void vscode.window.showErrorMessage(
-      `[LazyVerilog] Connect: ${preview?.error ?? "no preview"}`,
-    );
-    return;
-  }
+  const preview = await execute<ConnectPreview>(client, "connectApplyPreview", applyArgs);
+  if (!preview) return;
 
   const editLines = (preview.edits ?? []).map(
     (e) =>

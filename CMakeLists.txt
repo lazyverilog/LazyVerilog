@@ -1131,7 +1131,7 @@ add_test(
 # installed.
 find_program(LAZYVERILOG_NVIM nvim)
 if(LAZYVERILOG_NVIM)
-    foreach(smoke client watch autoinst diagram)
+    foreach(smoke client watch autoinst diagram commands)
         add_test(
             NAME nvim-${smoke}-smoke
             COMMAND ${LAZYVERILOG_NVIM} --headless -u NONE -i NONE

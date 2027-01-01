@@ -68,7 +68,7 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
   (`ProjectRootResolver`).  `rootUri` is only an eager-indexing hint; nothing per file
   depends on it, and the Neovim plugin no longer sends one.
 - Which module, interface or package a name means in a file: `DesignUnits::find()`
-  (`src/design_units.hpp`), never `module_by_name.find()` and never a loop over the open
+  (`src/design_units.hpp`; `declarations()` when more than one counts), never `module_by_name.find()` and never a loop over the open
   buffers.  `names::nearest_units()` decides, for the resolver too, so AutoInst, AutoWire, completion, signature help, hints,
   lint and the diagram read the ports of the module that go-to-definition goes to.
 - A feature that writes code edits through `features/syntax_edit.hpp` (ranges of syntax nodes, where a

@@ -68,7 +68,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 56: where each scope of a name graph starts and ends.
 // 57: only what is read: no ports, nets, genvars or clocking blocks among the values, no
 //     labels of their generate blocks, no base of a class, no types by `pkg::name`.
-constexpr uint32_t kFormatVersion = 57;
+// 58: `.a((x))` connects x; the modules declared in a module.
+constexpr uint32_t kFormatVersion = 58;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -471,6 +472,7 @@ ModportEntry read_modport(Reader& r) {
 
 void write_module(Writer& w, const ModuleEntry& m) {
     w.str(m.name);
+    w.str(m.enclosing);
     w.u32(m.file_id);
     w.i32(m.line);
     w.i32(m.col);
@@ -502,6 +504,7 @@ void write_module(Writer& w, const ModuleEntry& m) {
 ModuleEntry read_module(Reader& r) {
     ModuleEntry m;
     m.name = r.str();
+    m.enclosing = r.str();
     m.file_id = r.file_id();
     m.line = r.i32();
     m.col = r.i32();
@@ -816,7 +819,7 @@ static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatV
 static_assert(sizeof(PortEdge) == 40, "PortEdge changed: update codec + kFormatVersion");
 static_assert(sizeof(PortHandOver) == 72, "PortHandOver changed: update codec + kFormatVersion");
 static_assert(sizeof(ModuleFacts) == 184, "ModuleFacts changed: update codec + kFormatVersion");
-static_assert(sizeof(ModuleEntry) == 368, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleEntry) == 400, "ModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
@@ -1761,7 +1764,7 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     for (size_t i = 0; i < index.source_files.size(); ++i)
         index.source_file_ids.emplace(index.source_files[i], static_cast<SourceFileID>(i));
     for (size_t i = 0; i < index.modules.size(); ++i)
-        index.module_by_name.try_emplace(index.modules[i].name, i);
+        index.name_module(i);
 
     return loaded;
 }

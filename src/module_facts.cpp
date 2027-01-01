@@ -1,5 +1,7 @@
 #include "module_facts.hpp"
 
+#include "syntax_index_shared.hpp"
+
 #include <slang/parsing/Token.h>
 #include <slang/parsing/TokenKind.h>
 #include <slang/syntax/AllSyntax.h>
@@ -1084,12 +1086,6 @@ std::vector<const BinaryExpressionSyntax*> operator_chain(const ExpressionSyntax
     return out;
 }
 
-const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
-    while (const auto* paren = expr ? expr->as_if<ParenthesizedExpressionSyntax>() : nullptr)
-        expr = paren->expression;
-    return expr;
-}
-
 std::optional<int64_t> number_value(const ExpressionSyntax& expr) {
     slang::parsing::Token digits;
     if (const auto* sized = expr.as_if<IntegerVectorExpressionSyntax>())
@@ -1102,21 +1098,6 @@ std::optional<int64_t> number_value(const ExpressionSyntax& expr) {
     if (value.hasUnknown() || value.getActiveBits() > 31)
         return std::nullopt;
     return int64_t(*value.getRawPtr());
-}
-
-std::string_view plain_identifier(const ExpressionSyntax* expr) {
-    expr = strip_parens(expr);
-    if (const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr)
-        return name->identifier.valueText();
-    return {};
-}
-
-const ExpressionSyntax* connection_expression(const PropertyExprSyntax* expr) {
-    const auto* property = expr ? expr->as_if<SimplePropertyExprSyntax>() : nullptr;
-    const auto* sequence =
-        property ? property->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
-    return sequence && !sequence->repetition ? static_cast<const ExpressionSyntax*>(sequence->expr)
-                                             : nullptr;
 }
 
 namespace {

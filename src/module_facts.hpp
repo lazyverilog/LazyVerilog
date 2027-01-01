@@ -19,17 +19,6 @@
 /// Every claim here follows from statements, never from a name, and anything
 /// that does not fit the pattern exactly is not claimed.
 
-/// @p expr without parentheses around it, or null.
-const slang::syntax::ExpressionSyntax*
-strip_parens(const slang::syntax::ExpressionSyntax* expr);
-
-/// The identifier @p expr is, or empty when it is anything else.
-std::string_view plain_identifier(const slang::syntax::ExpressionSyntax* expr);
-
-/// The plain expression of a port connection, or null for a property.
-const slang::syntax::ExpressionSyntax*
-connection_expression(const slang::syntax::PropertyExprSyntax* expr);
-
 /// One `posedge x`, `negedge x` or `edge x` of an event list.
 struct EdgeEvent {
     const slang::syntax::ExpressionSyntax* expr{nullptr};

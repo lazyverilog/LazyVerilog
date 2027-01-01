@@ -32,7 +32,6 @@ enum class CompletionContextKind {
     Parameter,     // .param inside #( )
     Macro,         // `
     IncludeFile,   // `include "
-    NewExpression, // after new
     BaseClass,     // after extends / implements
     EventControl,  // inside @( ... )
 };
@@ -571,20 +570,12 @@ static lsCompletionItem macro_item(const MacroEntry& mac) {
     return item;
 }
 
-/// The classes @p index declares, to construct or to extend one: the name alone where a type
-/// is written, and where a value is a call.
-static void append_classes(const SyntaxIndex& index, CompletionContextKind kind,
-                           std::vector<lsCompletionItem>& items) {
+/// The classes @p index declares, to extend one.
+static void append_classes(const SyntaxIndex& index, std::vector<lsCompletionItem>& items) {
     for (const auto& cls : index.classes) {
         auto item = make_item(cls.name, lsCompletionItemKind::Class);
-        if (kind == CompletionContextKind::NewExpression) {
-            item.detail = optional<std::string>("class constructor");
-            item.insertText = optional<std::string>(cls.name + "::new($0)");
-            item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-        } else {
-            item.detail = optional<std::string>(
-                cls.parent_scope.empty() ? "class" : "class in " + cls.parent_scope);
-        }
+        item.detail = optional<std::string>(
+            cls.parent_scope.empty() ? "class" : "class in " + cls.parent_scope);
         items.push_back(std::move(item));
     }
 }
@@ -1381,7 +1372,6 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
 
     // --- keywords that admit only a class name ----------------------------
     //
-    //   new |                    -> construction
     //   extends | / implements | -> base class
     //
     // A qualified base (`extends pkg::base_`) has already been classified as
@@ -1391,10 +1381,6 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
         size_t tmp = pos;
         backward_skip_ws(text, tmp);
         const std::string kw = backward_read_word(text, tmp);
-        if (kw == "new") {
-            ctx.kind = CompletionContextKind::NewExpression;
-            return ctx;
-        }
         if (kw == "extends" || kw == "implements") {
             ctx.kind = CompletionContextKind::BaseClass;
             return ctx;
@@ -1561,19 +1547,17 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
             append_project_macro_items(state, ctx, analyzer, kMaxCompletionItems, items);
         limit = kMaxCompletionItems;
         break;
-    case CompletionContextKind::NewExpression:
-    case CompletionContextKind::BaseClass: {
+    case CompletionContextKind::BaseClass:
         // The one place a whole project is listed: a base class is most often in
         // another file, and nothing but a class can stand here.
-        append_classes(get_dynamic_index(state), ctx.kind, items);
-        const auto open_shards = analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_);
-        for (const auto& shard : *open_shards)
+        append_classes(get_dynamic_index(state), items);
+        for (const auto& shard : *analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_))
             if (shard.index)
-                append_classes(*shard.index, ctx.kind, items);
+                append_classes(*shard.index, items);
         if (const auto project = analyzer.project_index_snapshot())
             for (const auto& shard : project->shards)
                 if (shard.index)
-                    append_classes(*shard.index, ctx.kind, items);
+                    append_classes(*shard.index, items);
         break;
     }
     }

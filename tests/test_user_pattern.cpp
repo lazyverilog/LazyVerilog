@@ -150,7 +150,7 @@ TEST_CASE("user pattern: an invalid one", "[user-pattern]") {
     const auto state = parsed(analyzer, flop_of("a", "r_a"));
     for (const auto& result : {autoff(*state, 1, "(a"), autoff_all(*state, "(a")}) {
         CHECK(result.has_error);
-        CHECK(result.error == "AutoFF: invalid register_pattern '(a'");
+        CHECK(result.error == "invalid register_pattern '(a'");
     }
 }
 
@@ -182,7 +182,7 @@ TEST_CASE("user pattern: one that takes too long", "[user-pattern]") {
     for (const auto& result :
          {autoff(*state, 1, kExpensive), autoff_all(*state, kExpensive)}) {
         CHECK(result.has_error);
-        CHECK(result.error == "AutoFF: register_pattern takes too long to match a name");
+        CHECK(result.error == "register_pattern takes too long to match a name");
         CHECK(result.edits.empty());
         CHECK(result.pairs.empty());
     }

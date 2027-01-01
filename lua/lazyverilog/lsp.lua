@@ -406,6 +406,11 @@ end
 -- Command resolver (canonical format)
 -- ---------------------------------------------------------------------------
 
+--- The command that runs `executable` with the configured arguments.
+local function _command(cfg, executable)
+	return vim.list_extend({ executable }, cfg.cmd_args or {})
+end
+
 local function resolve_external_cmd(cfg)
 	-- Case 1: already a full command
 	if type(cfg.cmd) == "table" then
@@ -417,12 +422,7 @@ local function resolve_external_cmd(cfg)
 
 	-- Case 2: string executable
 	if type(cfg.cmd) == "string" and cfg.cmd ~= "" then
-		if vim.fn.executable(cfg.cmd) == 1 then
-			local cmd = { cfg.cmd }
-			vim.list_extend(cmd, cfg.cmd_args or {})
-			return cmd
-		end
-		return nil
+		return vim.fn.executable(cfg.cmd) == 1 and _command(cfg, cfg.cmd) or nil
 	end
 
 	-- Case 3: PATH fallback. Managed binaries are resolved asynchronously below
@@ -433,9 +433,7 @@ local function resolve_external_cmd(cfg)
 	end
 	for _, candidate in ipairs(candidates) do
 		if vim.fn.executable(candidate) == 1 then
-			local cmd = { candidate }
-			vim.list_extend(cmd, cfg.cmd_args or {})
-			return cmd
+			return _command(cfg, candidate)
 		end
 	end
 
@@ -689,7 +687,7 @@ function M.start(cfg, bufnr)
 		local bin_path = _managed_bin()
 		_managed_bin_matches_release(function(matches)
 			if matches then
-				start_lsp(cfg, { bin_path }, bufnr) -- guaranteed flat
+				start_lsp(cfg, _command(cfg, bin_path), bufnr)
 				return
 			end
 
@@ -697,7 +695,7 @@ function M.start(cfg, bufnr)
 				_remove_file(bin_path)
 			end
 			_auto_install(function(installed_bin_path)
-				start_lsp(cfg, { installed_bin_path }, bufnr) -- guaranteed flat
+				start_lsp(cfg, _command(cfg, installed_bin_path), bufnr)
 			end)
 		end)
 	end

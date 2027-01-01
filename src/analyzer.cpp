@@ -5732,6 +5732,8 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
         // more.  Which one a file means is for DesignUnits to say.
         for (size_t i = 0; i < index.modules.size(); ++i) {
             const auto& module = index.modules[i];
+            if (!module.enclosing.empty())
+                continue; // no other file can name it
             ProjectIndexModuleRef ref{
                 .shard = shard.index,
                 .module_index = i,

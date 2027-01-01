@@ -2572,7 +2572,7 @@ TEST_CASE("completion: a parenthesis in a comment closes no event control", "[co
     CHECK(offers_display("    always /* @( */ x = 1 + "));
 }
 
-TEST_CASE("completion: NewExpression suggests classes", "[completion]") {
+TEST_CASE("completion: new offers what is in reach, a class as it is written", "[completion]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_new_expr.sv";
     const std::string text =
@@ -2585,9 +2585,12 @@ TEST_CASE("completion: NewExpression suggests classes", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
+    // A handle to copy, or a class whose typed constructor is called: no `pkt_cfg::new`
+    // behind a `new` that is written.
     auto result = complete_at(analyzer, uri, 4, 36);
-
     CHECK(has_label(result, "pkt_cfg"));
+    for (const auto& item : result.items)
+        CHECK_FALSE((item.insertText && item.insertText->find("::new") != std::string::npos));
 }
 
 // A base class almost never lives in the file that extends it — a child in the

@@ -36,8 +36,75 @@ local _rtltree = {
 -- Forward declaration so M.setup() can reference it before the definition below.
 local _rtltree_sync
 
+-- ---------------------------------------------------------------------------
+-- Server commands
+-- ---------------------------------------------------------------------------
+
+local RETRIES = 3 -- while a server that was just started comes up
+
+--- The client to ask about `bufnr`, or nil: its own, or any one when the buffer is of a
+--- kind that gets none.
+local function _client_for(bufnr)
+	local own = vim.lsp.get_clients({ bufnr = bufnr, name = "lazyverilog" })[1]
+	if own or (_cfg and vim.tbl_contains(_cfg.filetypes or {}, vim.bo[bufnr].filetype)) then
+		return own
+	end
+	return vim.lsp.get_clients({ name = "lazyverilog" })[1]
+end
+
+--- Ask the server of `bufnr` to run `command`, starting it when there is none.
+---
+--- What goes wrong is reported here, under `label`; `callback(result, client)` gets every
+--- other answer, `nil` for none, where windows can be opened.
+---@param opts? { done?: fun() }  done: called once it is over, either way
+local function _execute(bufnr, command, arguments, label, callback, opts, retries)
+	opts, retries = opts or {}, retries or RETRIES
+	local function fail(message, level)
+		if opts.done then opts.done() end
+		vim.notify("[LazyVerilog] " .. label .. ": " .. message, level or vim.log.levels.ERROR)
+	end
+	if not vim.api.nvim_buf_is_valid(bufnr) then
+		return fail("its buffer is gone", vim.log.levels.WARN)
+	end
+	local client = _client_for(bufnr)
+	if not client then
+		if retries == 0 or not _cfg then
+			return fail("no LSP client attached", vim.log.levels.WARN)
+		end
+		lsp.start(_cfg, bufnr)
+		vim.defer_fn(function()
+			_execute(bufnr, command, arguments, label, callback, opts, retries - 1)
+		end, 500)
+		return
+	end
+	client:request("workspace/executeCommand", {
+		command   = command,
+		arguments = arguments,
+	}, function(err, result)
+		if err then return fail(tostring(err.message)) end
+		if type(result) ~= "table" then result = nil end
+		if result and result.error then
+			return fail(tostring(result.error), result.warn and vim.log.levels.WARN or nil)
+		end
+		if opts.done then opts.done() end
+		vim.schedule(function() callback(result, client) end)
+	end, bufnr)
+end
+
+--- Apply the WorkspaceEdit a command answered with, if it did.
+local function _apply_edit(edit, client)
+	if edit and edit.changes then
+		vim.lsp.util.apply_workspace_edit(edit, client.offset_encoding)
+	end
+end
+
+--- `text` filled up to `width` with blanks.  (`string.format` takes widths below 100.)
+local function _pad(text, width)
+	return text .. string.rep(" ", width - #text)
+end
+
 --- Show AutoFF preview floating window. On [y], calls apply_cmd with apply_args.
-local function _autoff_show_preview(title, pairs, client, bufnr, apply_cmd, apply_args)
+local function _autoff_show_preview(title, pairs, bufnr, apply_cmd, apply_args)
 	local lines = { title, "" }
 	local has_reset, has_capture = false, false
 	for _, p in ipairs(pairs) do
@@ -99,19 +166,7 @@ local function _autoff_show_preview(title, pairs, client, bufnr, apply_cmd, appl
 
 	local function apply()
 		close()
-		client:request("workspace/executeCommand", {
-			command   = apply_cmd,
-			arguments = apply_args,
-		}, function(aerr, edit)
-			if aerr then
-				vim.notify("[LazyVerilog] AutoFF apply: " .. tostring(aerr.message),
-					vim.log.levels.ERROR)
-				return
-			end
-			if edit and edit.changes then
-				vim.lsp.util.apply_workspace_edit(edit, client.offset_encoding or "utf-8")
-			end
-		end, bufnr)
+		_execute(bufnr, apply_cmd, apply_args, "AutoFF", _apply_edit)
 	end
 
 	local ko = { noremap = true, silent = true, buffer = buf }
@@ -123,32 +178,16 @@ local function _autoff_show_preview(title, pairs, client, bufnr, apply_cmd, appl
 end
 
 --- Shared handler body for autoff/autoffAll code action commands.
-local function _autoff_command_handler(preview_cmd, preview_args, apply_cmd, apply_args, ctx)
-	local client = vim.lsp.get_client_by_id(ctx.client_id)
-	if not client then return end
-	local uri   = preview_args[1]
-	local bufnr = vim.uri_to_bufnr(uri)
-	client:request("workspace/executeCommand", {
-		command   = preview_cmd,
-		arguments = preview_args,
-	}, function(err, result)
-		if err or not result or result.error then
-			local msg = (result and result.error) or tostring(err)
-			local lvl = (result and result.warn) and vim.log.levels.WARN or vim.log.levels.ERROR
-			vim.notify("[LazyVerilog] AutoFF: " .. (msg or "error"), lvl)
-			return
-		end
-		if not result.pairs or #result.pairs == 0 then
+local function _autoff_command_handler(preview_cmd, preview_args, apply_cmd, apply_args)
+	local bufnr = vim.uri_to_bufnr(preview_args[1])
+	_execute(bufnr, preview_cmd, preview_args, "AutoFF", function(result)
+		if not result or not result.pairs or #result.pairs == 0 then
 			vim.notify("[LazyVerilog] AutoFF: nothing to insert", vim.log.levels.INFO)
 			return
 		end
-		vim.schedule(function()
-			_autoff_show_preview(
-				"AutoFF: Insert flip-flop assignments?",
-				result.pairs, client, bufnr, apply_cmd, apply_args
-			)
-		end)
-	end, bufnr)
+		_autoff_show_preview("AutoFF: Insert flip-flop assignments?",
+			result.pairs, bufnr, apply_cmd, apply_args)
+	end)
 end
 
 ---@param user_config? table
@@ -399,8 +438,7 @@ function M.setup(user_config)
 		if not uri then return end
 		_autoff_command_handler(
 			"lazyverilog.autoffPreview", { uri, line },
-			"lazyverilog.autoffApply", { uri, line },
-			ctx
+			"lazyverilog.autoffApply", { uri, line }
 		)
 	end
 
@@ -411,8 +449,7 @@ function M.setup(user_config)
 		if not uri then return end
 		_autoff_command_handler(
 			"lazyverilog.autoffAllPreview", { uri },
-			"lazyverilog.autoffAllApply", { uri },
-			ctx
+			"lazyverilog.autoffAllApply", { uri }
 		)
 	end
 
@@ -850,48 +887,14 @@ local function _rtltree_show(tree, source_buf)
 	end)
 end
 
-local function _rtltree_find_client(source_buf)
-	-- Try source buffer first; fall back to any attached lazyverilog client
-	-- (needed when the tree buffer, not the source buffer, is focused).
-	local clients = vim.lsp.get_clients({ bufnr = source_buf, name = "lazyverilog" })
-	if #clients == 0 then
-		clients = vim.lsp.get_clients({ name = "lazyverilog" })
-	end
-	return vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
-end
-
-local function _rtltree_request(source_buf, command, retries)
-	local uri    = vim.uri_from_bufnr(source_buf)
-	local client = _rtltree_find_client(source_buf)
-
-	if not client then
-		if retries > 0 then
-			if _cfg then lsp.start(_cfg, bufnr) end
-			vim.defer_fn(function()
-				_rtltree_request(source_buf, command, retries - 1)
-			end, 500)
-		else
-			vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
-		end
-		return
-	end
-
-	client:request("workspace/executeCommand", {
-		command   = command,
-		arguments = { uri },
-	}, function(err, result)
-		if err then
-			vim.notify("[LazyVerilog] RtlTree: " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
-		if not result then
+local function _rtltree_request(source_buf, command)
+	_execute(source_buf, command, { vim.uri_from_bufnr(source_buf) }, "RtlTree", function(tree)
+		if not tree then
 			vim.notify("[LazyVerilog] RtlTree: no hierarchy found", vim.log.levels.WARN)
 			return
 		end
-		vim.schedule(function()
-			_rtltree_show(result, source_buf)
-		end)
-	end, source_buf)
+		_rtltree_show(tree, source_buf)
+	end)
 end
 
 function M._rtltree_refresh()
@@ -901,7 +904,7 @@ function M._rtltree_refresh()
 		return
 	end
 	local cmd = _rtltree.command or "lazyverilog.rtlTree"
-	_rtltree_request(src, cmd, 3)
+	_rtltree_request(src, cmd)
 end
 
 -- Highlight the tree node whose file matches the currently focused buffer.
@@ -939,7 +942,7 @@ function M.rtltree(opts)
 	local cmd = "lazyverilog.rtlTree"
 	_rtltree.command = cmd
 	_rtltree.align = opts and opts.align
-	_rtltree_request(vim.api.nvim_get_current_buf(), cmd, 3)
+	_rtltree_request(vim.api.nvim_get_current_buf(), cmd)
 end
 
 --- Open the reverse hierarchy (where the current module is instantiated).
@@ -948,7 +951,7 @@ function M.rtltreereverse(opts)
 	local cmd = "lazyverilog.rtlTreeReverse"
 	_rtltree.command = cmd
 	_rtltree.align = opts and opts.align
-	_rtltree_request(vim.api.nvim_get_current_buf(), cmd, 3)
+	_rtltree_request(vim.api.nvim_get_current_buf(), cmd)
 end
 
 --- Draw the modules of the current buffer as ASCII art.
@@ -976,12 +979,6 @@ end
 ---   :'<,'>Format
 function M.format(mode, line1, line2)
 	local bufnr = vim.api.nvim_get_current_buf()
-	local client = vim.lsp.get_clients({ bufnr = bufnr, name = "lazyverilog" })[1]
-	if not client then
-		vim.notify("[LazyVerilog] Format: lazyverilog LSP client not attached", vim.log.levels.ERROR)
-		return
-	end
-
 	local uri = vim.uri_from_bufnr(bufnr)
 	local args
 	if mode == "v" then
@@ -1002,18 +999,7 @@ function M.format(mode, line1, line2)
 		args = { uri, "full" }
 	end
 
-	client:request("workspace/executeCommand", {
-		command   = "lazyverilog.format",
-		arguments = args,
-	}, function(err, edit)
-		if err then
-			vim.notify("[LazyVerilog] Format: " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
-		if edit and edit.changes then
-			vim.lsp.util.apply_workspace_edit(edit, client.offset_encoding or "utf-8")
-		end
-	end, bufnr)
+	_execute(bufnr, "lazyverilog.format", args, "Format", _apply_edit)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1025,9 +1011,12 @@ local _single_iface_buf = nil
 local _interface_meta   = {} -- [buf] = meta; avoids vim.b serialisation loss
 local _interface_request     -- forward declaration; assigned below _interface_show
 
-local function _lsp_client(src_bufnr)
-	local clients = vim.lsp.get_clients({ bufnr = src_bufnr, name = "lazyverilog" })
-	return vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
+--- Run a command that edits what the view `meta` shows, and show it anew.
+local function _interface_edit(meta, command, arguments, label)
+	_execute(meta.src_bufnr, command, arguments, label, function(edit, client)
+		_apply_edit(edit, client)
+		_interface_request(meta.src_bufnr, meta.uri, meta.inst1_name, meta.inst2_name)
+	end)
 end
 
 local function _interface_connect_flow(buf)
@@ -1076,33 +1065,9 @@ local function _interface_connect_flow(buf)
 					    or rd2.inst2_type ~= "" and rd2.inst2_type
 					    or "logic"
 				end
-				local client = _lsp_client(meta.src_bufnr)
-				if not client then
-					vim.notify("[LazyVerilog] no LSP client", vim.log.levels.WARN); return
-				end
-				client:request("workspace/executeCommand", {
-					command   = "lazyverilog.interfaceConnect",
-					arguments = { meta.uri, meta.inst1_name, meta.inst2_name,
-						rd1.inst1_port, rd2.inst2_port, wire_name, wire_type },
-				}, function(err, result)
-					if err then
-						vim.notify("[LazyVerilog] Connect: " .. tostring(err.message),
-							vim.log.levels.ERROR)
-						return
-					end
-					if result and result.error then
-						vim.notify("[LazyVerilog] Connect: " .. tostring(result.error),
-							vim.log.levels.ERROR)
-						return
-					end
-					if result and result.changes then
-						vim.lsp.util.apply_workspace_edit(result, "utf-8")
-					end
-					vim.schedule(function()
-						_interface_request(meta.src_bufnr, meta.uri,
-							meta.inst1_name, meta.inst2_name, 1)
-					end)
-				end, meta.src_bufnr)
+				_interface_edit(meta, "lazyverilog.interfaceConnect",
+					{ meta.uri, meta.inst1_name, meta.inst2_name,
+						rd1.inst1_port, rd2.inst2_port, wire_name, wire_type }, "Connect")
 			end)
 		end)
 	end)
@@ -1123,32 +1088,9 @@ local function _interface_disconnect_flow(buf)
 		if rd.signal == "" then
 			vim.notify("[LazyVerilog] row " .. r .. " has no connection", vim.log.levels.WARN); return
 		end
-		local client = _lsp_client(meta.src_bufnr)
-		if not client then
-			vim.notify("[LazyVerilog] no LSP client", vim.log.levels.WARN); return
-		end
-		client:request("workspace/executeCommand", {
-			command   = "lazyverilog.interfaceDisconnect",
-			arguments = { meta.uri, meta.inst1_name, meta.inst2_name,
-				rd.inst1_port, rd.inst2_port, rd.signal },
-		}, function(err, result)
-			if err then
-				vim.notify("[LazyVerilog] Disconnect: " .. tostring(err.message), vim.log.levels.ERROR)
-				return
-			end
-			if result and result.error then
-				vim.notify("[LazyVerilog] Disconnect: " .. tostring(result.error),
-					vim.log.levels.ERROR)
-				return
-			end
-			if result and result.changes then
-				vim.lsp.util.apply_workspace_edit(result, "utf-8")
-			end
-			vim.schedule(function()
-				_interface_request(meta.src_bufnr, meta.uri,
-					meta.inst1_name, meta.inst2_name, 1)
-			end)
-		end, meta.src_bufnr)
+		_interface_edit(meta, "lazyverilog.interfaceDisconnect",
+			{ meta.uri, meta.inst1_name, meta.inst2_name,
+				rd.inst1_port, rd.inst2_port, rd.signal }, "Disconnect")
 	end)
 end
 
@@ -1299,18 +1241,18 @@ local function _interface_show(data, src_bufnr, uri)
 
 	local function fmt_header()
 		return num_blank .. "| "
-		    .. string.format("%-" .. col1_w .. "s", inst1_name) .. SEP_P
-		    .. string.format("%-" .. col2_w .. "s", "") .. SEP_P
-		    .. string.format("%-" .. col3_w .. "s", inst2_name) .. " |"
+		    .. _pad(inst1_name, col1_w) .. SEP_P
+		    .. _pad("", col2_w) .. SEP_P
+		    .. _pad(inst2_name, col3_w) .. " |"
 	end
 
 	local function fmt_subhdr()
-		local s1 = string.format("%-" .. w1t .. "s", "type") .. " "
-		    .. string.format("%-" .. w1n .. "s", "name")
-		local s2 = string.format("%-" .. w2t .. "s", "type") .. " "
-		    .. string.format("%-" .. w2n .. "s", "name")
-		local s3 = string.format("%-" .. w3t .. "s", "type") .. " "
-		    .. string.format("%-" .. w3n .. "s", "name")
+		local s1 = _pad("type", w1t) .. " "
+		    .. _pad("name", w1n)
+		local s2 = _pad("type", w2t) .. " "
+		    .. _pad("name", w2n)
+		local s3 = _pad("type", w3t) .. " "
+		    .. _pad("name", w3n)
 		return num_blank .. "| " .. s1 .. SEP_P .. s2 .. SEP_P .. s3 .. " |"
 	end
 
@@ -1319,12 +1261,12 @@ local function _interface_show(data, src_bufnr, uri)
 	local function fmt_data_row(num, r)
 		local sl, sr = row_seps(r.inst1_dir, r.inst2_dir, r.inst1_port == "")
 		local num_str = string.format("%" .. w_num .. "d", num) .. "  | "
-		local c1 = string.format("%-" .. w1t .. "s", r.c1t) .. " "
-		    .. string.format("%-" .. w1n .. "s", r.c1n)
-		local c2 = string.format("%-" .. w2t .. "s", r.c2t) .. " "
-		    .. string.format("%-" .. w2n .. "s", r.c2n)
-		local c3 = string.format("%-" .. w3t .. "s", r.c3t) .. " "
-		    .. string.format("%-" .. w3n .. "s", r.c3n)
+		local c1 = _pad(r.c1t, w1t) .. " "
+		    .. _pad(r.c1n, w1n)
+		local c2 = _pad(r.c2t, w2t) .. " "
+		    .. _pad(r.c2n, w2n)
+		local c3 = _pad(r.c3t, w3t) .. " "
+		    .. _pad(r.c3n, w3n)
 		return num_str .. c1 .. sl .. c2 .. sr .. c3 .. " |"
 	end
 
@@ -1439,46 +1381,16 @@ local function _interface_show(data, src_bufnr, uri)
 	vim.api.nvim_buf_add_highlight(buf, ns, "Comment", total - 1, 0, -1)
 end
 
-_interface_request = function(bufnr, uri, inst1_name, inst2_name, retries)
-	local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "lazyverilog" })
-	if #clients == 0 then
-		if retries > 0 then
-			if _cfg then lsp.start(_cfg, bufnr) end
-			vim.defer_fn(function()
-				_interface_request(bufnr, uri, inst1_name, inst2_name, retries - 1)
-			end, 500)
-		else
-			vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
-		end
-		return
-	end
-	local client = vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
-	client:request("workspace/executeCommand", {
-		command   = "lazyverilog.interface",
-		arguments = { uri, inst1_name, inst2_name },
-	}, function(err, result)
-		if err then
-			vim.notify("[LazyVerilog] Interface: " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
-		if not result then
-			vim.notify("[LazyVerilog] Interface: no data returned", vim.log.levels.WARN)
-			return
-		end
-		if result.error then
-			vim.notify("[LazyVerilog] " .. result.error, vim.log.levels.ERROR)
-			return
-		end
-		vim.schedule(function()
-			_interface_show(result, bufnr, uri)
-		end)
-	end, bufnr)
+_interface_request = function(bufnr, uri, inst1_name, inst2_name)
+	_execute(bufnr, "lazyverilog.interface", { uri, inst1_name, inst2_name }, "Interface", function(data)
+		if data then _interface_show(data, bufnr, uri) end
+	end)
 end
 
 function M.interface(inst1_name, inst2_name)
 	local bufnr = vim.api.nvim_get_current_buf()
 	local uri   = vim.uri_from_bufnr(bufnr)
-	_interface_request(bufnr, uri, inst1_name, inst2_name, 3)
+	_interface_request(bufnr, uri, inst1_name, inst2_name)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1573,32 +1485,32 @@ local function _single_interface_show(data, src_bufnr, uri)
 	end
 
 	local function fmt1(r)
-		return string.format("%-" .. w1t .. "s", r.c1t) .. " " .. string.format("%-" .. w1n .. "s", r.c1n)
+		return _pad(r.c1t, w1t) .. " " .. _pad(r.c1n, w1n)
 	end
 	local function fmt2(r)
-		return string.format("%-" .. w2t .. "s", r.c2t) .. " " .. string.format("%-" .. w2n .. "s", r.c2n)
+		return _pad(r.c2t, w2t) .. " " .. _pad(r.c2n, w2n)
 	end
 	local function fmt3(r)
-		return string.format("%-" .. w3t .. "s", r.c3t) .. " "
-		    .. string.format("%-" .. w3m .. "s", r.c3m) .. " "
-		    .. string.format("%-" .. w3n .. "s", r.c3n)
+		return _pad(r.c3t, w3t) .. " "
+		    .. _pad(r.c3m, w3m) .. " "
+		    .. _pad(r.c3n, w3n)
 	end
 
 	local num_pad   = string.rep(" ", w_num + 2)
-	local sub_hdr1  = string.format("%-" .. w1t .. "s", "type") .. " " .. string.format("%-" .. w1n .. "s", "name")
-	local sub_hdr2  = string.format("%-" .. w2t .. "s", "type") .. " " .. string.format("%-" .. w2n .. "s", "name")
-	local sub_hdr3  = string.format("%-" .. w3t .. "s", "inst") .. " "
-	    .. string.format("%-" .. w3m .. "s", "type") .. " "
-	    .. string.format("%-" .. w3n .. "s", "port")
+	local sub_hdr1  = _pad("type", w1t) .. " " .. _pad("name", w1n)
+	local sub_hdr2  = _pad("type", w2t) .. " " .. _pad("name", w2n)
+	local sub_hdr3  = _pad("inst", w3t) .. " "
+	    .. _pad("type", w3m) .. " "
+	    .. _pad("port", w3n)
 
 	local sep_len   = w_num + 2 + 2 + col1_w + 3 + col2_w + 3 + col3_w + 2
 	local sep_line  = string.rep("\xe2\x94\x80", sep_len)
 
 	local lines     = {}
 	local dim_lnums = {}
-	table.insert(lines, num_pad .. "| " .. string.format("%-" .. col1_w .. "s", HDR1) ..
-		" | " .. string.format("%-" .. col2_w .. "s", HDR2) ..
-		" | " .. string.format("%-" .. col3_w .. "s", HDR3) .. " |")
+	table.insert(lines, num_pad .. "| " .. _pad(HDR1, col1_w) ..
+		" | " .. _pad(HDR2, col2_w) ..
+		" | " .. _pad(HDR3, col3_w) .. " |")
 	table.insert(lines, num_pad .. "| " .. sub_hdr1 .. " | " .. sub_hdr2 .. " | " .. sub_hdr3 .. " |")
 	table.insert(lines, sep_line)
 
@@ -1678,155 +1590,87 @@ local function _single_interface_show(data, src_bufnr, uri)
 	vim.api.nvim_buf_add_highlight(buf, ns, "Comment", total - 1, 0, -1)
 end
 
-local _single_interface_request
-_single_interface_request = function(bufnr, uri, inst_name, retries)
-	local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "lazyverilog" })
-	if #clients == 0 then
-		if retries > 0 then
-			if _cfg then lsp.start(_cfg, bufnr) end
-			vim.defer_fn(function()
-				_single_interface_request(bufnr, uri, inst_name, retries - 1)
-			end, 500)
-		else
-			vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
-		end
-		return
-	end
-	local client = vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
-	client:request("workspace/executeCommand", {
-		command   = "lazyverilog.singleInterface",
-		arguments = { uri, inst_name },
-	}, function(err, result)
-		if err then
-			vim.notify("[LazyVerilog] Interface: " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
-		if not result then
-			vim.notify("[LazyVerilog] Interface: no data returned", vim.log.levels.WARN)
-			return
-		end
-		if result.error then
-			vim.notify("[LazyVerilog] " .. result.error, vim.log.levels.ERROR)
-			return
-		end
-		vim.schedule(function()
-			_single_interface_show(result, bufnr, uri)
-		end)
-	end, bufnr)
-end
-
 function M.single_interface(inst_name)
 	local bufnr = vim.api.nvim_get_current_buf()
 	local uri   = vim.uri_from_bufnr(bufnr)
-	_single_interface_request(bufnr, uri, inst_name, 3)
+	_execute(bufnr, "lazyverilog.singleInterface", { uri, inst_name }, "Interface", function(data)
+		if data then _single_interface_show(data, bufnr, uri) end
+	end)
 end
 
 -- ---------------------------------------------------------------------------
 -- autowire / autowire_preview
 -- ---------------------------------------------------------------------------
 
-local function _autowire_request(bufnr, command, label, retries, line, callback)
-	local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "lazyverilog" })
-	if #clients == 0 then
-		if retries > 0 then
-			if _cfg then lsp.start(_cfg, bufnr) end
-			vim.defer_fn(function()
-				_autowire_request(bufnr, command, label, retries - 1, line, callback)
-			end, 500)
-		else
-			vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
-		end
-		return
-	end
-	local client = vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
-	local uri = vim.uri_from_bufnr(bufnr)
-	client:request("workspace/executeCommand", {
-		command = command,
-		arguments = { uri, line },
-	}, function(err, result)
-		if err then
-			vim.notify("[LazyVerilog] " .. label .. ": " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
-		callback(result, client)
-	end, bufnr)
-end
-
 --- AutoWire: show a floating preview window; [y] applies, [n/Esc/q] cancels.
 function M.autowire()
 	local src_bufnr = vim.api.nvim_get_current_buf()
 	local cursor_line = vim.api.nvim_win_get_cursor(0)[1] - 1
-	_autowire_request(src_bufnr, "lazyverilog.autowirepreview", "AutoWire", 3, cursor_line, function(result, _client)
+	local arguments = { vim.uri_from_bufnr(src_bufnr), cursor_line }
+	_execute(src_bufnr, "lazyverilog.autowirepreview", arguments, "AutoWire", function(result)
 		if not result or #result == 0 then
 			vim.notify("[LazyVerilog] AutoWire: nothing to add or update", vim.log.levels.INFO)
 			return
 		end
-		vim.schedule(function()
-			local hint   = "  [y] Apply  [n/Esc/q] Cancel"
-			local lines  = vim.list_extend(vim.deepcopy(result), { "", hint })
+		local hint   = "  [y] Apply  [n/Esc/q] Cancel"
+		local lines  = vim.list_extend(vim.deepcopy(result), { "", hint })
 
-			local width  = math.min(120, math.max(50, vim.o.columns - 20))
-			local height = math.min(40, math.max(5, #lines))
-			local row    = math.floor((vim.o.lines - height) / 2)
-			local col    = math.floor((vim.o.columns - width) / 2)
+		local width  = math.min(120, math.max(50, vim.o.columns - 20))
+		local height = math.min(40, math.max(5, #lines))
+		local row    = math.floor((vim.o.lines - height) / 2)
+		local col    = math.floor((vim.o.columns - width) / 2)
 
-			local buf    = vim.api.nvim_create_buf(false, true)
-			vim.api.nvim_buf_set_option(buf, "buftype", "nofile")
-			vim.api.nvim_buf_set_option(buf, "bufhidden", "wipe")
-			vim.api.nvim_buf_set_option(buf, "buflisted", false)
-			vim.api.nvim_buf_set_option(buf, "swapfile", false)
-			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-			vim.api.nvim_buf_set_option(buf, "modifiable", false)
+		local buf    = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_set_option(buf, "buftype", "nofile")
+		vim.api.nvim_buf_set_option(buf, "bufhidden", "wipe")
+		vim.api.nvim_buf_set_option(buf, "buflisted", false)
+		vim.api.nvim_buf_set_option(buf, "swapfile", false)
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+		vim.api.nvim_buf_set_option(buf, "modifiable", false)
 
-			local win = vim.api.nvim_open_win(buf, true, {
-				relative  = "editor",
-				row       = row,
-				col       = col,
-				width     = width,
-				height    = height,
-				style     = "minimal",
-				border    = "rounded",
-				title     = " AutoWire Preview ",
-				title_pos = "center",
-			})
+		local win = vim.api.nvim_open_win(buf, true, {
+			relative  = "editor",
+			row       = row,
+			col       = col,
+			width     = width,
+			height    = height,
+			style     = "minimal",
+			border    = "rounded",
+			title     = " AutoWire Preview ",
+			title_pos = "center",
+		})
 
-			-- Syntax highlights
-			local ns = vim.api.nvim_create_namespace("lazyverilog_autowire")
-			local section_hl = {
-				["Will add:"]      = "DiagnosticOk",
-				["Will update:"]   = "DiagnosticWarn",
-				["Failed to add:"] = "DiagnosticError",
-			}
-			for i, line in ipairs(result) do
-				local hl = section_hl[vim.trim(line)]
-				if hl then
-					vim.api.nvim_buf_add_highlight(buf, ns, hl, i - 1, 0, -1)
-				end
+		-- Syntax highlights
+		local ns = vim.api.nvim_create_namespace("lazyverilog_autowire")
+		local section_hl = {
+			["Will add:"]      = "DiagnosticOk",
+			["Will update:"]   = "DiagnosticWarn",
+			["Failed to add:"] = "DiagnosticError",
+		}
+		for i, line in ipairs(result) do
+			local hl = section_hl[vim.trim(line)]
+			if hl then
+				vim.api.nvim_buf_add_highlight(buf, ns, hl, i - 1, 0, -1)
 			end
-			vim.api.nvim_buf_add_highlight(buf, ns, "DiagnosticInfo", #lines - 1, 0, -1)
+		end
+		vim.api.nvim_buf_add_highlight(buf, ns, "DiagnosticInfo", #lines - 1, 0, -1)
 
-			local function close()
-				if vim.api.nvim_win_is_valid(win) then
-					vim.api.nvim_win_close(win, true)
-				end
+		local function close()
+			if vim.api.nvim_win_is_valid(win) then
+				vim.api.nvim_win_close(win, true)
 			end
+		end
 
-			local function apply()
-				close()
-				_autowire_request(src_bufnr, "lazyverilog.autowire", "AutoWire", 3, cursor_line,
-					function(edit, client)
-						if edit then
-							vim.lsp.util.apply_workspace_edit(edit, client.offset_encoding)
-						end
-					end)
-			end
+		local function apply()
+			close()
+			_execute(src_bufnr, "lazyverilog.autowire", arguments, "AutoWire", _apply_edit)
+		end
 
-			local ko = { noremap = true, silent = true, buffer = buf }
-			vim.keymap.set("n", "y", apply, ko)
-			vim.keymap.set("n", "n", close, ko)
-			vim.keymap.set("n", "<Esc>", close, ko)
-			vim.keymap.set("n", "q", close, ko)
-		end)
+		local ko = { noremap = true, silent = true, buffer = buf }
+		vim.keymap.set("n", "y", apply, ko)
+		vim.keymap.set("n", "n", close, ko)
+		vim.keymap.set("n", "<Esc>", close, ko)
+		vim.keymap.set("n", "q", close, ko)
 	end)
 end
 
@@ -2224,179 +2068,14 @@ local function _connect_show_preview(preview, callback)
 	end
 end
 
-local function _connect_split_path(path)
-	local parts = {}
-	for part in tostring(path or ""):gmatch("[^%.]+") do
-		table.insert(parts, part)
-	end
-	return parts
-end
-
-local function _connect_join_path(parts, count)
-	local out = {}
-	for i = 1, count do
-		table.insert(out, parts[i])
-	end
-	return table.concat(out, ".")
-end
-
-local function _connect_lca_len(path_a, path_b)
-	local a = _connect_split_path(path_a)
-	local b = _connect_split_path(path_b)
-	local n = math.min(#a, #b)
-	local i = 1
-	while i <= n and a[i] == b[i] do
-		i = i + 1
-	end
-	return i - 1, a, b
-end
-
-local function _connect_boundary_paths(source_path, dest_path)
-	local lca_len, src, dst = _connect_lca_len(source_path, dest_path)
-	local source_up = {}
-	-- Immediate parent of the source leaf, then upward to the child of LCA.
-	for i = #src - 1, lca_len + 1, -1 do
-		table.insert(source_up, _connect_join_path(src, i))
-	end
-
-	local dest_down = {}
-	-- Child of LCA, then downward to the immediate parent of the destination leaf.
-	for i = lca_len + 1, #dst - 1 do
-		table.insert(dest_down, _connect_join_path(dst, i))
-	end
-	return source_up, dest_down
-end
-
-local function _connect_path_to_module_map(mods)
-	local path_to_module = {}
-	for module_name, mod in pairs(mods or {}) do
-		for _, inst in ipairs(mod.instances or {}) do
-			if inst.hierarchical_path then
-				path_to_module[inst.hierarchical_path] = module_name
-			end
-		end
-	end
-	return path_to_module
-end
-
-local function _connect_port_candidates(mods, path_to_module, boundary_path, direction)
-	local module_name = path_to_module[boundary_path]
-	local mod = module_name and mods[module_name] or nil
+--- The names of the ports of `direction`, sorted.
+local function _connect_ports(ports, direction)
 	local names = {}
-	if not mod then return names, module_name end
-	for _, port in ipairs(mod.ports or {}) do
-		if not direction or port.direction == direction then
-			table.insert(names, port.name)
-		end
+	for _, port in ipairs(ports) do
+		if port.direction == direction then table.insert(names, port.name) end
 	end
 	table.sort(names)
-	return names, module_name
-end
-
-local function _connect_request_children(client, bufnr, uri, parent_path, callback)
-	client:request("workspace/executeCommand", {
-		command   = "lazyverilog.connectHierarchyChildren",
-		arguments = { uri, parent_path or "" },
-	}, function(err, result)
-		if err then
-			vim.notify("[LazyVerilog] Connect hierarchy: " .. tostring(err.message), vim.log.levels.ERROR)
-			callback(nil)
-			return
-		end
-		if not result or result.error then
-			vim.notify("[LazyVerilog] Connect hierarchy: " .. (result and result.error or "no data"),
-				vim.log.levels.ERROR)
-			callback(nil)
-			return
-		end
-		callback(result.children or {})
-	end, bufnr)
-end
-
-local function _connect_select_instance(client, bufnr, uri, roots, target_module, path_to_module, callback)
-	local function remember(nodes)
-		for _, node in ipairs(nodes or {}) do
-			if node.hierarchical_path and node.module_name then
-				path_to_module[node.hierarchical_path] = node.module_name
-			end
-		end
-	end
-
-	-- Do not ask the user to manually choose a root/top-level expansion path.
-	-- The user already told us the semantic target module via `:Connect A B`;
-	-- showing package/library roots such as `uvm_pkg` or `cpu_pkg` is just
-	-- implementation noise.  Instead, walk the lazy hierarchy in the background,
-	-- collect only concrete instances whose module type matches target_module,
-	-- and present that filtered list.
-	--
-	-- This preserves the server-side fix for large projects: connectInfo no
-	-- longer constructs every hierarchical path in one response.  The client
-	-- still may need to visit many nodes if the requested module is absent or
-	-- very deep, but that cost is now paid only by this targeted Connect flow,
-	-- not every time Connect metadata is opened.
-	local queue = vim.deepcopy(roots or {})
-	local seen = {}
-	local matches = {}
-	local max_nodes = 10000
-	local visited_count = 0
-
-	local function drain()
-		if #queue == 0 then
-			if #matches == 0 then
-				vim.notify("[LazyVerilog] Connect: no instances of '" .. target_module .. "' found",
-					vim.log.levels.ERROR)
-				callback(nil)
-				return
-			end
-
-			table.sort(matches, function(a, b)
-				return tostring(a.hierarchical_path or "") < tostring(b.hierarchical_path or "")
-			end)
-			_float_select(matches, {
-				prompt      = "Select " .. target_module .. " instance:",
-				format_item = function(it)
-					return (it.inst_name or "") .. "  (" .. (it.hierarchical_path or "") .. ")"
-				end,
-			}, callback)
-			return
-		end
-
-		if visited_count >= max_nodes then
-			vim.notify("[LazyVerilog] Connect: stopped hierarchy search after " .. max_nodes ..
-				" nodes; narrow the project/filelist", vim.log.levels.WARN)
-			callback(nil)
-			return
-		end
-
-		local node = table.remove(queue, 1)
-		local path = node and node.hierarchical_path or ""
-		if path == "" or seen[path] then
-			vim.schedule(drain)
-			return
-		end
-		seen[path] = true
-		visited_count = visited_count + 1
-		remember({ node })
-
-		if not node.root and node.module_name == target_module then
-			table.insert(matches, node)
-			vim.schedule(drain)
-			return
-		end
-
-		_connect_request_children(client, bufnr, uri, path, function(children)
-			if not children then callback(nil); return end
-			remember(children)
-			for _, child in ipairs(children) do
-				if child.hierarchical_path and not seen[child.hierarchical_path] then
-					table.insert(queue, child)
-				end
-			end
-			drain()
-		end)
-	end
-
-	drain()
+	return names
 end
 
 local function _connect_prompt_boundary_ports(requests, idx, acc, callback)
@@ -2428,201 +2107,89 @@ function M.connect(module1, module2)
 		return
 	end
 
-	local src_bufnr = vim.api.nvim_get_current_buf()
-	local uri = vim.uri_from_bufnr(src_bufnr)
+	local bufnr = vim.api.nvim_get_current_buf()
+	local uri = vim.uri_from_bufnr(bufnr)
+	local function ask(command, arguments, callback)
+		_execute(bufnr, "lazyverilog." .. command, arguments, "Connect", callback)
+	end
 
-	local function _try_connect(retries)
-		local clients = vim.lsp.get_clients({ bufnr = src_bufnr, name = "lazyverilog" })
-		local client = vim.tbl_filter(function(c) return c.name == "lazyverilog" end, clients)[1]
-		if not client then
-			if retries > 0 then
-				if _cfg then lsp.start(_cfg, bufnr) end
-				vim.defer_fn(function() _try_connect(retries - 1) end, 500)
-			else
-				vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
+	--- One end: an instance of `module` and a port of it.  A name that is typed and is no
+	--- port yet is added to the module.
+	local function pick_end(module, info, title, direction, callback)
+		_float_select(info.instances, {
+			prompt      = "Select " .. module .. " instance:",
+			format_item = function(inst)
+				return inst.inst_name .. "  (" .. inst.hierarchical_path .. ")"
+			end,
+		}, function(inst)
+			if not inst then return end
+			_float_port_input({
+				prompt = title .. " " .. direction .. " port of " .. module .. ":",
+				default = "",
+				candidates = _connect_ports(info.ports, direction),
+			}, function(port)
+				if port then callback({ path = inst.hierarchical_path, port = port }) end
+			end)
+		end)
+	end
+
+	local function preview(arguments)
+		ask("connectApplyPreview", arguments, function(shown)
+			if not shown then return end
+			_connect_show_preview(shown, function(confirmed)
+				if confirmed then ask("connectApply", arguments, _apply_edit) end
+			end)
+		end)
+	end
+
+	--- A port of each instance between the ends, asked from source to destination.
+	local function pick_boundaries(source, dest, wire_name, context)
+		ask("connectRoute", { uri, source.path, dest.path }, function(route)
+			if not route then return end
+			local function request(boundary, direction, verb, port)
+				return {
+					prompt = (direction == "output" and "Output" or "Input") .. " port on " ..
+					    boundary.hierarchical_path .. " [" .. boundary.module_name .. "] to " ..
+					    verb .. " " .. port .. ":",
+					default = "",
+					candidates = _connect_ports(boundary.ports, direction),
+					context = context,
+				}
 			end
-			return
-		end
-
-		client:request("workspace/executeCommand", {
-			command   = "lazyverilog.connectInfo",
-			arguments = { uri, "lazy" },
-		}, function(err, data)
-			if err then
-				vim.notify("[LazyVerilog] Connect: " .. tostring(err.message), vim.log.levels.ERROR)
-				return
+			local requests = {}
+			for _, boundary in ipairs(route.source) do
+				table.insert(requests, request(boundary, "output", "export", source.port))
 			end
-			if not data or data.error then
-				vim.notify("[LazyVerilog] Connect: " .. (data and data.error or "no data"),
-					vim.log.levels.ERROR)
-				return
+			for i = #route.dest, 1, -1 do
+				table.insert(requests, request(route.dest[i], "input", "import", dest.port))
 			end
+			_connect_prompt_boundary_ports(requests, 1, {}, function(names)
+				if not names then return end
+				local exported, imported = {}, {}
+				for i = 1, #route.source do table.insert(exported, names[i]) end
+				for i = #names, #route.source + 1, -1 do table.insert(imported, names[i]) end
+				preview({ uri, source.path, source.port, dest.path, dest.port, wire_name,
+					table.concat(exported, "\n"), table.concat(imported, "\n") })
+			end)
+		end)
+	end
 
-			local mods = data.modules or {}
-			if not mods[module1] then
-				vim.notify("[LazyVerilog] Connect: module '" .. module1 .. "' not found",
-					vim.log.levels.ERROR); return
-			end
-			if not mods[module2] then
-				vim.notify("[LazyVerilog] Connect: module '" .. module2 .. "' not found",
-					vim.log.levels.ERROR); return
-			end
-
-			local mod1 = mods[module1]
-			local mod2 = mods[module2]
-			local path_to_module = _connect_path_to_module_map(mods)
-			local roots = data.roots or {}
-
-			vim.schedule(function()
-				-- Step 1: pick inst1
-				if #roots == 0 then
-					vim.notify("[LazyVerilog] Connect: no hierarchy roots found",
-						vim.log.levels.ERROR); return
-				end
-				_connect_select_instance(client, src_bufnr, uri, roots, module1, path_to_module, function(inst1)
-					if not inst1 then return end
-
-					-- Step 2: pick or type the source leaf output port.  If the
-					-- typed name is not in the existing output-port list, the server
-					-- will add it to the leaf module header before wiring the instance.
-					local out_port_names = {}
-					for _, p in ipairs(mod1.ports or {}) do
-						if p.direction == "output" then table.insert(out_port_names, p.name) end
-					end
-					table.sort(out_port_names)
-					_float_port_input({
-						prompt = "Source output port of " .. module1 .. ":",
-						default = "",
-						candidates = out_port_names,
-					}, function(port1_name)
-						if not port1_name then return end
-						local port1 = { name = port1_name }
-
-						-- Step 3: pick inst2
-						_connect_select_instance(client, src_bufnr, uri, roots, module2, path_to_module, function(inst2)
-							if not inst2 then return end
-
-							-- Step 4: pick or type the destination leaf input port.
-							local in_port_names = {}
-							for _, p in ipairs(mod2.ports or {}) do
-								if p.direction == "input" then table.insert(in_port_names, p.name) end
-							end
-							table.sort(in_port_names)
-							_float_port_input({
-								prompt = "Destination input port of " .. module2 .. ":",
-								default = "",
-								candidates = in_port_names,
-							}, function(port2_name)
-								if not port2_name then return end
-								local port2 = { name = port2_name }
-								local connect_route = inst1.hierarchical_path .. "." .. port1.name ..
-								    " -> " .. inst2.hierarchical_path .. "." .. port2.name
-
-								-- Step 5: wire name
-								_float_input({ prompt = "Wire name at common root:", context = connect_route },
-									function(wire_name)
-										if not wire_name then return end
-
-											-- Step 6: ask for hierarchy boundary ports, from source toward destination.
-											local source_boundary_paths, dest_boundary_paths =
-											    _connect_boundary_paths(inst1.hierarchical_path, inst2.hierarchical_path)
-											local source_requests = {}
-											for _, path in ipairs(source_boundary_paths) do
-												local candidates, boundary_module = _connect_port_candidates(mods, path_to_module, path, "output")
-												table.insert(source_requests, {
-													prompt = "Output port on " .. path ..
-													    (boundary_module and (" [" .. boundary_module .. "]") or "") ..
-													    " to export " .. port1.name .. ":",
-													default = "",
-													candidates = candidates,
-													context = connect_route,
-												})
-											end
-											local dest_requests = {}
-											for _, path in ipairs(dest_boundary_paths) do
-												local candidates, boundary_module = _connect_port_candidates(mods, path_to_module, path, "input")
-												table.insert(dest_requests, {
-													prompt = "Input port on " .. path ..
-													    (boundary_module and (" [" .. boundary_module .. "]") or "") ..
-													    " to import " .. port2.name .. ":",
-													default = "",
-													candidates = candidates,
-													context = connect_route,
-												})
-											end
-
-											_connect_prompt_boundary_ports(source_requests, 1, {}, function(source_ports)
-												if not source_ports then return end
-												_connect_prompt_boundary_ports(dest_requests, 1, {}, function(dest_ports_down)
-													if not dest_ports_down then return end
-
-													-- The server applies destination steps from the leaf upward, while the UI asks
-													-- from the LCA child downward so prompts read source-to-destination.
-													local dest_ports_leaf_up = {}
-													for i = #dest_ports_down, 1, -1 do
-														table.insert(dest_ports_leaf_up, dest_ports_down[i])
-													end
-
-													-- Step 7: preview
-													local apply_args = {
-														uri,
-														inst1.hierarchical_path,
-														port1.name,
-														inst2.hierarchical_path,
-														port2.name,
-														wire_name,
-														table.concat(source_ports, "\n"),
-														table.concat(dest_ports_leaf_up, "\n"),
-													}
-													client:request("workspace/executeCommand", {
-														command   = "lazyverilog.connectApplyPreview",
-														arguments = apply_args,
-													}, function(perr, preview)
-														if perr then
-															vim.notify("[LazyVerilog] Connect: " .. tostring(perr.message),
-																vim.log.levels.ERROR); return
-														end
-														if not preview or preview.error then
-															vim.notify("[LazyVerilog] Connect: " ..
-																(preview and preview.error or "no preview"),
-																vim.log.levels.ERROR); return
-														end
-
-														vim.schedule(function()
-															_connect_show_preview(preview, function(confirmed)
-																if not confirmed then return end
-
-																-- Step 8: apply
-																client:request("workspace/executeCommand", {
-																	command   = "lazyverilog.connectApply",
-																	arguments = apply_args,
-																}, function(aerr, result)
-																	if aerr then
-																		vim.notify("[LazyVerilog] Connect apply: " .. tostring(aerr.message),
-																			vim.log.levels.ERROR); return
-																	end
-																	if result and result.error then
-																		vim.notify("[LazyVerilog] Connect: " .. result.error,
-																			vim.log.levels.ERROR); return
-																	end
-																	if result and result.changes then
-																		vim.lsp.util.apply_workspace_edit(result, "utf-8")
-																	end
-																end, src_bufnr)
-															end)
-														end)
-													end, src_bufnr)
-												end)
-											end)
-									end)
-							end)
+	ask("connectModule", { uri, module1 }, function(info1)
+		if not info1 then return end
+		ask("connectModule", { uri, module2 }, function(info2)
+			if not info2 then return end
+			pick_end(module1, info1, "Source", "output", function(source)
+				pick_end(module2, info2, "Destination", "input", function(dest)
+					local context = source.path .. "." .. source.port .. " -> " ..
+					    dest.path .. "." .. dest.port
+					_float_input({ prompt = "Wire name at common root:", context = context },
+						function(wire_name)
+							if wire_name then pick_boundaries(source, dest, wire_name, context) end
 						end)
-					end)
 				end)
 			end)
-		end, src_bufnr)
-	end
-	_try_connect(3)
+		end)
+	end)
 end
 
 --- Internal: show lint results in a vertical split.
@@ -2766,29 +2333,12 @@ local function _show_lint_split(items, label)
 end
 
 --- Internal: request lint results and display them in a vertical split.
---- @param filter_file string|nil  absolute path to restrict results to, or nil for all files
 --- @param label string            prefix for notify messages (e.g. "Lint" or "LintAll")
 --- @param command string          server executeCommand name
 --- @param opts table|nil          optional behavior, e.g. { progress = true }
-local function _run_lint(filter_file, label, command, opts)
+local function _run_lint(label, command, opts)
 	opts = opts or {}
 	local src_bufnr = vim.api.nvim_get_current_buf()
-	local clients = vim.lsp.get_clients({ bufnr = src_bufnr, name = "lazyverilog" })
-	if #clients == 0 then
-		clients = vim.lsp.get_clients({ name = "lazyverilog" })
-	end
-	local client = nil
-	for _, c in ipairs(clients) do
-		if c.name == "lazyverilog" then
-			client = c
-			break
-		end
-	end
-	if not client then
-		vim.notify("[LazyVerilog] no LSP client attached", vim.log.levels.WARN)
-		return
-	end
-	local current_uri = vim.uri_from_bufnr(src_bufnr)
 	local progress_timer = nil
 	local progress_started_at = nil
 	if opts.progress then
@@ -2811,66 +2361,48 @@ local function _run_lint(filter_file, label, command, opts)
 			progress_timer = nil
 		end
 	end
-	client:request("workspace/executeCommand", {
-		command = command,
-		arguments = { current_uri },
-	}, function(err, result)
-		stop_progress()
-		if err then
-			vim.notify("[LazyVerilog] " .. label .. ": " .. tostring(err.message), vim.log.levels.ERROR)
-			return
-		end
+	_execute(src_bufnr, command, { vim.uri_from_bufnr(src_bufnr) }, label, function(result)
 		if not result or #result == 0 then
 			vim.notify("[LazyVerilog] " .. label .. ": no violations found", vim.log.levels.INFO)
 			return
 		end
-		vim.schedule(function()
-			local items = {}
-			local severity_map = { Error = "E", Warning = "W", Hint = "I", Information = "I" }
-			local function split_lint_class(message)
-				local class, rest = message:match("^(%[[^%]]+%])%s*(.*)$")
-				if class then
-					return class, rest
-				end
-				return "", message
+		local items = {}
+		local severity_map = { Error = "E", Warning = "W", Hint = "I", Information = "I" }
+		local function split_lint_class(message)
+			local class, rest = message:match("^(%[[^%]]+%])%s*(.*)$")
+			if class then
+				return class, rest
 			end
-			for _, d in ipairs(result) do
-				if filter_file == nil or d.file == filter_file then
-					local class, text = split_lint_class(d.message)
-					table.insert(items, {
-						filename = d.file,
-						lnum     = d.line,
-						col      = d.col,
-						class    = class,
-						text     = text,
-						type     = severity_map[d.severity] or "W",
-					})
-				end
-			end
-			if #items == 0 then
-				vim.notify("[LazyVerilog] " .. label .. ": no violations found", vim.log.levels.INFO)
-				return
-			end
-			table.sort(items, function(a, b)
-				if a.filename ~= b.filename then return a.filename < b.filename end
-				if a.lnum ~= b.lnum then return a.lnum < b.lnum end
-				if a.col ~= b.col then return a.col < b.col end
-				return a.text < b.text
-			end)
-			_show_lint_split(items, label)
-			vim.notify(
-				string.format("[LazyVerilog] %s: %d violation(s)", label, #items),
-				vim.log.levels.INFO
-			)
+			return "", message
+		end
+		for _, d in ipairs(result) do
+			local class, text = split_lint_class(d.message)
+			table.insert(items, {
+				filename = d.file,
+				lnum     = d.line,
+				col      = d.col,
+				class    = class,
+				text     = text,
+				type     = severity_map[d.severity] or "W",
+			})
+		end
+		table.sort(items, function(a, b)
+			if a.filename ~= b.filename then return a.filename < b.filename end
+			if a.lnum ~= b.lnum then return a.lnum < b.lnum end
+			if a.col ~= b.col then return a.col < b.col end
+			return a.text < b.text
 		end)
-	end, src_bufnr)
+		_show_lint_split(items, label)
+		vim.notify(
+			string.format("[LazyVerilog] %s: %d violation(s)", label, #items),
+			vim.log.levels.INFO
+		)
+	end, { done = stop_progress })
 end
 
---- Run lint on the current file only and populate the quickfix list.
+--- Lint the current file, and what it includes.
 function M.lint()
-	local src_bufnr = vim.api.nvim_get_current_buf()
-	local current_file = vim.uri_to_fname(vim.uri_from_bufnr(src_bufnr))
-	_run_lint(current_file, "Lint", "lazyverilog.lint")
+	_run_lint("Lint", "lazyverilog.lint")
 end
 
 --- Show diagnostics for all indexed project files from the .f filelist.
@@ -2885,7 +2417,7 @@ function M.lint_all()
 		return
 	end
 	vim.notify("[LazyVerilog] LintAll: parsing and linting all .f files...", vim.log.levels.INFO)
-	_run_lint(nil, "LintAll", "lazyverilog.lintAll", { progress = true })
+	_run_lint("LintAll", "lazyverilog.lintAll", { progress = true })
 end
 
 return M

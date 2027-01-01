@@ -102,7 +102,7 @@ void index_instances(const HierarchyInstantiationSyntax& hierarchy, SyntaxIndex&
             const auto [line, col] = token_pos_line1_col0(sm, named->name);
             entry.connections.push_back(NamedPortConn{
                 .port_name = std::string(named->name.valueText()),
-                .signal_name = simple_identifier_from_expr(named->expr),
+                .signal_name = std::string(plain_identifier(connection_expression(named->expr))),
                 .file_id = resolver.for_declaration_token(index, sm, named->name),
                 .line = line,
                 .col = col,
@@ -744,22 +744,25 @@ std::string render_declaration_value_text(const slang::SourceManager& sm,
                                           : render_syntax_node_text(sm, node);
 }
 
-std::string simple_identifier_from_expr(const slang::syntax::ExpressionSyntax* expr) {
-    if (!expr)
-        return {};
-    if (const auto* ident = expr->as_if<IdentifierNameSyntax>())
-        return std::string(ident->identifier.valueText());
+const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
+    while (const auto* paren = expr ? expr->as_if<ParenthesizedExpressionSyntax>() : nullptr)
+        expr = paren->expression;
+    return expr;
+}
+
+std::string_view plain_identifier(const ExpressionSyntax* expr) {
+    expr = strip_parens(expr);
+    if (const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr)
+        return name->identifier.valueText();
     return {};
 }
 
-std::string simple_identifier_from_expr(const slang::syntax::PropertyExprSyntax* expr) {
-    if (!expr)
-        return {};
-    if (const auto* prop = expr->as_if<SimplePropertyExprSyntax>()) {
-        if (const auto* seq = prop->expr->as_if<SimpleSequenceExprSyntax>())
-            return simple_identifier_from_expr(seq->expr);
-    }
-    return {};
+const ExpressionSyntax* connection_expression(const PropertyExprSyntax* expr) {
+    const auto* property = expr ? expr->as_if<SimplePropertyExprSyntax>() : nullptr;
+    const auto* sequence =
+        property ? property->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
+    return sequence && !sequence->repetition ? static_cast<const ExpressionSyntax*>(sequence->expr)
+                                             : nullptr;
 }
 
 std::vector<std::string> collect_include_dependency_uris(const slang::SourceManager& sm,
