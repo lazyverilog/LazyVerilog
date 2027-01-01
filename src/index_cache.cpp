@@ -65,7 +65,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 53: types are spaced as they are written; no imports, which the name graph has.
 // 54: the type of a signal for a port in its parts.
 // 55: a localparam has no place among the parameters a `#(...)` gives.
-constexpr uint32_t kFormatVersion = 55;
+// 56: where each scope of a name graph starts and ends.
+constexpr uint32_t kFormatVersion = 56;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -832,7 +833,7 @@ static_assert(sizeof(ValueEntry) == 232, "ValueEntry changed: update codec + kFo
 // catch a layout change, not every field change.
 static_assert(sizeof(MacroReference) == 56, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Scope) == 40, "names::Scope changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Decl) == 80, "names::Decl changed: update codec + kFormatVersion");
 static_assert(uint8_t(names::Role::Unhandled) < 32, "names::Role no longer fits its bits");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
@@ -1361,6 +1362,10 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(s.base);
         w.small(s.implements);
         w.boolean(s.is_interface);
+        for (const auto& [line, col] : {s.begin, s.end}) {
+            w.small(uint32_t(line));
+            w.small(uint32_t(col));
+        }
     });
     w.seq(g.decls, [&](const names::Decl& d) {
         w.u8(uint8_t(d.kind));
@@ -1473,6 +1478,10 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         s.base = below(exprs, true);
         s.implements = below(exprs, true);
         s.is_interface = r.boolean();
+        for (auto* place : {&s.begin, &s.end}) {
+            place->first = int(r.small());
+            place->second = int(r.small());
+        }
         return s;
     });
     for (const auto& e : g.exprs)

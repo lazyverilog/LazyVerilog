@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace slang::syntax {
@@ -88,6 +89,9 @@ struct Scope {
     Id implements{kNone}; ///< chain of Arg
     /// `interface class`: it inherits from what it `implements`.
     bool is_interface{false};
+    /// From its first token to where its last one starts, as Use::line and col; 0 of one
+    /// that is opened in another file.
+    std::pair<int, int> begin, end;
     bool operator==(const Scope&) const = default;
 };
 
@@ -276,6 +280,8 @@ struct Graph {
     std::pair<const Decl*, const Decl*> declared(Id name) const;
     std::pair<const Use*, const Use*> used(Id name) const;
     std::pair<const Import*, const Import*> imported(Id scope) const;
+    /// The innermost scope around a place.
+    Id scope_at(std::pair<int, int> place) const;
     bool operator==(const Graph&) const = default;
 };
 

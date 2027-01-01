@@ -2,10 +2,14 @@
 // server around them.  See docs/dev/name-resolution.md.
 #include "name_graph.hpp"
 #include "name_resolver.hpp"
+#include "scaling.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <slang/syntax/SyntaxTree.h>
 
+#include <algorithm>
 #include <cctype>
 #include <map>
 #include <set>
@@ -697,4 +701,67 @@ package p; typedef struct packed { logic v@v; } s_t; endpackage
 interface bus #(type T = logic); T d@d; endinterface
 class c; virtual bus #(p::s_t) vif; function void f(); vif.d@d.v@v = 1; endfunction endclass
 )"}});
+}
+
+TEST_CASE("names: a file edited in place leaves the rest as it is put together", "[names]") {
+    const std::map<std::string, std::string> sources{
+        {"m.sv", "module m; logic b; endmodule\ninterface i; logic c; endinterface\n"},
+        {"p.sv", "package p; typedef int t; endpackage\nimport p::*;\n"},
+        {"u.sv", "module u; m x(); i y(); endmodule\nmodule m; endmodule\n"}};
+    const auto [edit, same] = GENERATE(table<std::string, bool>({
+        // `a` is before the module in the order of the names.
+        {"module m; logic a, b; endmodule\ninterface i; logic c; endinterface\n", true},
+        {"\n\nmodule m; endmodule\ninterface i; endinterface\n", true},
+        {"module m; if (1) begin : g end endmodule\ninterface i; endinterface\n", false},
+        {"module m; endmodule\nmodule a; endmodule\ninterface i; endinterface\n", false},
+        {"module n; endmodule\ninterface i; endinterface\n", false},
+        {"import p::*;\nmodule m; endmodule\ninterface i; endinterface\n", false},
+        {"module m; endmodule\n", false},
+    }));
+    CAPTURE(edit);
+    const names::Project before(Marked(sources).files);
+    auto now = sources;
+    now["m.sv"] = edit;
+    auto files = before.files(); // the others with the graphs that they had
+    files[0].graph = Marked(now).files[0].graph;
+    CHECK(names::same_outline(*files[0].graph, before.graph(0)) == same);
+
+    const names::Project edited(files, before), whole(files);
+    const auto placed = [](const names::Project& project) {
+        std::vector<std::tuple<uint32_t, uint32_t, names::Id>> result;
+        for (const auto& shard : project.shards())
+            result.emplace_back(shard.file, shard.by, shard.scope);
+        return result;
+    };
+    CHECK(placed(edited) == placed(whole));
+    CHECK(std::ranges::equal(edited.interfaces(), whole.interfaces()));
+    CHECK(std::ranges::equal(edited.unit_imports(), whole.unit_imports()));
+    for (const auto* name : {"m", "i", "p", "u", "a", "n", "b", "g"}) {
+        CAPTURE(name);
+        CHECK(edited.unit(name) == whole.unit(name));
+        for (const auto& ref : edited.unit(name))
+            CHECK(edited.name(ref) == name);
+    }
+}
+
+TEST_CASE("names: an edit in place costs little of what the project does", "[names][scaling]") {
+    std::map<std::string, std::string> sources;
+    for (int i = 0; i < 2000; ++i) {
+        const auto n = std::to_string(i);
+        sources["/project/rtl/block_" + n + ".sv"] =
+            "module block_" + n + "; logic a; endmodule\npackage p_" + n + "; endpackage\n";
+    }
+    const names::Project before(Marked(sources).files);
+    auto files = before.files();
+    const std::map<std::string, std::string> edited{
+        {"m.sv", "module block_0; logic a, b; endmodule\npackage p_0; endpackage\n"}};
+    files[0].graph = Marked(edited).files[0].graph;
+    // Only the list of the files is copied: 0.05 to 0.15.
+    scaling::check(
+        "names, an edit in place", 0.4, 1,
+        [&] { return scaling::cost([&] { REQUIRE(names::Project(files).shards().size() == 2000); }); },
+        [&] {
+            return scaling::cost(
+                [&] { REQUIRE(names::Project(files, before).shards().size() == 2000); });
+        });
 }

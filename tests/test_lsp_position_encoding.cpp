@@ -114,7 +114,6 @@ TEST_CASE("completion: filters by prefix after non-ASCII text on the same line",
     // context fell back to "no prefix" and every keyword came back.
     const auto probe = [](const char* pad, const std::string& uri) {
         Analyzer analyzer;
-        CompletionEngine engine;
         const std::string text = std::string("module m;\n  logic my_signal;\n") + pad +
                                  " assign x = my_si\nendmodule\n";
         analyzer.open(uri, text);
@@ -123,10 +122,9 @@ TEST_CASE("completion: filters by prefix after non-ASCII text on the same line",
         lsTextDocumentPositionParams params;
         params.textDocument.uri.raw_uri_ = uri;
         params.position = lsPosition(line, col);
-        CancellationToken tok;
         auto state = analyzer.get_state(uri);
         REQUIRE(state != nullptr);
-        return engine.complete(params, state, analyzer, tok, DesignConfig{});
+        return complete(params, state, analyzer, DesignConfig{});
     };
 
     const auto ascii = probe(kAsciiPad, "file:///tmp/lvpos_comp_ascii.sv");

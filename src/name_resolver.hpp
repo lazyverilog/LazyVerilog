@@ -50,6 +50,11 @@ std::vector<size_t> nearest_units(const File& here, std::span<const File* const>
 /// Gives what each of @p files `include`s the projects of that file as well.
 void hand_down_projects(std::vector<File>& files);
 
+/// Whether one file can take the place of the other with nothing changed outside of it: they
+/// `include` the same in the same scopes, and declare the same names outside of any design
+/// unit.  So it is for most edits, which are inside of a module.
+bool same_outline(const Graph& a, const Graph& b);
+
 /// A file, or a file at one of the places that `include` it.
 struct Shard {
     uint32_t file{0};
@@ -75,12 +80,15 @@ struct ScopeRef {
 class Project {
   public:
     explicit Project(std::vector<File> files);
+    /// Of the files of @p before, some with another graph.  Costs as much as is different
+    /// when each has the outline it had.
+    Project(std::vector<File> files, const Project& before);
 
     /// Of every interface the scope it opens.
-    std::span<const ScopeRef> interfaces() const { return interfaces_; }
+    std::span<const ScopeRef> interfaces() const { return layout_->interfaces; }
     const std::vector<File>& files() const { return files_; }
-    const std::vector<Shard>& shards() const { return shards_; }
-    const File& file(uint32_t shard) const { return files_[shards_[shard].file]; }
+    const std::vector<Shard>& shards() const { return layout_->shards; }
+    const File& file(uint32_t shard) const { return files_[shards()[shard].file]; }
     const Graph& graph(uint32_t shard) const { return *file(shard).graph; }
     const Decl& decl(DeclRef ref) const { return graph(ref.shard).decls[ref.decl]; }
     const Scope& scope(ScopeRef ref) const { return graph(ref.shard).scopes[ref.scope]; }
@@ -118,20 +126,33 @@ class Project {
     };
     Reach reach(DeclRef decl) const;
     /// Declarations of @p name outside any design unit, in every file.
-    std::span<const DeclRef> unit(std::string_view name) const;
+    std::vector<DeclRef> unit(std::string_view name) const;
     /// What a second reading of a file declares as well is the first one's.
     void prefer_first_reading(std::vector<DeclRef>& decls) const;
     /// Shards with an `import` outside any design unit.
-    std::span<const uint32_t> unit_imports() const { return unit_imports_; }
+    std::span<const uint32_t> unit_imports() const { return layout_->unit_imports; }
 
   private:
+    /// What the outlines of the files make.
+    struct Layout {
+        explicit Layout(std::vector<File> files);
+
+        /// Whose names the keys below are.
+        std::vector<File> named;
+        std::vector<Shard> shards;
+        std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri;
+        std::map<ScopeRef, std::vector<ScopeRef>> parts;
+        /// Which shards declare a name outside of any design unit: where in its graph is
+        /// another matter, which an edit inside of a module changes.
+        std::unordered_map<std::string_view, std::vector<uint32_t>> unit;
+        std::vector<uint32_t> unit_imports;
+        std::vector<ScopeRef> interfaces;
+    };
+    Project(std::vector<File> files, std::shared_ptr<const Layout> layout)
+        : files_(std::move(files)), layout_(std::move(layout)) {}
+
     std::vector<File> files_;
-    std::vector<Shard> shards_;
-    std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri_;
-    std::map<ScopeRef, std::vector<ScopeRef>> parts_;
-    std::unordered_map<std::string_view, std::vector<DeclRef>> unit_;
-    std::vector<uint32_t> unit_imports_;
-    std::vector<ScopeRef> interfaces_;
+    std::shared_ptr<const Layout> layout_;
 };
 
 /// The answer for one use.
@@ -186,8 +207,11 @@ class Resolver {
     /// use stands, an enum, a struct or a class.  None for any other type.
     Fitting fitting(uint32_t shard, const Use& use, int selects,
                     std::span<const std::string_view> names);
-    /// Those of the class that `this` is in the scope @p scope.
-    Members members_of_this(uint32_t shard, Id scope);
+    /// What can be written at @p place of @p shard with nothing before it: what is declared
+    /// in the scope around it first, then outwards, with what each extends and imports, and
+    /// last what the files of @p units declare outside of any design unit.  A name of a
+    /// project's other files means something as well (lookup()), but is not listed.
+    Members visible(uint32_t shard, std::pair<int, int> place, std::span<const uint32_t> units);
 
     /// The declarations that are one name with @p decls: they change together.
     /// Not @p everywhere: only those above them, in what a class extends and in the
@@ -342,6 +366,8 @@ class Resolver {
     void add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen);
     void add_package(Members& result, std::string_view package, const Context& at,
                      std::set<ScopeRef>& seen);
+    void add_imports(Members& result, ScopeRef scope, const Context& at, std::set<ScopeRef>& seen);
+    void add_visible(Members& result, const Context& at, std::set<ScopeRef>& seen);
     Lineage find_lineage(const Type& cls);
     EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
     /// What is known of the specialization of @p cls, given @p env.

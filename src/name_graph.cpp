@@ -46,6 +46,16 @@ std::pair<const Use*, const Use*> Graph::used(Id name) const {
     return {begin, begin + found.size()};
 }
 
+Id Graph::scope_at(std::pair<int, int> place) const {
+    Id innermost = 0;
+    for (Id id = 1; id < scopes.size(); ++id)
+        if (const auto& each = scopes[id];
+            each.begin.first > 0 && each.begin <= place && place <= each.end &&
+            each.begin >= scopes[innermost].begin)
+            innermost = id; // of two that start alike, the one that is made later
+    return innermost;
+}
+
 std::pair<const Import*, const Import*> Graph::imported(Id scope) const {
     const auto found = std::ranges::equal_range(imports, scope, {}, &Import::scope);
     const auto* begin = imports.data() + (found.begin() - imports.begin());
@@ -492,11 +502,19 @@ struct Builder : SyntaxVisitor<Builder> {
             each.name = string("#" + std::to_string(sm.getFileLineNumber(at)) + ":" +
                                std::to_string(node.getFirstToken().location().offset()));
         }
+        const auto first = sm.getFullyExpandedLoc(node.getFirstToken().location());
+        const auto last = sm.getFullyExpandedLoc(node.getLastToken().location());
+        if (first.buffer() == last.buffer()) {
+            const auto place = [&](slang::SourceLocation at) {
+                return std::pair{int(sm.getFileLineNumber(at)), lsp_column(sm, at)};
+            };
+            each.begin = place(first);
+            each.end = place(last);
+        }
         graph.scopes.push_back(each);
         homes.scopes.push_back(home(node.getFirstToken()));
         const auto id = Id(graph.scopes.size() - 1);
-        extents.push_back({sm.getFullyExpandedLoc(node.getFirstToken().location()),
-                           sm.getFullyExpandedLoc(node.getLastToken().location()), id});
+        extents.push_back({first, last, id});
         return id;
     }
     template <typename F> void inside(Id id, F&& f) {

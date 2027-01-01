@@ -72,32 +72,32 @@ void hand_down_projects(std::vector<File>& files) {
     }
 }
 
-Project::Project(std::vector<File> files) : files_(std::move(files)) {
-    std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri;
-    std::vector<bool> included(files_.size(), false);
-    for (uint32_t i = 0; i < files_.size(); ++i)
-        by_uri[files_[i].uri].push_back(i);
-    for (const auto& file : files_)
+Project::Layout::Layout(std::vector<File> files) : named(std::move(files)) {
+    std::unordered_map<std::string_view, std::vector<uint32_t>> files_of;
+    std::vector<bool> included(named.size(), false);
+    for (uint32_t i = 0; i < named.size(); ++i)
+        files_of[named[i].uri].push_back(i);
+    for (const auto& file : named)
         for (const auto& include : file.graph->includes)
             if (const auto& uri = file.graph->files[include.file]; uri != file.uri)
-                if (const auto it = by_uri.find(uri); it != by_uri.end())
+                if (const auto it = files_of.find(uri); it != files_of.end())
                     for (const auto i : it->second)
                         included[i] = true;
 
     std::set<std::pair<uint32_t, ScopeRef>> placed;
-    std::vector<bool> has_shard(files_.size(), false);
+    std::vector<bool> has_shard(named.size(), false);
     // @p from: the files on the way, which an `include` cannot name again.
     const auto place = [&](const auto& self, uint32_t file, ScopeRef in,
                            std::vector<uint32_t>& from) -> void {
         if (std::ranges::count(from, file) != 0 || !placed.insert({file, in}).second)
             return;
         has_shard[file] = true;
-        const auto shard = uint32_t(shards_.size());
-        shards_.push_back({file, in.shard, in.scope});
+        const auto shard = uint32_t(shards.size());
+        shards.push_back({file, in.shard, in.scope});
         from.push_back(file);
-        for (const auto& include : files_[file].graph->includes)
-            if (const auto it = by_uri.find(files_[file].graph->files[include.file]);
-                it != by_uri.end())
+        for (const auto& include : named[file].graph->includes)
+            if (const auto it = files_of.find(named[file].graph->files[include.file]);
+                it != files_of.end())
                 for (const auto child : it->second)
                     self(self, child, include.scope == 0 ? in : ScopeRef{shard, include.scope},
                          from);
@@ -105,33 +105,69 @@ Project::Project(std::vector<File> files) : files_(std::move(files)) {
     };
     std::vector<uint32_t> from;
     for (const bool top : {true, false}) // files that `include` each other last
-        for (uint32_t i = 0; i < files_.size(); ++i)
+        for (uint32_t i = 0; i < named.size(); ++i)
             if (top ? !included[i] : !has_shard[i])
                 place(place, i, {}, from);
 
-    for (uint32_t i = 0; i < shards_.size(); ++i) {
-        by_uri_[file(i).uri].push_back(i);
-        const auto& graph = this->graph(i);
-        const auto& shard = shards_[i];
+    for (uint32_t i = 0; i < shards.size(); ++i) {
+        by_uri[named[shards[i].file].uri].push_back(i);
+        const auto& graph = *named[shards[i].file].graph;
+        const auto& shard = shards[i];
         if (shard.scope != kNone) {
-            auto& parts = parts_[{shard.by, shard.scope}];
-            if (parts.empty())
-                parts.push_back({shard.by, shard.scope});
-            parts.push_back({i, 0});
+            auto& of_scope = parts[{shard.by, shard.scope}];
+            if (of_scope.empty())
+                of_scope.push_back({shard.by, shard.scope});
+            of_scope.push_back({i, 0});
             continue;
         }
         if (!graph.imports.empty() && graph.imports.front().scope == 0)
-            unit_imports_.push_back(i);
-        for (uint32_t d = 0; d < graph.decls.size(); ++d)
-            if (graph.decls[d].scope == 0) {
-                unit_[graph.text(graph.decls[d].name)].push_back({i, d});
-                if (graph.decls[d].kind == DeclKind::Interface && graph.decls[d].inner != kNone)
-                    interfaces_.push_back({i, graph.decls[d].inner});
+            unit_imports.push_back(i);
+        for (const auto& decl : graph.decls)
+            if (decl.scope == 0) {
+                if (auto& declaring = unit[graph.text(decl.name)];
+                    declaring.empty() || declaring.back() != i)
+                    declaring.push_back(i);
+                if (decl.kind == DeclKind::Interface && decl.inner != kNone)
+                    interfaces.push_back({i, decl.inner});
             }
     }
-    for (auto& [name, decls] : unit_)
-        prefer_first_reading(decls);
 }
+
+bool same_outline(const Graph& a, const Graph& b) {
+    struct Outline {
+        bool imports{false};
+        std::vector<std::pair<std::string_view, Id>> includes;
+        std::set<std::string_view> names;
+        std::vector<Id> interfaces;
+        bool operator==(const Outline&) const = default;
+    };
+    const auto of = [](const Graph& graph) {
+        Outline result;
+        result.imports = !graph.imports.empty() && graph.imports.front().scope == 0;
+        for (const auto& include : graph.includes)
+            result.includes.emplace_back(graph.files[include.file], include.scope);
+        for (const auto& decl : graph.decls)
+            if (decl.scope == 0) {
+                result.names.insert(graph.text(decl.name));
+                if (decl.kind == DeclKind::Interface && decl.inner != kNone)
+                    result.interfaces.push_back(decl.inner);
+            }
+        return result;
+    };
+    return of(a) == of(b);
+}
+
+Project::Project(std::vector<File> files)
+    : files_(std::move(files)), layout_(std::make_shared<const Layout>(files_)) {}
+
+Project::Project(std::vector<File> files, const Project& before)
+    : Project(std::ranges::equal(files, before.files_,
+                                 [](const File& now, const File& then) {
+                                     return now.graph == then.graph ||
+                                            same_outline(*now.graph, *then.graph);
+                                 })
+                  ? Project(std::move(files), before.layout_)
+                  : Project(std::move(files))) {}
 
 void Project::prefer_first_reading(std::vector<DeclRef>& decls) const {
     const auto again = [&](DeclRef ref) { return file(ref.shard).again; };
@@ -140,25 +176,26 @@ void Project::prefer_first_reading(std::vector<DeclRef>& decls) const {
 }
 
 std::span<const uint32_t> Project::shards_of(std::string_view uri) const {
-    const auto it = by_uri_.find(uri);
-    return it == by_uri_.end() ? std::span<const uint32_t>{} : std::span(it->second);
+    const auto it = layout_->by_uri.find(uri);
+    return it == layout_->by_uri.end() ? std::span<const uint32_t>{} : std::span(it->second);
 }
 
 bool Project::read_again(uint32_t shard) const {
-    while (!file(shard).again && shards_[shard].scope != kNone)
-        shard = shards_[shard].by;
+    while (!file(shard).again && shards()[shard].scope != kNone)
+        shard = shards()[shard].by;
     return file(shard).again;
 }
 
 ScopeRef Project::whole(ScopeRef ref) const {
-    while (ref.scope == 0 && shards_[ref.shard].scope != kNone)
-        ref = {shards_[ref.shard].by, shards_[ref.shard].scope};
+    while (ref.scope == 0 && shards()[ref.shard].scope != kNone)
+        ref = {shards()[ref.shard].by, shards()[ref.shard].scope};
     return ref;
 }
 
 Project::Parts Project::parts(ScopeRef scope) const {
-    const auto it = parts_.find(scope);
-    return {scope, it == parts_.end() ? std::span<const ScopeRef>{} : std::span(it->second)};
+    const auto it = layout_->parts.find(scope);
+    return {scope,
+            it == layout_->parts.end() ? std::span<const ScopeRef>{} : std::span(it->second)};
 }
 
 Project::Reach Project::reach(DeclRef ref) const {
@@ -182,9 +219,19 @@ Project::Reach Project::reach(DeclRef ref) const {
     }
 }
 
-std::span<const DeclRef> Project::unit(std::string_view name) const {
-    const auto it = unit_.find(name);
-    return it == unit_.end() ? std::span<const DeclRef>{} : std::span(it->second);
+std::vector<DeclRef> Project::unit(std::string_view name) const {
+    std::vector<DeclRef> decls;
+    const auto it = layout_->unit.find(name);
+    if (it == layout_->unit.end())
+        return decls;
+    for (const auto shard : it->second) {
+        const auto& graph = this->graph(shard);
+        const auto [first, last] = graph.declared(0, graph.find(name));
+        for (const auto* decl = first; decl != last; ++decl)
+            decls.push_back({shard, uint32_t(decl - graph.decls.data())});
+    }
+    prefer_first_reading(decls);
+    return decls;
 }
 
 // ── lookup ──────────────────────────────────────────────────────────────────
@@ -1518,10 +1565,80 @@ void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& 
     }
 }
 
-Resolver::Members Resolver::members_of_this(uint32_t shard, Id scope) {
+void Resolver::add_imports(Members& result, ScopeRef scope, const Context& at,
+                           std::set<ScopeRef>& seen) {
+    for (const bool wildcard : {false, true})
+        for (const auto& part : project_.parts(scope)) {
+            const auto& graph = project_.graph(part.shard);
+            const auto [first, last] = graph.imported(part.scope);
+            for (const auto* import = first; import != last; ++import) {
+                if (import->exported || (import->item == kNone) != wildcard ||
+                    (at.line > 0 && at.shard == part.shard &&
+                     std::pair{at.line, at.col} < std::pair{import->line, import->col}))
+                    continue;
+                const auto package = graph.text(import->package);
+                std::set<ScopeRef> none;
+                if (wildcard)
+                    add_package(result, package, at, seen);
+                else
+                    result.levels.push_back(
+                        in_package(package, graph.text(import->item), false, at, none).decls);
+            }
+        }
+}
+
+/// The names lookup() finds from @p at, in its order.
+void Resolver::add_visible(Members& result, const Context& at, std::set<ScopeRef>& seen) {
+    bool in_point = false;
+    for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
+        const auto& here = project_.scope(scope);
+        const Context around{
+            scope.shard, here.parent == kNone ? 0 : here.parent, {}, at.line, at.col};
+        switch (here.kind) {
+        case ScopeKind::Elsewhere:
+            continue;
+        case ScopeKind::With:
+        case ScopeKind::Bind:
+            add_members(result, value(around, here.base), seen);
+            continue;
+        case ScopeKind::Class:
+            add_members(result, {Type::Class, scope, 0, env_of(scope, at.env), {}, {}}, seen);
+            continue;
+        default:
+            break;
+        }
+        if (seen.contains(scope))
+            continue;
+        if (here.kind == ScopeKind::Covergroup)
+            for (const auto& sample : declared(scope, "sample", false, nullptr).decls)
+                if (const auto inner = project_.decl(sample).inner; inner != kNone)
+                    add_scope(result, {sample.shard, inner}, seen);
+        add_scope(result, scope, seen);
+        in_point |= here.kind == ScopeKind::Coverpoint;
+        std::erase_if(result.levels.back(), [&](const DeclRef& ref) {
+            const auto& decl = project_.decl(ref);
+            return (in_point && decl.kind == DeclKind::Coverpoint) ||
+                   (decl.kind == DeclKind::Local && decl.macro == kNone && at.line > 0 &&
+                    ref.shard == at.shard &&
+                    std::pair{at.line, at.col} < std::pair{decl.line, decl.col});
+        });
+        add_imports(result, scope, at, seen);
+        if (here.kind == ScopeKind::Subroutine && here.base != kNone)
+            if (const auto cls = type(around, here.base); cls.kind == Type::Class)
+                add_visible(result, {cls.scope.shard, cls.scope.scope, {}, 0, 0}, seen);
+    }
+}
+
+Resolver::Members Resolver::visible(uint32_t shard, std::pair<int, int> place,
+                                    std::span<const uint32_t> units) {
     Members result;
     std::set<ScopeRef> seen;
-    add_members(result, this_type({shard, scope, {}, 0, 0}), seen);
+    add_visible(result,
+                {shard, project_.graph(shard).scope_at(place), {}, place.first, place.second}, seen);
+    for (const auto unit : units)
+        if (const auto whole = opening({unit, 0}); whole.scope == 0)
+            add_scope(result, whole, seen);
+    result.array = false; // of an array `with`, which has no names of its own
     return result;
 }
 
