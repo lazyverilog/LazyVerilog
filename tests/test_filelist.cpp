@@ -732,6 +732,35 @@ TEST_CASE("filelist: Windows globs ignore case, as the filesystem does", "[filel
 }
 #endif
 
+TEST_CASE("filelist: a last line that ends in a continuation is read", "[filelist]") {
+    const auto root = make_temp_dir("lv_filelist_last_continuation");
+    write_text(root / "a.sv", "");
+    write_text(root / "b.sv", "");
+    write_text(root / "files.f", "a.sv \\\nb.sv \\\n");
+
+    Config cfg;
+    cfg.design.vcode = "files.f";
+    const auto result = load_vcode(root, cfg);
+    REQUIRE(result.files.size() == 2);
+    CHECK(result.files[1] == norm(root / "b.sv"));
+}
+
+TEST_CASE("filelist: an option that begins like -f is not a nested filelist", "[filelist]") {
+    const auto root = make_temp_dir("lv_filelist_f_options");
+    write_text(root / "a.sv", "");
+    write_text(root / "b.sv", "");
+    write_text(root / "sub.f", "b.sv\n");
+    write_text(root / "files.f", "-full64\n-fsdb\n-fprofile-dir prof.sv\na.sv\n-fsub.f\n");
+
+    Config cfg;
+    cfg.design.vcode = "files.f";
+    const auto result = load_vcode(root, cfg);
+    REQUIRE(result.files.size() == 2);
+    CHECK(result.files[0] == norm(root / "a.sv"));
+    CHECK(result.files[1] == norm(root / "b.sv"));
+    CHECK(result.filelists.size() == 2);
+}
+
 TEST_CASE("filelist: inline [design].vcode lines are read like filelist lines, in order",
           "[filelist][glob]") {
     // #218: `vcode = [...]` puts the filelist's lines in lazyverilog.toml itself.

@@ -1233,6 +1233,12 @@ if(Python3_Interpreter_FOUND)
     )
     set_tests_properties(argument-hints-smoke PROPERTIES TIMEOUT 300)
     add_test(
+        NAME config-report-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/config_report_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(config-report-smoke PROPERTIES TIMEOUT 120)
+    add_test(
         NAME autoinst-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoinst_smoke.py
                 --binary $<TARGET_FILE:lazyverilog-lsp>

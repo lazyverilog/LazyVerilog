@@ -1,6 +1,7 @@
 #include "config.hpp"
 
 #include "string_utils.hpp"
+#include "user_pattern.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <initializer_list>
@@ -66,6 +67,41 @@ void read_string(const toml::table* table, const char* key, const std::string& p
         return;
     }
     push_type_error(errors, path, "string", *node.node());
+}
+
+using EnumValues = std::initializer_list<const char*>;
+constexpr EnumValues kArgumentStyles = {"positional", "named", "both"};
+constexpr EnumValues kBreakPolicies = {"auto", "never"};
+constexpr EnumValues kLayouts = {"block", "hanging"};
+constexpr EnumValues kSides = {"none", "before", "after", "both"};
+constexpr EnumValues kSeverities = {"warning", "error", "hint"};
+
+// A string that has to be one of @p values.  Any other is reported and leaves
+// the default in effect.  An option whose default is empty can be set to that:
+// it switches the check off.
+void read_enum(const toml::table* table, const char* key, const std::string& path,
+               EnumValues values, std::string& dst, ConfigErrors& errors) {
+    std::string value = dst;
+    read_string(table, key, path, value, errors);
+    if (value == dst || std::find(values.begin(), values.end(), value) != values.end()) {
+        dst = std::move(value);
+        return;
+    }
+    std::string msg = path + ": invalid value \"" + value + "\" (must be one of:";
+    for (const char* valid : values)
+        msg += std::string(" \"") + valid + "\"";
+    errors.push_back(msg + ")");
+}
+
+// A regular expression, which has to compile, under the same rule.
+void read_pattern(const toml::table* table, const char* key, const std::string& path,
+                  UserPattern::Case sensitivity, std::string& dst, ConfigErrors& errors) {
+    std::string value = dst;
+    read_string(table, key, path, value, errors);
+    if (value.empty() || UserPattern::compile(value, sensitivity))
+        dst = std::move(value);
+    else
+        errors.push_back(path + ": not a valid regular expression: \"" + value + "\"");
 }
 
 // A key that was removed: say what replaced it, and read nothing.
@@ -169,61 +205,6 @@ static std::string normalize_macro_config_name(std::string name) {
 
 static std::vector<std::string> validate_config(const Config& cfg) {
     std::vector<std::string> errors;
-
-    auto check_severity = [&](const std::string& val, const char* ctx) {
-        if (!val.empty() && val != "warning" && val != "error" && val != "hint")
-            errors.push_back(std::string(ctx) + ": invalid severity \"" + val +
-                             "\" (must be \"warning\", \"error\", or \"hint\")");
-    };
-    check_severity(cfg.lint.function.severity, "[lint.function].severity");
-    check_severity(cfg.lint.statement.severity, "[lint.statement].severity");
-    check_severity(cfg.lint.module.severity, "[lint.module].severity");
-    check_severity(cfg.lint.instance.severity, "[lint.instance].severity");
-    check_severity(cfg.lint.naming.severity, "[lint.naming].severity");
-
-    auto check_enum = [&](const std::string& val, const char* ctx,
-                          std::initializer_list<const char*> valid) {
-        if (val.empty())
-            return;
-        for (auto v : valid)
-            if (val == v)
-                return;
-        std::string msg = std::string(ctx) + ": invalid value \"" + val + "\" (must be one of:";
-        for (auto v : valid)
-            msg += std::string(" \"") + v + "\"";
-        msg += ")";
-        errors.push_back(msg);
-    };
-    check_enum(cfg.lint.instance.module_instantiation_style,
-               "[lint.instance].module_instantiation_style", {"positional", "named", "both"});
-    check_enum(cfg.lint.function.function_call_style, "[lint.function].function_call_style",
-               {"positional", "named", "both"});
-    check_enum(cfg.format.function_call.break_policy, "[format.function_call].break_policy",
-               {"auto", "never"});
-    check_enum(cfg.format.function_call.layout, "[format.function_call].layout", {"block", "hanging"});
-    check_enum(cfg.format.function_declaration.layout, "[format.function_declaration].layout",
-               {"block", "hanging"});
-    check_enum(cfg.format.module.parameter_layout, "[format.module].parameter_layout",
-               {"block", "hanging"});
-    check_enum(cfg.format.instance.parameter_layout, "[format.instance].parameter_layout",
-               {"block", "hanging"});
-    check_enum(cfg.format.spacing.binary_operator_spacing,
-               "[format.spacing].binary_operator_spacing", {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.dimension_binary_operator_spacing,
-               "[format.spacing].dimension_binary_operator_spacing",
-               {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.semicolon_spacing, "[format.spacing].semicolon_spacing",
-               {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.range_colon_spacing, "[format.spacing].range_colon_spacing",
-               {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.indexed_part_select_spacing,
-               "[format.spacing].indexed_part_select_spacing", {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.procedural_event_control_at_spacing,
-               "[format.spacing].procedural_event_control_at_spacing",
-               {"none", "before", "after", "both"});
-    check_enum(cfg.format.spacing.assignment_operator_spacing,
-               "[format.spacing].assignment_operator_spacing",
-               {"none", "before", "after", "both"});
 
     // The lists extend the built-in defaults (append_string_array), so a
     // built-in name listed under another role is a conflict the user cannot
@@ -444,12 +425,12 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                       value_errors);
             read_int(f, "column_limit", "[format].column_limit", 0, 10000,
                      cfg.format.column_limit, value_errors);
-            read_string(f, "format_off_comment_pattern",
-                        "[format].format_off_comment_pattern",
-                        cfg.format.format_off_comment_pattern, value_errors);
-            read_string(f, "format_on_comment_pattern",
-                        "[format].format_on_comment_pattern",
-                        cfg.format.format_on_comment_pattern, value_errors);
+            read_pattern(f, "format_off_comment_pattern", "[format].format_off_comment_pattern",
+                         UserPattern::Case::Insensitive, cfg.format.format_off_comment_pattern,
+                         value_errors);
+            read_pattern(f, "format_on_comment_pattern", "[format].format_on_comment_pattern",
+                         UserPattern::Case::Insensitive, cfg.format.format_on_comment_pattern,
+                         value_errors);
             read_string(f, "log_path", "[format].log_path", cfg.format.log_path,
                         value_errors);
             // Nested subtables
@@ -520,8 +501,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                           cfg.format.instance.align_adaptive, value_errors);
                 read_bool(inst, "space_inside_paren", "[format.instance].space_inside_paren",
                           cfg.format.instance.space_inside_paren, value_errors);
-                read_string(inst, "parameter_layout", "[format.instance].parameter_layout",
-                            cfg.format.instance.parameter_layout, value_errors);
+                read_enum(inst, "parameter_layout", "[format.instance].parameter_layout", kLayouts,
+                          cfg.format.instance.parameter_layout, value_errors);
                 read_int(inst, "instance_parameter_name_width",
                          "[format.instance].instance_parameter_name_width", 0, 10000,
                          cfg.format.instance.instance_parameter_name_width, value_errors);
@@ -530,20 +511,20 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                          cfg.format.instance.instance_parameter_between_paren_width, value_errors);
             }
             if (auto fn = (*f)["function_call"].as_table()) {
-                read_string(fn, "break_policy", "[format.function_call].break_policy",
-                            cfg.format.function_call.break_policy, value_errors);
+                read_enum(fn, "break_policy", "[format.function_call].break_policy", kBreakPolicies,
+                          cfg.format.function_call.break_policy, value_errors);
                 report_removed(fn, "line_length", "[format.function_call].line_length",
                                "[format].column_limit", value_errors);
-                read_string(fn, "layout", "[format.function_call].layout",
-                            cfg.format.function_call.layout, value_errors);
+                read_enum(fn, "layout", "[format.function_call].layout", kLayouts,
+                          cfg.format.function_call.layout, value_errors);
                 read_bool(fn, "space_before_paren", "[format.function_call].space_before_paren",
                           cfg.format.function_call.space_before_paren, value_errors);
                 read_bool(fn, "space_inside_paren", "[format.function_call].space_inside_paren",
                           cfg.format.function_call.space_inside_paren, value_errors);
             }
             if (auto fd = (*f)["function_declaration"].as_table()) {
-                read_string(fd, "layout", "[format.function_declaration].layout",
-                            cfg.format.function_declaration.layout, value_errors);
+                read_enum(fd, "layout", "[format.function_declaration].layout", kLayouts,
+                          cfg.format.function_declaration.layout, value_errors);
                 report_removed(fd, "line_length", "[format.function_declaration].line_length",
                                "[format].column_limit", value_errors);
                 read_bool(fd, "space_before_paren",
@@ -563,8 +544,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                 read_int(po, "non_ansi_port_max_line_length",
                          "[format.module].non_ansi_port_max_line_length", 1, 10000,
                          cfg.format.module.non_ansi_port_max_line_length, value_errors);
-                read_string(po, "parameter_layout", "[format.module].parameter_layout",
-                            cfg.format.module.parameter_layout, value_errors);
+                read_enum(po, "parameter_layout", "[format.module].parameter_layout", kLayouts,
+                          cfg.format.module.parameter_layout, value_errors);
             }
             if (auto en = (*f)["enum_declaration"].as_table()) {
                 read_bool(en, "align", "[format.enum_declaration].align",
@@ -596,28 +577,27 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                 read_bool(sp, "space_inside_dimension_brackets",
                           "[format.spacing].space_inside_dimension_brackets",
                           cfg.format.spacing.space_inside_dimension_brackets, value_errors);
-                read_string(sp, "binary_operator_spacing",
-                            "[format.spacing].binary_operator_spacing",
-                            cfg.format.spacing.binary_operator_spacing, value_errors);
-                read_string(sp, "dimension_binary_operator_spacing",
-                            "[format.spacing].dimension_binary_operator_spacing",
-                            cfg.format.spacing.dimension_binary_operator_spacing, value_errors);
-                read_string(sp, "semicolon_spacing", "[format.spacing].semicolon_spacing",
-                            cfg.format.spacing.semicolon_spacing, value_errors);
-                read_string(sp, "range_colon_spacing", "[format.spacing].range_colon_spacing",
-                            cfg.format.spacing.range_colon_spacing, value_errors);
-                read_string(sp, "indexed_part_select_spacing",
-                            "[format.spacing].indexed_part_select_spacing",
-                            cfg.format.spacing.indexed_part_select_spacing, value_errors);
-                read_string(sp, "procedural_event_control_at_spacing",
-                            "[format.spacing].procedural_event_control_at_spacing",
-                            cfg.format.spacing.procedural_event_control_at_spacing, value_errors);
+                read_enum(sp, "binary_operator_spacing", "[format.spacing].binary_operator_spacing",
+                          kSides, cfg.format.spacing.binary_operator_spacing, value_errors);
+                read_enum(sp, "dimension_binary_operator_spacing",
+                          "[format.spacing].dimension_binary_operator_spacing", kSides,
+                          cfg.format.spacing.dimension_binary_operator_spacing, value_errors);
+                read_enum(sp, "semicolon_spacing", "[format.spacing].semicolon_spacing", kSides,
+                          cfg.format.spacing.semicolon_spacing, value_errors);
+                read_enum(sp, "range_colon_spacing", "[format.spacing].range_colon_spacing", kSides,
+                          cfg.format.spacing.range_colon_spacing, value_errors);
+                read_enum(sp, "indexed_part_select_spacing",
+                          "[format.spacing].indexed_part_select_spacing", kSides,
+                          cfg.format.spacing.indexed_part_select_spacing, value_errors);
+                read_enum(sp, "procedural_event_control_at_spacing",
+                          "[format.spacing].procedural_event_control_at_spacing", kSides,
+                          cfg.format.spacing.procedural_event_control_at_spacing, value_errors);
                 read_bool(sp, "space_inside_event_control_parens",
                           "[format.spacing].space_inside_event_control_parens",
                           cfg.format.spacing.space_inside_event_control_parens, value_errors);
-                read_string(sp, "assignment_operator_spacing",
-                            "[format.spacing].assignment_operator_spacing",
-                            cfg.format.spacing.assignment_operator_spacing, value_errors);
+                read_enum(sp, "assignment_operator_spacing",
+                          "[format.spacing].assignment_operator_spacing", kSides,
+                          cfg.format.spacing.assignment_operator_spacing, value_errors);
             }
             if (auto macros = (*f)["macros"].as_table()) {
                 append_string_array(macros, "object_like_expr",
@@ -653,7 +633,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
             auto set_rule = [&](const toml::table* t, const std::string& path,
                                 LintRuleConfig& rule) {
                 read_bool(t, "enable", path + ".enable", rule.enable, value_errors);
-                read_string(t, "severity", path + ".severity", rule.severity, value_errors);
+                read_enum(t, "severity", path + ".severity", kSeverities, rule.severity,
+                          value_errors);
             };
 
             read_bool(lint, "enable", "[lint].enable", cfg.lint.enable, value_errors);
@@ -662,8 +643,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                 set_rule(fn, "[lint.function]", cfg.lint.function);
                 read_bool(fn, "functions_automatic", "[lint.function].functions_automatic",
                           cfg.lint.function.functions_automatic, value_errors);
-                read_string(fn, "function_call_style", "[lint.function].function_call_style",
-                            cfg.lint.function.function_call_style, value_errors);
+                read_enum(fn, "function_call_style", "[lint.function].function_call_style",
+                          kArgumentStyles, cfg.lint.function.function_call_style, value_errors);
                 read_bool(fn, "explicit_function_lifetime",
                           "[lint.function].explicit_function_lifetime",
                           cfg.lint.function.explicit_function_lifetime, value_errors);
@@ -698,37 +679,48 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
             }
             if (auto inst = (*lint)["instance"].as_table()) {
                 set_rule(inst, "[lint.instance]", cfg.lint.instance);
-                read_string(inst, "module_instantiation_style",
-                            "[lint.instance].module_instantiation_style",
-                            cfg.lint.instance.module_instantiation_style, value_errors);
+                read_enum(inst, "module_instantiation_style",
+                          "[lint.instance].module_instantiation_style", kArgumentStyles,
+                          cfg.lint.instance.module_instantiation_style, value_errors);
                 read_bool(inst, "stale_instance_diagnostic",
                           "[lint.instance].stale_instance_diagnostic",
                           cfg.lint.instance.stale_instance_diagnostic, value_errors);
             }
             if (auto nm = (*lint)["naming"].as_table()) {
                 set_rule(nm, "[lint.naming]", cfg.lint.naming);
-                read_string(nm, "module_pattern", "[lint.naming].module_pattern",
-                            cfg.lint.naming.module_pattern, value_errors);
-                read_string(nm, "input_port_pattern", "[lint.naming].input_port_pattern",
-                            cfg.lint.naming.input_port_pattern, value_errors);
-                read_string(nm, "output_port_pattern", "[lint.naming].output_port_pattern",
-                            cfg.lint.naming.output_port_pattern, value_errors);
-                read_string(nm, "signal_pattern", "[lint.naming].signal_pattern",
-                            cfg.lint.naming.signal_pattern, value_errors);
-                read_string(nm, "interface_pattern", "[lint.naming].interface_pattern",
-                            cfg.lint.naming.interface_pattern, value_errors);
-                read_string(nm, "struct_pattern", "[lint.naming].struct_pattern",
-                            cfg.lint.naming.struct_pattern, value_errors);
-                read_string(nm, "union_pattern", "[lint.naming].union_pattern",
-                            cfg.lint.naming.union_pattern, value_errors);
-                read_string(nm, "enum_pattern", "[lint.naming].enum_pattern",
-                            cfg.lint.naming.enum_pattern, value_errors);
-                read_string(nm, "parameter_pattern", "[lint.naming].parameter_pattern",
-                            cfg.lint.naming.parameter_pattern, value_errors);
-                read_string(nm, "localparam_pattern", "[lint.naming].localparam_pattern",
-                            cfg.lint.naming.localparam_pattern, value_errors);
-                read_string(nm, "register_pattern", "[lint.naming].register_pattern",
-                            cfg.lint.naming.register_pattern, value_errors);
+                read_pattern(nm, "module_pattern", "[lint.naming].module_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.module_pattern,
+                             value_errors);
+                read_pattern(nm, "input_port_pattern", "[lint.naming].input_port_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.input_port_pattern,
+                             value_errors);
+                read_pattern(nm, "output_port_pattern", "[lint.naming].output_port_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.output_port_pattern,
+                             value_errors);
+                read_pattern(nm, "signal_pattern", "[lint.naming].signal_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.signal_pattern,
+                             value_errors);
+                read_pattern(nm, "interface_pattern", "[lint.naming].interface_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.interface_pattern,
+                             value_errors);
+                read_pattern(nm, "struct_pattern", "[lint.naming].struct_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.struct_pattern,
+                             value_errors);
+                read_pattern(nm, "union_pattern", "[lint.naming].union_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.union_pattern,
+                             value_errors);
+                read_pattern(nm, "enum_pattern", "[lint.naming].enum_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.enum_pattern,
+                             value_errors);
+                read_pattern(nm, "parameter_pattern", "[lint.naming].parameter_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.parameter_pattern,
+                             value_errors);
+                read_pattern(nm, "localparam_pattern", "[lint.naming].localparam_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.localparam_pattern,
+                             value_errors);
+                read_pattern(nm, "register_pattern", "[lint.naming].register_pattern",
+                             UserPattern::Case::Sensitive, cfg.lint.naming.register_pattern,
+                             value_errors);
                 read_bool(nm, "check_module_filename", "[lint.naming].check_module_filename",
                           cfg.lint.naming.check_module_filename, value_errors);
                 read_bool(nm, "check_package_filename",
@@ -761,8 +753,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
 
         // [autoff]
         if (auto aff = tbl["autoff"].as_table()) {
-            read_string(aff, "register_pattern", "[autoff].register_pattern",
-                        cfg.autoff.register_pattern, value_errors);
+            read_pattern(aff, "register_pattern", "[autoff].register_pattern",
+                         UserPattern::Case::Sensitive, cfg.autoff.register_pattern, value_errors);
         }
 
         // [autofunc]

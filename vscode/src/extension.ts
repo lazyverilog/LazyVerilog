@@ -5,7 +5,6 @@ import {
   ServerOptions,
 } from "vscode-languageclient/node";
 import { resolveServerPath, autoInstall } from "./installer";
-import { createConfigWatcher, clearAllDebounceHandles } from "./watcher";
 import { ExecuteCommandRequest } from "vscode-languageserver-protocol";
 import { registerCommands } from "./commands";
 import { registerRtlTree } from "./rtltree";
@@ -37,9 +36,6 @@ export async function activate(
       { scheme: "file", language: "systemverilog" },
       { scheme: "file", language: "verilog" },
     ],
-    synchronize: {
-      configurationSection: "lazyverilog",
-    },
   };
 
   client = new LanguageClient(
@@ -119,16 +115,9 @@ export async function activate(
   registerDiagram(context, client);
   registerInterface(context, client);
   registerConnect(context, client);
-
-  // Set up per-workspace-folder lazyverilog.toml watchers
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    const watcher = createConfigWatcher(client, folder);
-    context.subscriptions.push(watcher);
-  }
 }
 
 export async function deactivate(): Promise<void> {
-  clearAllDebounceHandles();
   if (client) {
     await client.stop();
     client = undefined;

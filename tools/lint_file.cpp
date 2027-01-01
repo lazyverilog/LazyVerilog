@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -405,12 +406,21 @@ void apply_cli_fixes(FixMode mode, const std::vector<std::shared_ptr<const Docum
         std::cerr << "skipped " << total_skipped << " overlapping fix(es); run again\n";
 }
 
-void collect(std::vector<FlatDiag>& out, const std::string& fallback_uri,
-            std::vector<ParseDiagInfo> diags) {
-    for (auto& d : diags) {
-        const std::string target_uri = d.uri.empty() ? fallback_uri : d.uri;
-        out.push_back(FlatDiag{path_from_file_uri(target_uri), std::move(d)});
+/// The lint rules of the project around @p uri: the files of one filelist can
+/// lie in several.  Those of @p project where no lazyverilog.toml is found.
+const LintConfig& lint_rules_for(const std::string& uri, const CliProject& project) {
+    static std::map<std::filesystem::path, LintConfig> by_root;
+    const auto root = find_config_root(path_from_file_uri(uri));
+    if (root.empty() || root == project.root)
+        return project.config.lint;
+    const auto [entry, added] = by_root.try_emplace(root);
+    if (added) {
+        std::string warning;
+        entry->second = load_config(root, &warning).lint;
+        if (!warning.empty())
+            std::cerr << warning << "\n";
     }
+    return entry->second;
 }
 
 } // namespace
@@ -552,18 +562,26 @@ static int run(int argc, char* argv[]) {
         states = analyzer.project_file_states_sync();
     }
 
-    std::vector<FlatDiag> flat;
+    std::vector<ParseDiagInfo> diagnostics;
     for (const auto& state : states) {
         if (!state)
             continue;
         if (!lint_only) {
-            collect(flat, state->uri, state->parse_diagnostics);
-            collect(flat, state->uri, analyzer.semantic_diagnostics(state->uri));
+            add_diagnostics_of(state->uri, state->parse_diagnostics, diagnostics);
+            add_diagnostics_of(state->uri, analyzer.semantic_diagnostics(state->uri), diagnostics);
         }
         if (!compile_only) {
             DesignUnits units(analyzer, state);
-            collect(flat, state->uri, run_lint(*state, project.config.lint, &units));
+            add_diagnostics_of(state->uri,
+                               run_lint(*state, lint_rules_for(state->uri, project), &units),
+                               diagnostics);
         }
+    }
+    dedup_parse_diagnostics(diagnostics);
+    std::vector<FlatDiag> flat;
+    for (auto& diag : diagnostics) {
+        auto file = path_from_file_uri(diag.uri);
+        flat.push_back(FlatDiag{std::move(file), std::move(diag)});
     }
 
     // Drop the suppressed ones before anything else looks at the list, so a

@@ -729,7 +729,7 @@ LazyVerilogServer::config_for_root(const std::filesystem::path& source_root) con
     {
         std::lock_guard<std::mutex> lock(config_cache_mutex_);
         if (auto it = config_cache_.find(key); it != config_cache_.end())
-            return it->second;
+            return std::shared_ptr<const Config>(it->second, &it->second->config);
     }
 
     // Parsed outside the lock: reading and validating TOML is filesystem work,
@@ -737,12 +737,39 @@ LazyVerilogServer::config_for_root(const std::filesystem::path& source_root) con
     // Two threads reaching the same root both parse, and whichever insert lands
     // first is the config both of them get -- the same trade the resolver and
     // the digest memo make, for the same reason.
-    auto loaded = std::make_shared<const Config>(
-        key.empty() ? Config{} : load_config(source_root));
+    auto loaded = std::make_shared<LoadedConfig>();
+    if (!key.empty()) {
+        std::string said;
+        loaded->config = load_config(source_root, &said, &loaded->warning);
+    }
 
     std::lock_guard<std::mutex> lock(config_cache_mutex_);
     auto [it, inserted] = config_cache_.emplace(std::move(key), std::move(loaded));
-    return it->second;
+    return std::shared_ptr<const Config>(it->second, &it->second->config);
+}
+
+void LazyVerilogServer::report_config_warnings() {
+    std::lock_guard<std::recursive_mutex> projects_lock(projects_mutex_);
+    std::map<std::string, ConfigWarning> now;
+    for (const auto& root : discovered_roots_) {
+        (void)config_for_root(root);
+        std::lock_guard<std::mutex> lock(config_cache_mutex_);
+        if (const auto it = config_cache_.find(root);
+            it != config_cache_.end() && !it->second->warning.message.empty())
+            now.emplace(path_to_file_uri(it->second->warning.path), it->second->warning);
+    }
+    for (const auto& [uri, message] : std::exchange(reported_config_warnings_, {})) {
+        if (!now.contains(uri))
+            publish_config_diagnostic(uri, nullptr);
+        else if (now.at(uri).message == message)
+            reported_config_warnings_.emplace(uri, message);
+    }
+    for (const auto& [uri, warning] : now) {
+        if (!reported_config_warnings_.emplace(uri, warning.message).second)
+            continue;
+        show_warning(warning.message);
+        publish_config_diagnostic(uri, &warning);
+    }
 }
 
 bool LazyVerilogServer::discover_project_for(std::string_view uri) {
@@ -784,7 +811,7 @@ bool LazyVerilogServer::fold_project_root(const std::filesystem::path& source_ro
     //
     // How each file actually parses is registered per root just below, and does
     // not come from here.
-    auto config = load_config(source_root);
+    const Config config = *config_for_root(source_root);
     auto vcode = load_vcode(source_root, config);
     for (const auto* list : {&config.design.source_extensions, &config.design.header_extensions})
         project_extensions_.insert(list->begin(), list->end());
@@ -855,7 +882,11 @@ bool LazyVerilogServer::fold_project_root(const std::filesystem::path& source_ro
     // whichever project was folded last and was handed to the analyzer as
     // `filelist_path`, where it was stored in a member nothing ever read.  One
     // project's path could not answer this question anyway.
-    project_filelists_.insert(vcode.filelists.begin(), vcode.filelists.end());
+    //
+    // By the name a reported one is looked up by: a filelist reached through a
+    // symlink is the same file.
+    for (const auto& filelist : vcode.filelists)
+        project_filelists_.insert(normalize_filesystem_path(filelist).string());
 
     std::cerr << "[lazyverilog] project " << key << " (" << project_file_count << " files)\n";
     return true;
@@ -881,6 +912,7 @@ void LazyVerilogServer::apply_project_inputs() {
     }
     configure_background_compiler();
     schedule_background_compilation();
+    report_config_warnings();
 }
 
 void LazyVerilogServer::reload_all_projects() {
@@ -1471,22 +1503,16 @@ void LazyVerilogServer::schedule_background_compilation() {
     background_compiler_->schedule();
 }
 
-void LazyVerilogServer::publish_config_diagnostic(const ConfigWarning* warning) {
+void LazyVerilogServer::publish_config_diagnostic(const std::string& uri,
+                                                  const ConfigWarning* warning) {
     std::lock_guard<std::mutex> outbound_lock(outbound_mutex_);
     try {
-        if (!config_diagnostic_uri_.empty()) {
-            Notify_TextDocumentPublishDiagnostics::notify clear;
-            clear.params.uri.raw_uri_ = config_diagnostic_uri_;
-            impl_->remote_endpoint.sendNotification(clear);
-            config_diagnostic_uri_.clear();
-        }
-
-        if (!warning || warning->message.empty() || warning->path.empty())
-            return;
-
         Notify_TextDocumentPublishDiagnostics::notify notif;
-        notif.params.uri.raw_uri_ = path_to_file_uri(warning->path);
-        config_diagnostic_uri_ = notif.params.uri.raw_uri_;
+        notif.params.uri.raw_uri_ = uri;
+        if (!warning) {
+            impl_->remote_endpoint.sendNotification(notif);
+            return;
+        }
 
         lsDiagnostic diag;
         const auto line = warning->line > 0 ? static_cast<int>(warning->line - 1) : 0;
@@ -1510,16 +1536,9 @@ void LazyVerilogServer::publish_diagnostics(const std::string& uri) {
         // This file's config: every answer below is a per-document question,
         // and two buffers open at once can belong to different projects.
         const auto file_config = config_for(uri);
-        std::unordered_map<std::string, std::vector<ParseDiagInfo>> diags_by_uri;
-        diags_by_uri[uri];
+        std::vector<ParseDiagInfo> diags;
         if (state) {
-            auto add_diag = [&](ParseDiagInfo diag) {
-                auto target_uri = diag.uri.empty() ? uri : diag.uri;
-                diag.uri.clear();
-                diags_by_uri[target_uri].push_back(std::move(diag));
-            };
-            for (auto diag : state->parse_diagnostics)
-                add_diag(std::move(diag));
+            add_diagnostics_of(uri, state->parse_diagnostics, diags);
 
             // Most lint rules need only the current file's live SyntaxTree.
             // The stale AutoInst check also needs module declarations from
@@ -1527,18 +1546,19 @@ void LazyVerilogServer::publish_diagnostics(const std::string& uri) {
             DesignUnits units(analyzer_, state);
             auto lint_diags = std::make_shared<const std::vector<ParseDiagInfo>>(
                 run_lint(*state, file_config->lint, &units));
-            for (auto diag : *lint_diags)
-                add_diag(std::move(diag));
+            add_diagnostics_of(uri, *lint_diags, diags);
             std::lock_guard<std::mutex> lock(published_lint_mutex_);
             published_lint_[uri] = {state, std::move(lint_diags)};
         }
 
         // Gated on this file's own project, inside semantic_diagnostics_for().
-        auto semantic_diags = semantic_diagnostics_for(uri, *file_config);
-        auto& semantic_target = diags_by_uri[uri];
-        semantic_target.insert(semantic_target.end(),
-                               std::make_move_iterator(semantic_diags.begin()),
-                               std::make_move_iterator(semantic_diags.end()));
+        add_diagnostics_of(uri, semantic_diagnostics_for(uri, *file_config), diags);
+        dedup_parse_diagnostics(diags);
+
+        std::unordered_map<std::string, std::vector<ParseDiagInfo>> diags_by_uri;
+        diags_by_uri[uri];
+        for (auto& diag : diags)
+            diags_by_uri[diag.uri].push_back(std::move(diag));
 
         auto& previously_published = diagnostic_uris_by_owner_[uri];
         for (const auto& old_uri : previously_published)
@@ -1546,28 +1566,13 @@ void LazyVerilogServer::publish_diagnostics(const std::string& uri) {
         previously_published.clear();
 
         for (auto& [target_uri, all_diags] : diags_by_uri) {
-            // One macro invocation expands its body N times, and slang reports
-            // a problem inside that body once per expansion at the same
-            // invocation location.  Publish each distinct problem once.
-            dedup_parse_diagnostics(all_diags);
-
             Notify_TextDocumentPublishDiagnostics::notify notif;
             notif.params.uri.raw_uri_ = target_uri;
             for (const auto& d : all_diags) {
                 lsDiagnostic ld;
                 ld.range.start = lsPosition(d.line, d.col);
                 ld.range.end = ld.range.start;
-                switch (d.severity) {
-                case 1:
-                    ld.severity = lsDiagnosticSeverity::Error;
-                    break;
-                case 2:
-                    ld.severity = lsDiagnosticSeverity::Warning;
-                    break;
-                default:
-                    ld.severity = lsDiagnosticSeverity::Information;
-                    break;
-                }
+                ld.severity = static_cast<lsDiagnosticSeverity>(d.severity);
                 ld.source = std::string("lazyverilog");
                 ld.message = d.message;
                 notif.params.diagnostics.push_back(std::move(ld));
@@ -1623,15 +1628,9 @@ static Rsp_Error request_failed(std::string reason) {
 void LazyVerilogServer::register_handlers() {
     auto* remote = &impl_->remote_endpoint;
     auto& ep = *remote;
-    auto show_warning = [remote](const std::string& message) {
-        Notify_ShowMessage::notify note;
-        note.params.type = lsMessageType::Warning;
-        note.params.message = message;
-        remote->sendNotification(note);
-    };
 
     // ── initialize ────────────────────────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const td_initialize::request& req) {
+    ep.registerHandler([&](const td_initialize::request& req) {
         td_initialize::response rsp;
         rsp.id = req.id;
         // Before the answer, so a client that has it is watched.
@@ -1779,18 +1778,6 @@ void LazyVerilogServer::register_handlers() {
                 if (!info)
                     return;
 
-                // A malformed config is reported here and nowhere else along
-                // this path -- fold_project_root() loads every project's config
-                // without asking for the warning, so a project found by didOpen
-                // is still silent about a broken TOML.  That gap predates this
-                // and is not closed here.
-                std::string warn;
-                ConfigWarning warning_detail;
-                (void)load_config(info->source_root, &warn, &warning_detail);
-                if (!warn.empty())
-                    show_warning(warn);
-                publish_config_diagnostic(warn.empty() ? nullptr : &warning_detail);
-
                 // Seed the accumulators through the same fold every later
                 // project goes through, so the eager root and a discovered one
                 // cannot drift apart.  Folding also records the root as seen:
@@ -1930,7 +1917,7 @@ void LazyVerilogServer::register_handlers() {
 
     // ── workspace/didChangeConfiguration ─────────────────────────────────────
     ep.registerHandler(
-        [&, show_warning](const Notify_WorkspaceDidChangeConfiguration::notify& note) {
+        [&](const Notify_WorkspaceDidChangeConfiguration::notify& note) {
             try {
                 // The payload names the config that changed.  It used to also
                 // *move* the server's root -- the client and the server each
@@ -1946,40 +1933,14 @@ void LazyVerilogServer::register_handlers() {
                 // this one.
                 invalidate_config_cache();
 
-                // Re-read the config that was named, for its warning only --
-                // nothing here holds a Config any more.  `root_` is left where
-                // initialize put it: moving it to the saved file's directory
-                // used to reorder reload_all_projects()' folds, which decides
-                // the order of the merged defines and `+incdir+`.  Those are
-                // the analyzer's defaults, their digest keys every shard of a
-                // file under no project, and their order is the header search
-                // order -- so saving a config in one project silently
-                // invalidated an arbitrary subset of another's fallback shards.
-                std::string warn;
-                ConfigWarning warning_detail;
-                {
-                    std::string config_file = did_change_config_file(note.params.settings);
-                    if (!config_file.empty()) {
-                        if (config_file.starts_with("file://"))
-                            config_file = path_from_file_uri(config_file);
-                        std::filesystem::path config_path(config_file);
-                        if (config_path.is_relative())
-                            config_path = root_ / config_path;
-                        if (config_path.filename() == ProjectRootResolver::kMarker) {
-                            (void)load_config(config_path.parent_path(), &warn, &warning_detail);
-                            std::cerr << "[lazyverilog] reloaded config from "
-                                      << config_path.string() << "\n";
-                        }
-                    }
-                }
-
-                if (!warn.empty())
-                    show_warning(warn);
-                // Unconditional, including when the payload named no config: it
-                // is also what *clears* a warning already on screen, and a
-                // deleted or repaired lazyverilog.toml has to take its
-                // diagnostic down with it.
-                publish_config_diagnostic(warn.empty() ? nullptr : &warning_detail);
+                // `root_` is left where initialize put it: moving it to the
+                // saved file's directory used to reorder reload_all_projects()'
+                // folds, which decides the order of the merged defines and
+                // `+incdir+`.  Those are the analyzer's defaults, their digest
+                // keys every shard of a file under no project, and their order
+                // is the header search order -- so saving a config in one
+                // project silently invalidated an arbitrary subset of another's
+                // fallback shards.
 
                 // Every known project, not just the one that was saved, and in
                 // one analyzer transaction so a single save schedules at most
@@ -2200,7 +2161,7 @@ void LazyVerilogServer::register_handlers() {
     // Always formats: this is the user's explicit "Format Document".  What
     // happens on save -- [format].enable_format_on_save, AutoArg-on-save -- is
     // willSaveWaitUntil's job below.
-    ep.registerHandler([&, show_warning](const td_formatting::request& req) {
+    ep.registerHandler([&](const td_formatting::request& req) {
         td_formatting::response rsp;
         rsp.id = req.id;
         try {
@@ -2221,7 +2182,7 @@ void LazyVerilogServer::register_handlers() {
     });
 
     // ── textDocument/willSaveWaitUntil ────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const td_willSaveWaitUntil::request& req) {
+    ep.registerHandler([&](const td_willSaveWaitUntil::request& req) {
         td_willSaveWaitUntil::response rsp;
         rsp.id = req.id;
         try {
@@ -2287,7 +2248,7 @@ void LazyVerilogServer::register_handlers() {
     });
 
     // ── textDocument/rangeFormatting ──────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const td_rangeFormatting::request& req) {
+    ep.registerHandler([&](const td_rangeFormatting::request& req) {
         td_rangeFormatting::response rsp;
         rsp.id = req.id;
         try {
@@ -2586,7 +2547,7 @@ void LazyVerilogServer::register_handlers() {
     });
 
     // ── textDocument/codeAction ───────────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const td_codeActionCode::request& req) {
+    ep.registerHandler([&](const td_codeActionCode::request& req) {
         td_codeActionCode::response rsp;
         rsp.id = req.id;
         try {
@@ -2618,7 +2579,7 @@ void LazyVerilogServer::register_handlers() {
     });
 
     // ── workspace/executeCommand ──────────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const wp_executeCommand::request& req)
+    ep.registerHandler([&](const wp_executeCommand::request& req)
                            -> lsp::ResponseOrError<wp_executeCommand::response> {
         wp_executeCommand::response rsp;
         rsp.id = req.id;
@@ -2685,11 +2646,7 @@ void LazyVerilogServer::register_handlers() {
                     }
                 };
 
-                auto uri_to_file = [](std::string uri) {
-                    return path_from_file_uri(uri);
-                };
-
-                std::vector<std::pair<std::string, ParseDiagInfo>> diagnostics;
+                std::vector<ParseDiagInfo> diagnostics;
                 std::unordered_set<std::string> seen_uris;
 
                 // :LintAll is intentionally a manual, potentially slow command:
@@ -2702,12 +2659,6 @@ void LazyVerilogServer::register_handlers() {
                 // project-wide and shared; the per-file decision below is which
                 // rules run, not which index they consult.
 
-                auto add_diag = [&](const std::string& fallback_uri, ParseDiagInfo diag) {
-                    const std::string target_uri = diag.uri.empty() ? fallback_uri : diag.uri;
-                    diag.uri.clear();
-                    diagnostics.emplace_back(target_uri, std::move(diag));
-                };
-
                 for (const auto& state : states) {
                     if (!state)
                         continue;
@@ -2715,32 +2666,31 @@ void LazyVerilogServer::register_handlers() {
                     if (!seen_uris.insert(uri).second)
                         continue;
 
-                    for (auto diag : state->parse_diagnostics)
-                        add_diag(uri, std::move(diag));
+                    add_diagnostics_of(uri, state->parse_diagnostics, diagnostics);
 
                     // :LintAll walks the merged filelist, which in a
                     // multi-project session spans projects that can disagree
                     // about which rules are enabled and at what severity.
                     const auto file_config = config_for(uri);
                     DesignUnits units(analyzer_, state);
-                    auto lint_diags = run_lint(*state, file_config->lint, &units);
-                    for (auto diag : lint_diags)
-                        add_diag(uri, std::move(diag));
+                    add_diagnostics_of(uri, run_lint(*state, file_config->lint, &units),
+                                       diagnostics);
 
                     // This file's config, for the same reason the lint rules
                     // above use it; semantic_diagnostics_for() holds the gate.
-                    for (auto& diag : semantic_diagnostics_for(uri, *file_config))
-                        add_diag(uri, std::move(diag));
+                    add_diagnostics_of(uri, semantic_diagnostics_for(uri, *file_config),
+                                       diagnostics);
                 }
+                dedup_parse_diagnostics(diagnostics);
 
                 std::string json = "[";
                 for (size_t i = 0; i < diagnostics.size(); ++i) {
                     if (i > 0)
                         json += ",";
-                    const auto& [diag_uri, diag] = diagnostics[i];
+                    const auto& diag = diagnostics[i];
                     json += "{";
-                    json += "\"uri\":" + json_quoted(diag_uri);
-                    json += ",\"file\":" + json_quoted(uri_to_file(diag_uri));
+                    json += "\"uri\":" + json_quoted(diag.uri);
+                    json += ",\"file\":" + json_quoted(path_from_file_uri(diag.uri));
                     json += ",\"line\":" + std::to_string(diag.line + 1);
                     json += ",\"col\":" + std::to_string(diag.col + 1);
                     json += ",\"severity\":" + json_quoted(severity_text(diag.severity));
