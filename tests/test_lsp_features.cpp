@@ -3037,9 +3037,9 @@ TEST_CASE("autowire: insertion anchor ignores declarations nested in a subroutin
     REQUIRE(state);
     AutowireOptions options;
     DesignUnits units(analyzer, state);
-    const auto edit = autowire_edit(*state, units, options, 8);
+    const auto edit = autowire(*state, units, options, 8);
     REQUIRE(edit);
-    const auto applied = syntax_edit::apply(state->text, {*edit});
+    const auto applied = syntax_edit::apply(state->text, {edit->edit});
 
     const auto decl = applied.find("net_y;");
     REQUIRE(decl != std::string::npos);
@@ -3070,17 +3070,17 @@ endmodule
     REQUIRE(state);
     DesignUnits units(analyzer, state);
     AutowireOptions options;
-    const auto edit = autowire_edit(*state, units, options, 11);
+    const auto edit = autowire(*state, units, options, 11);
     REQUIRE(edit);
     std::string squeezed = "\n";
-    for (const char c : edit->text)
+    for (const char c : edit->edit.text)
         if (c != ' ' || (squeezed.back() != ' ' && squeezed.back() != '\n'))
             squeezed += c;
     for (const char* line :
          {"logic [`W-1:0] a;", "p::n_t [1:0][2:0] b;", "logic signed [3:0] c;", "p::n_t d;",
           "logic signed [4:0] e;", "logic [7:0] f;", "logic [1:0] g;", "logic [7:0] h [4];",
           "int i;", "wire [5:0] j;", "logic k;", "struct packed { logic [1:0] x; } [1:0] l;"}) {
-        INFO(edit->text);
+        INFO(edit->edit.text);
         CHECK(squeezed.find("\n" + std::string(line) + "\n") != std::string::npos);
     }
 

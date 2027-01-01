@@ -8,12 +8,15 @@
 
 class DesignUnits;
 
+struct AutowireResult {
+    syntax_edit::Edit edit;
+    std::vector<std::string> preview; ///< what the edit adds, to ask the user
+};
+
 /// Declares the signals that the module at @p target_line (the first one when
 /// negative) drives but does not declare.  Nullopt when there are none.
 /// @p units: where the ports of the instantiated modules come from.
-std::optional<syntax_edit::Edit> autowire_edit(const DocumentState& state, DesignUnits& units,
-                                               const AutowireOptions& options,
-                                               int target_line = -1);
-
-std::vector<std::string> autowire_preview(const DocumentState& state, DesignUnits& units,
-                                          const AutowireOptions& options, int target_line = -1);
+/// Throws syntax_edit::Refusal when there is no place to declare them, so a
+/// preview is only shown of what can be done.
+std::optional<AutowireResult> autowire(const DocumentState& state, DesignUnits& units,
+                                       const AutowireOptions& options, int target_line = -1);

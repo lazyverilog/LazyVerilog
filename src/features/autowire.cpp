@@ -162,38 +162,37 @@ static std::vector<std::string> format_declarations(std::vector<SignalDecl> sign
 
 // ── Main entry points ─────────────────────────────────────────────────────────
 
-std::optional<syntax_edit::Edit> autowire_edit(const DocumentState& state, DesignUnits& units,
-                                               const AutowireOptions& options, int target_line) {
+std::optional<AutowireResult> autowire(const DocumentState& state, DesignUnits& units,
+                                       const AutowireOptions& options, int target_line) {
     const auto doc = Document::of(state);
     const auto* module = doc ? module_at(*doc, state.tree->root(), target_line) : nullptr;
     if (!module)
         return std::nullopt;
-    const auto signals = missing_signals(*module, units);
+    auto signals = missing_signals(*module, units);
     if (signals.empty())
         return std::nullopt;
     std::set<std::string> names;
     for (const auto& signal : signals)
         names.insert(signal.name);
 
+    AutowireResult result;
     auto lines = format_declarations(signals, options);
     lines.push_back("");
-    return syntax_edit::declare(
-        *doc, *module,
-        [&](const MemberSyntax& member) { return syntax_edit::count_uses(member, names) > 0; },
-        lines);
-}
+    try {
+        result.edit = syntax_edit::declare(
+            *doc, *module,
+            [&](const MemberSyntax& member) { return syntax_edit::count_uses(member, names) > 0; },
+            lines);
+    } catch (const syntax_edit::Refusal& refusal) {
+        throw syntax_edit::Refusal{"cannot declare signals in module '" +
+                                   std::string(module->header->name.valueText()) +
+                                   "': " + refusal.reason};
+    }
 
-std::vector<std::string> autowire_preview(const DocumentState& state, DesignUnits& units,
-                                          const AutowireOptions& options, int target_line) {
-    const auto doc = Document::of(state);
-    const auto* module = doc ? module_at(*doc, state.tree->root(), target_line) : nullptr;
-    auto signals = module ? missing_signals(*module, units) : std::vector<SignalDecl>{};
-    if (signals.empty())
-        return {};
     if (options.sort_by_name)
         std::ranges::sort(signals, {}, &SignalDecl::name);
-    std::vector<std::string> out{"Will add:"};
+    result.preview.push_back("Will add:");
     for (const auto& s : signals)
-        out.push_back("  " + s.type.text() + " " + name_and_dimensions(s) + ";");
-    return out;
+        result.preview.push_back("  " + s.type.text() + " " + name_and_dimensions(s) + ";");
+    return result;
 }

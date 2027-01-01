@@ -2915,22 +2915,22 @@ void LazyVerilogServer::register_handlers() {
                 auto state = analyzer_.get_state(uri);
                 if (state && state->tree) {
                     DesignUnits units(analyzer_, state);
+                    const auto wires =
+                        autowire(*state, units, config_for(uri)->autowire, target_line);
                     if (cmd == "lazyverilog.autowirepreview") {
-                        auto preview =
-                            autowire_preview(*state, units, config_for(uri)->autowire, target_line);
                         // Return preview lines as JSON array of strings
                         std::string json = "[";
-                        for (size_t i = 0; i < preview.size(); ++i) {
+                        for (size_t i = 0; wires && i < wires->preview.size(); ++i) {
                             if (i > 0)
                                 json += ",";
-                            append_json_string(json, preview[i]);
+                            append_json_string(json, wires->preview[i]);
                         }
                         json += "]";
                         rsp.result.SetJsonString(json, lsp::Any::kUnKnown);
-                    } else {
-                        if (auto edit = autowire_edit(*state, units, config_for(uri)->autowire, target_line))
-                            rsp.result.SetJsonString(workspace_edit_json(uri, state->text, {std::move(*edit)}),
-                                                     lsp::Any::kObjectType);
+                    } else if (wires) {
+                        rsp.result.SetJsonString(
+                            workspace_edit_json(uri, state->text, {wires->edit}),
+                            lsp::Any::kObjectType);
                     }
                 }
             } else if (cmd == "lazyverilog.connectInfo") {
@@ -3002,6 +3002,9 @@ void LazyVerilogServer::register_handlers() {
                 null_result.SetJsonString("null", lsp::Any::kNullType);
                 rsp.result = std::move(null_result);
             }
+        } catch (const syntax_edit::Refusal& refusal) {
+            // The client shows why, next to the name of its command.
+            return request_failed(refusal.reason);
         } catch (const SafeModeError& e) {
             show_warning(e.what());
         } catch (const std::exception& e) {

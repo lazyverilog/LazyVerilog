@@ -1,0 +1,7 @@
+{"note": "AutoWire in a module whose header has no `;` yet threw syntax_edit::Refusal, which was no std::exception and passed every handler: std::terminate"}
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"processId": null, "rootUri": null, "capabilities": {}}, "id": 0}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///fuzz/autowire_header.sv", "languageId": "systemverilog", "version": 1, "text": "module sub(output logic q);\nendmodule\nmodule top(input logic a)\n  sub u(.q(w));\nendmodule\n"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "file:///fuzz/autowire_header.sv"}}, "id": 1}}
+{"send": {"jsonrpc": "2.0", "method": "workspace/executeCommand", "params": {"command": "lazyverilog.autowirepreview", "arguments": ["file:///fuzz/autowire_header.sv", 3]}, "id": 2}}
+{"send": {"jsonrpc": "2.0", "method": "workspace/executeCommand", "params": {"command": "lazyverilog.autowire", "arguments": ["file:///fuzz/autowire_header.sv", 3]}, "id": 3}}
