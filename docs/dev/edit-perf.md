@@ -296,9 +296,9 @@ decides whether waiting for the reparse can help:
   reparse, `make_state()` alone for `didOpen`.
 * **It never answers from `previous_parsed`.**  That text is one keystroke old
   and does not contain the `.` just typed.  The identifier path does read the
-  *declarations* of `previous_parsed` (locals, and which class the cursor is in,
-  for inherited members), never its context, and only when that parse took
-  50 ms or less: reading them walks the tree.
+  *declarations* of `previous_parsed` (what is in scope at the cursor), never its
+  context, and only when that parse took 50 ms or less: putting its names
+  together costs a part of a parse.
 
 The project's macros after `` ` `` come from the published snapshot:
 `macro_shard_slots` is filled at publish, and `project_macros()` caches its
@@ -306,11 +306,22 @@ answer for the snapshot's life.  A listed file's edit republishes per keystroke,
 so the first request after each publish makes one pass over the macro shards,
 with a directory -> project memo kept across snapshots.
 
-Inherited members of a bare identifier are the resolver's answer
-(`Analyzer::members_of_class()`) over the project's names as they were last put
-together, whatever was published since: doing that is O(all files), so a publish
-has the background do it (`refresh_project_names()`).  The request does it only
-for a class that this text did not have then, or that extended something else.  Both contexts send at most 200 items with
+What is in scope for a bare identifier is the resolver's answer
+(`Analyzer::visible_at()`) over the project's names, which takes the buffer's own
+names as the cursor sees them.  The type shown beside a name is read only for the
+items that are sent.
+
+Typing in a file the project lists stores a new shard per keystroke, so those
+names are asked for before a publish had the background put them together.  Most
+edits change only the inside of a module: `ProjectNames::edited()` says so, and
+the edited file's graph then takes the place of its old one, with what the
+outlines of the files make (`Project::Layout`) kept.  Anything else, such as
+another `` `include ``, design unit or macro definition, puts all of it together.
+With 4031 files and a 2000-line buffer that is 24 ms before and 6 to 12 ms now, of
+which 5 ms read the buffer again with macros that it does not define.  Guard:
+"names: an edit in place costs little of what the project does".
+
+Both contexts send at most 200 items with
 `isIncomplete`.
 
 The publish itself holds `map_mutex_` only to gather its input.  When no shard
@@ -322,8 +333,8 @@ O(all shards)) runs with the lock released; a publish whose epoch moved while it
 built (a later publish, or a clear) drops its snapshot.  Anything else, such as
 an indexing burst, gathers and sorts every shard under the lock as before.
 
-Above the 50 ms budget nothing reads `previous_parsed`, so the class the cursor
-is in is unknown and a bare identifier gets no inherited members.
+Above the 50 ms budget nothing reads `previous_parsed`, so a bare identifier gets
+only macros, keywords and snippets until the parse is there.
 
 The directory -> project memo is reset when the root resolver's generation
 moves (`ProjectRootResolver::generation()`: forced/implicit roots, invalidation,

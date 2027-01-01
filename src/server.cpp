@@ -493,7 +493,6 @@ struct LazyVerilogServer::Impl {
     // Completion providers are immutable after construction.  Keep the engine
     // owned by this server instance instead of using a function-local static
     // (global shared lifetime) or rebuilding providers on every keystroke.
-    CompletionEngine completion_engine;
     std::shared_ptr<lsp::ProtocolJsonHandler> json_handler =
         std::make_shared<lsp::ProtocolJsonHandler>();
     std::shared_ptr<GenericEndpoint> endpoint = std::make_shared<GenericEndpoint>(log);
@@ -1709,7 +1708,7 @@ void LazyVerilogServer::register_handlers() {
             // Earlier versions advertised several very common typing
             // characters, such as `(`, `#`, `"`, and `=`.  That made clients
             // which automatically request completion on trigger characters
-            // enter the completion engine during ordinary RTL editing:
+            // ask for completions during ordinary RTL editing:
             //
             //   u_foo (       // `(` is typed constantly in instantiations/calls
             //   #(.W(32))     // `#` is common in parameterized instantiations
@@ -2508,12 +2507,8 @@ void LazyVerilogServer::register_handlers() {
                 rsp.result = CompletionList{};
                 return rsp;
             }
-            CancellationToken tok;
-            rsp.result = impl_->completion_engine.complete(
-                req.params, state, analyzer_, tok,
-                config_for(req.params.textDocument.uri.raw_uri_)->design);
-        } catch (const CompletionCancelled&) {
-            rsp.result = CompletionList{};
+            rsp.result = complete(req.params, state, analyzer_,
+                                  config_for(req.params.textDocument.uri.raw_uri_)->design);
         } catch (const std::exception& e) {
             std::cerr << "[lazyverilog] completion error: " << e.what() << "\n";
         }

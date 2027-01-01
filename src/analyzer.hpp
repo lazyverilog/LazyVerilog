@@ -580,19 +580,30 @@ class Analyzer {
     std::optional<SymbolInfo> described(const std::shared_ptr<const DocumentState>& state,
                                         const IdentifierAtPosition& name) const;
 
-    /// What can be written after a `.` or a `::`.
+    /// What can be written at a place.
     struct Members {
         struct Member {
             std::string name;
             names::DeclKind kind{};
-            std::string detail; ///< its type, as written
-            int level{0};       ///< how many classes up it is declared
+            int level{0}; ///< how many scopes out, or classes up, it is declared
+            bool enumeration{false};
         };
         std::vector<Member> members; ///< the nearest first, one of each name
         bool array{false};           ///< an array or a queue: its methods
         bool scope{false};           ///< after `::`
         bool super{false};           ///< after `super.`, where a `new` can stand
+        /// Of `members[i]` its type, as written, or what it is.  Reads the file it is in, so
+        /// it is for those that are shown.
+        std::string detail(size_t i) const;
+        struct Source;
+        std::shared_ptr<Source> source; ///< for detail()
     };
+    /// Which names are to be listed; all when empty.
+    using Wants = std::function<bool(std::string_view name, names::DeclKind kind)>;
+    /// With nothing before it at @p place, a 0-based line and column, in @p state's tree:
+    /// what is in scope there, and what the other open buffers declare in no design unit.
+    Members visible_at(const std::shared_ptr<const DocumentState>& state,
+                       std::pair<int, int> place, const Wants& wants = {}) const;
     /// Of the `.` or `::` that ends at @p behind, a 0-based line and column, in @p state's
     /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
@@ -605,14 +616,6 @@ class Analyzer {
     };
     Fitting fitting(const std::shared_ptr<const DocumentState>& state, std::pair<int, int> name,
                     int selects, std::span<const std::string_view> names) const;
-    /// Of the class at @p path in @p state's text: the names of the packages,
-    /// modules, generate blocks and classes around it and its own, or `C::f` for the body of `f`
-    /// outside of `C`.  Asked at every keystroke, so it is read from the names
-    /// last put together, unless this text had no such class then or it extended
-    /// another one.
-    Members members_of_class(const std::shared_ptr<const DocumentState>& state,
-                             const std::vector<std::string>& path) const;
-
     /// What a call calls.
     struct Callee {
         Location location;
@@ -1300,11 +1303,10 @@ class Analyzer {
     };
     /// The names of the project, with @p state for what its file says.
     NamesAround names_around(const std::shared_ptr<const DocumentState>& state) const;
-    /// Names in @p names as members, the nearest first.
-    void add_members(const ProjectNames& names,
-                     std::span<const std::shared_ptr<const DocumentState>> states,
-                     const std::vector<std::vector<names::DeclRef>>& levels,
-                     Members& result) const;
+    /// Names of @p around as members, the nearest first.
+    static void add_members(const NamesAround& around,
+                            const std::vector<std::vector<names::DeclRef>>& levels,
+                            const Wants& wants, Members& result);
     /// A file's graph read again with definitions it did not see, by its uri.
     struct ExpandedNames {
         std::weak_ptr<const names::Graph> of;
@@ -1330,10 +1332,11 @@ class Analyzer {
     mutable MacroSources expanded_from_; ///< of expanded_names_, under the same mutex
     /// Held while Expand::All reads files, so that two do not read the same ones.
     mutable std::mutex expanding_mutex_;
-    /// Gives @p files their graphs as @p expand says, and @p known what it read.
+    /// Gives @p read, which are some of @p files, their graphs as @p expand says, and
+    /// @p known what it read.
     /// @p current: `known` was read with the definitions there are now.
     /// Whether a file was left as it was, or as it may no longer be.
-    bool expand_macros(std::vector<names::File>& files,
+    bool expand_macros(std::span<names::File> read, const std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
                        const std::vector<ExtraIndexInfo>& extra, Expand expand,
                        bool current, ExpandedByUri& known) const;

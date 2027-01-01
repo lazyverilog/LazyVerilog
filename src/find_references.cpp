@@ -6,6 +6,7 @@
 #include "dynamic_file_index.hpp"
 #include "include_search.hpp"
 #include "index_cache.hpp"
+#include "project_filter.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
 #include "thread.hpp"
@@ -146,57 +147,6 @@ void sort_places(std::vector<Location>& places) {
     }
     places = std::move(once);
 }
-
-/// Which files can mean what one of a project declares: not those of a third.
-class ProjectFilter {
-  public:
-    using Roots = std::set<std::string>;
-
-    ProjectFilter(std::shared_ptr<const ProjectParseInputs> inputs, const names::Project& project)
-        : inputs_(std::move(inputs)), project_(project) {}
-
-    /// The project whose directory @p path is in, or nothing.
-    std::string home(const std::string& path) {
-        const auto slash = path.find_last_of("/\\");
-        const auto dir = slash == std::string::npos ? std::string{} : path.substr(0, slash);
-        const auto [it, added] = by_dir_.try_emplace(dir);
-        if (added && inputs_)
-            it->second = inputs_->project_root_for(std::filesystem::path(path)).string();
-        return it->second;
-    }
-    /// The projects that have the file: the one around it, and those whose
-    /// filelist names it or a file that `include`s it.
-    const Roots& projects_of(std::string_view uri) {
-        const auto [it, added] = by_uri_.try_emplace(std::string(uri));
-        auto& roots = it->second;
-        if (!added)
-            return roots;
-        for (const auto shard : project_.shards_of(uri))
-            for (const auto project : project_.file(shard).projects)
-                roots.emplace(project);
-        const auto path = path_from_file_uri(it->first);
-        if (auto root = home(path); !root.empty())
-            roots.insert(std::move(root));
-        return roots;
-    }
-    /// Says that @p uri, which the index does not have, is of @p projects too.
-    void add(std::string_view uri, const Roots& projects) {
-        projects_of(uri);
-        by_uri_[std::string(uri)].insert(projects.begin(), projects.end());
-    }
-    /// Whether the file is of one of @p projects, or of none.
-    bool admits(std::string_view uri, const Roots& projects) {
-        const auto& own = projects_of(uri);
-        return own.empty() || projects.empty() ||
-               std::ranges::any_of(own, [&](const auto& root) { return projects.contains(root); });
-    }
-
-  private:
-    std::shared_ptr<const ProjectParseInputs> inputs_;
-    const names::Project& project_;
-    std::unordered_map<std::string, std::string> by_dir_;
-    std::unordered_map<std::string, Roots> by_uri_;
-};
 
 /// The macros of a project whose text writes a name, itself or by the macros it calls,
 /// whatever branch of a conditional defines them.
@@ -1113,6 +1063,11 @@ void take_off(names::Graph& graph, const std::string& own, const MacroDefinition
         use.line -= before.lines;
     for (auto& import : graph.imports)
         import.line -= before.lines;
+    for (auto& scope : graph.scopes)
+        if (scope.begin.first != 0) {
+            scope.begin.first -= before.lines;
+            scope.end.first -= before.lines;
+        }
     for (auto& place : graph.pasted) {
         place.line -= before.lines;
         place.call_line -= before.lines;
@@ -1361,7 +1316,7 @@ Analyzer::read_unread(const std::shared_ptr<ProjectNames>& names,
     return files.empty() ? names : std::make_shared<ProjectNames>(std::move(files), *names);
 }
 
-bool Analyzer::expand_macros(std::vector<names::File>& files,
+bool Analyzer::expand_macros(std::span<names::File> read, const std::vector<names::File>& files,
                              const std::vector<std::shared_ptr<const DocumentState>>& states,
                              const std::vector<ExtraIndexInfo>& extra, Expand expand, bool current,
                              ExpandedByUri& known) const {
@@ -1375,7 +1330,7 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
     };
     bool left = false;
     std::vector<names::File*> lacking;
-    for (auto& file : files) {
+    for (auto& file : read) {
         if (file.graph->unexpanded.empty())
             continue;
         const auto* before = expand == Expand::Known ? known_of(file) : nullptr;
@@ -1409,7 +1364,7 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
             file.gave_up_with = same->gave_up_with;
             return;
         }
-        ExpandedNames read{file.graph, std::move(key), nullptr};
+        ExpandedNames result{file.graph, std::move(key), nullptr};
         if (!before.text.empty()) {
             const auto state = open.find(file.uri);
             const auto text = state != open.end()
@@ -1431,19 +1386,19 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
                 // The parser's own, for a text nested too deeply, has no message.
                 std::cerr << "[lazyverilog] " << file.uri << " cannot be read with its macros"
                           << (*e.what() ? ": " : "") << e.what() << "\n";
-                file.gave_up_with = read.gave_up_with =
+                file.gave_up_with = result.gave_up_with =
                     std::make_shared<const std::string>(before.text);
             }
             for (const auto& each : graphs)
                 if (each.uri == file.uri) {
                     auto graph = std::make_shared<names::Graph>(*each.graph);
                     take_off(*graph, file.uri, before);
-                    read.graph = std::move(graph);
-                    file.graph = read.graph;
+                    result.graph = std::move(graph);
+                    file.graph = result.graph;
                     break;
                 }
         }
-        now[i] = std::make_shared<const ExpandedNames>(std::move(read));
+        now[i] = std::make_shared<const ExpandedNames>(std::move(result));
     });
     if (expand == Expand::All)
         known.clear();
@@ -1456,12 +1411,70 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
 Analyzer::ProjectNames::ProjectNames(
     std::vector<names::File> files, const std::vector<std::shared_ptr<const DocumentState>>& states,
     const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-    std::shared_ptr<const ProjectParseInputs> inputs)
+    std::shared_ptr<const ProjectParseInputs> inputs, MacroSources sources)
     : open(states.begin(), states.end()), extra(extra),
       place(std::make_shared<const std::unordered_map<std::string, size_t>>(places_of(*extra))),
-      inputs(std::move(inputs)), project(std::move(files)) {
+      inputs(std::move(inputs)), sources(std::move(sources)), project(std::move(files)) {
+    for (const auto& each : *extra)
+        indexes.push_back(each.index);
     for (const auto& state : states)
         written.push_back(document_names(*state));
+}
+
+Analyzer::ProjectNames::ProjectNames(
+    std::vector<names::File> files, const std::vector<std::shared_ptr<const DocumentState>>& states,
+    const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra, const ProjectNames& before)
+    : open(states.begin(), states.end()), extra(extra), place(before.place),
+      inputs(before.inputs), sources(before.sources), project(std::move(files), before.project) {
+    for (const auto& each : *extra)
+        indexes.push_back(each.index);
+    for (const auto& state : states)
+        written.push_back(document_names(*state));
+}
+
+bool Analyzer::ProjectNames::same_closed(
+    const std::vector<std::shared_ptr<const DocumentState>>& states,
+    const std::vector<ExtraIndexInfo>& snapshot) const {
+    std::unordered_set<std::string> buffers;
+    for (const auto& state : states)
+        buffers.insert(uri_from_path(state->normalized_path));
+    return std::ranges::equal(snapshot, indexes, [&](const auto& is, const auto& was) {
+        return is.index == was.lock() ||
+               (buffers.contains(is.uri) &&
+                place->contains(is.uri) == (is.index && is.index->names));
+    });
+}
+
+std::optional<std::vector<names::File>> Analyzer::ProjectNames::edited(
+    const std::vector<std::shared_ptr<const DocumentState>>& states,
+    const std::vector<ExtraIndexInfo>& snapshot, const MacroSources& now) const {
+    if (open.size() != states.size() || !(sources == now) || !same_closed(states, snapshot))
+        return std::nullopt;
+    std::vector<names::File> result;
+    for (size_t i = 0; i < states.size(); ++i) {
+        if (open[i].lock() == states[i])
+            continue;
+        // One that is open twice, by a link, is here as one of the two.
+        if (std::ranges::count(states, states[i]->normalized_path,
+                               &DocumentState::normalized_path) > 1)
+            return std::nullopt;
+        // The same files, and of the buffer itself the same outline.  A header that no
+        // index has is here as this buffer reads it, and so has to read the same.
+        const auto own = uri_from_path(states[i]->normalized_path);
+        if (!std::ranges::equal(*written[i], *document_names(*states[i]),
+                                [&](const names::File& then, const names::File& is) {
+                                    return then.uri == is.uri &&
+                                           (is.uri == own
+                                                ? names::same_outline(*then.graph, *is.graph)
+                                                : place->contains(is.uri) ||
+                                                      *then.graph == *is.graph);
+                                }))
+            return std::nullopt;
+        // One that has only macros is none of the files.
+        std::ranges::copy_if(*document_names(*states[i]), std::back_inserter(result),
+                             [&](const names::File& each) { return each.uri == own; });
+    }
+    return result;
 }
 
 bool Analyzer::ProjectNames::is_of(
@@ -1541,6 +1554,7 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
     if (expand == Expand::All)
         expanding.lock();
     ExpandedByUri expanded;
+    std::shared_ptr<const ProjectNames> before;
     auto sources = macro_sources(states, *extra, inputs);
     bool current = false;
     {
@@ -1548,15 +1562,33 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
         if (project_names_ && project_names_->is_of(states, extra, inputs) &&
             (expand == Expand::Known || !project_names_->lacks_macros))
             return project_names_;
+        before = project_names_;
         expanded = expanded_names_;
         current = expanded_from_ == sources;
     }
-    auto files = project_files(states, *extra, places_of(*extra));
-    for (auto& file : files)
-        std::ranges::copy(inputs->projects_listing(file.uri), std::back_inserter(file.projects));
-    names::hand_down_projects(files);
-    const bool left = expand_macros(files, states, *extra, expand, current, expanded);
-    auto names = std::make_shared<ProjectNames>(std::move(files), states, extra, inputs);
+    std::shared_ptr<ProjectNames> names;
+    bool left = false;
+    if (const auto edited = before && expand == Expand::Known
+                                ? before->edited(states, *extra, sources)
+                                : std::nullopt) {
+        auto files = before->project.files();
+        left = before->lacks_macros;
+        for (const auto& each : *edited) {
+            auto& now = files[before->project.shards()[before->project.shards_of(each.uri).front()].file];
+            now.graph = each.graph;
+            now.gave_up_with = nullptr;
+            left |= expand_macros({&now, 1}, files, states, *extra, expand, current, expanded);
+        }
+        names = std::make_shared<ProjectNames>(std::move(files), states, extra, *before);
+    } else {
+        auto files = project_files(states, *extra, places_of(*extra));
+        for (auto& file : files)
+            std::ranges::copy(inputs->projects_listing(file.uri),
+                              std::back_inserter(file.projects));
+        names::hand_down_projects(files);
+        left = expand_macros(files, files, states, *extra, expand, current, expanded);
+        names = std::make_shared<ProjectNames>(std::move(files), states, extra, inputs, sources);
+    }
     names->lacks_macros = left;
     {
         std::lock_guard<std::mutex> lock(project_names_mutex_);
@@ -3241,7 +3273,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                 reading.back().graph = std::move(graph);
             }
         }
-        expand_macros(reading, states, all_extra, Expand::All, true, expanded);
+        expand_macros(reading, reading, states, all_extra, Expand::All, true, expanded);
         std::vector<size_t> next;
         for (size_t at = 0; at < now.size(); ++at) {
             const auto i = now[at];

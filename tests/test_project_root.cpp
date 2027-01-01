@@ -926,10 +926,9 @@ TEST_CASE("every feature reads the ports of the module go-to-definition goes to"
         return params;
     };
     const auto labels = [&](int line, int col) {
-        CancellationToken token;
         std::vector<std::string> out;
         for (const auto& item :
-             CompletionEngine{}.complete(at(line, col), state, analyzer, token, DesignConfig{}).items)
+             complete(at(line, col), state, analyzer, DesignConfig{}).items)
             out.push_back(item.label);
         std::ranges::sort(out);
         return out;

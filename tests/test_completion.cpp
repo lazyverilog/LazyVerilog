@@ -62,16 +62,15 @@ static std::pair<int, int> pos_after(const std::string& text, std::string_view n
     return {line, col};
 }
 
-static CompletionList complete_at(CompletionEngine& engine, Analyzer& analyzer,
+static CompletionList complete_at(Analyzer& analyzer,
                                    const std::string& uri, int line, int col,
                                    const DesignConfig& design = {}) {
     lsTextDocumentPositionParams params;
     params.textDocument.uri.raw_uri_ = uri;
     params.position = lsPosition(line, col);
-    CancellationToken tok;
     auto state = analyzer.get_state(uri);
     REQUIRE(state != nullptr);
-    return engine.complete(params, state, analyzer, tok, design);
+    return complete(params, state, analyzer, design);
 }
 
 struct SyntheticUvmFixture {
@@ -167,24 +166,22 @@ static void configure_synthetic_uvm_index(Analyzer& analyzer, const SyntheticUvm
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 TEST_CASE("completion: keywords present in module-item context", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_kw.sv";
     analyzer.open(uri, "module top;\nendmodule\n");
 
-    auto result = complete_at(engine, analyzer, uri, 1, 0);
+    auto result = complete_at(analyzer, uri, 1, 0);
     CHECK(has_label(result, "always_ff"));
     CHECK(has_label(result, "assign"));
     CHECK_FALSE(has_label(result, "break"));
 }
 
 TEST_CASE("completion: keywords present in general identifier context", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_kw_general.sv";
     analyzer.open(uri, "");
 
-    auto result = complete_at(engine, analyzer, uri, 0, 0);
+    auto result = complete_at(analyzer, uri, 0, 0);
     CHECK(has_label(result, "module"));
     CHECK(has_label(result, "interface"));
     CHECK(has_label(result, "function"));
@@ -194,7 +191,6 @@ TEST_CASE("completion: keywords present in general identifier context", "[comple
 }
 
 TEST_CASE("completion: keywords are context-aware", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_kw_context.sv";
     const std::string text =
@@ -211,12 +207,12 @@ TEST_CASE("completion: keywords are context-aware", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto procedural = complete_at(engine, analyzer, uri, 2, 8);
+    auto procedural = complete_at(analyzer, uri, 2, 8);
     CHECK(has_label(procedural, "if"));
     CHECK(has_label(procedural, "case"));
     CHECK_FALSE(has_label(procedural, "endmodule"));
 
-    auto cls = complete_at(engine, analyzer, uri, 5, 8);
+    auto cls = complete_at(analyzer, uri, 5, 8);
     CHECK(has_label(cls, "function"));
     CHECK(has_label(cls, "constraint"));
     CHECK_FALSE(has_label(cls, "assign"));
@@ -226,7 +222,7 @@ TEST_CASE("completion: keywords are context-aware", "[completion]") {
     CHECK_FALSE(has_label(cls, "always_ff"));
     CHECK_FALSE(has_label(cls, "module"));
 
-    auto covergroup = complete_at(engine, analyzer, uri, 8, 8);
+    auto covergroup = complete_at(analyzer, uri, 8, 8);
     CHECK(has_label(covergroup, "coverpoint"));
     CHECK(has_label(covergroup, "bins"));
     CHECK_FALSE(has_label(covergroup, "assign"));
@@ -234,7 +230,6 @@ TEST_CASE("completion: keywords are context-aware", "[completion]") {
 }
 
 TEST_CASE("completion: module defined in same file appears as identifier", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_ident.sv";
     // The module m_alu is defined; cursor placed at identifier position in top
@@ -247,12 +242,11 @@ TEST_CASE("completion: module defined in same file appears as identifier", "[com
 
     auto [line, col] = pos_of(text, "\n    m\n");
     // Advance to the 'm' character
-    auto result = complete_at(engine, analyzer, uri, line + 1, 5);
+    auto result = complete_at(analyzer, uri, line + 1, 5);
     CHECK(has_label(result, "m_alu"));
 }
 
 TEST_CASE("completion: module-local variables appear as identifiers", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_local_vars.sv";
     const std::string text =
@@ -263,14 +257,13 @@ TEST_CASE("completion: module-local variables appear as identifiers", "[completi
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 20);
+    auto result = complete_at(analyzer, uri, 3, 20);
 
     CHECK(has_label(result, "data23"));
     CHECK(has_label(result, "data32"));
 }
 
 TEST_CASE("completion: identifier visibility respects lexical scope", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_scope_visibility.sv";
     const std::string text =
@@ -287,19 +280,18 @@ TEST_CASE("completion: identifier visibility respects lexical scope", "[completi
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto in_block = complete_at(engine, analyzer, uri, 7, 8);
+    auto in_block = complete_at(analyzer, uri, 7, 8);
     CHECK(has_label(in_block, "visible_top"));
     CHECK(has_label(in_block, "visible_block"));
     CHECK_FALSE(has_label(in_block, "hidden_other"));
 
-    auto after_block = complete_at(engine, analyzer, uri, 9, 4);
+    auto after_block = complete_at(analyzer, uri, 9, 4);
     CHECK(has_label(after_block, "visible_top"));
     CHECK_FALSE(has_label(after_block, "visible_block"));
     CHECK_FALSE(has_label(after_block, "hidden_other"));
 }
 
 TEST_CASE("completion: enum assignment prioritizes matching enum literals", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_enum_rhs.sv";
     const std::string text =
@@ -317,7 +309,7 @@ TEST_CASE("completion: enum assignment prioritizes matching enum literals", "[co
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 9, 16);
+    auto result = complete_at(analyzer, uri, 9, 16);
 
     REQUIRE(has_label(result, "IDLE"));
     REQUIRE(has_label(result, "TRAIN"));
@@ -330,7 +322,6 @@ TEST_CASE("completion: enum assignment prioritizes matching enum literals", "[co
 }
 
 TEST_CASE("completion: assignment prioritizes same-type signals", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_same_type_rhs.sv";
     const std::string text =
@@ -344,7 +335,7 @@ TEST_CASE("completion: assignment prioritizes same-type signals", "[completion]"
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 5, 15);
+    auto result = complete_at(analyzer, uri, 5, 15);
 
     REQUIRE(has_label(result, "r_state"));
     REQUIRE(has_label(result, "unrelated"));
@@ -352,7 +343,6 @@ TEST_CASE("completion: assignment prioritizes same-type signals", "[completion]"
 }
 
 TEST_CASE("completion: enum nonblocking assignment prioritizes matching enum literals", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_enum_nonblocking_rhs.sv";
     const std::string text =
@@ -366,7 +356,7 @@ TEST_CASE("completion: enum nonblocking assignment prioritizes matching enum lit
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 5, 17);
+    auto result = complete_at(analyzer, uri, 5, 17);
 
     REQUIRE(has_label(result, "S_IDLE"));
     REQUIRE(has_label(result, "S_BUSY"));
@@ -378,7 +368,6 @@ TEST_CASE("completion: enum nonblocking assignment prioritizes matching enum lit
 }
 
 TEST_CASE("completion: nonblocking assignment prioritizes same-type signals", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_same_type_nonblocking_rhs.sv";
     const std::string text =
@@ -392,7 +381,7 @@ TEST_CASE("completion: nonblocking assignment prioritizes same-type signals", "[
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 5, 16);
+    auto result = complete_at(analyzer, uri, 5, 16);
 
     REQUIRE(has_label(result, "r_state"));
     REQUIRE(has_label(result, "unrelated"));
@@ -402,7 +391,6 @@ TEST_CASE("completion: nonblocking assignment prioritizes same-type signals", "[
 TEST_CASE("completion: what fits an assignment comes first", "[completion]") {
     // `zz_*` sorts behind every keyword and system function: only the type puts it first.
     const auto first = [](const std::string& assignment, const std::string& more = {}) {
-        CompletionEngine engine;
         Analyzer analyzer;
         const std::string uri = "file:///tmp/completion_fitting.sv";
         const std::string before =
@@ -417,7 +405,7 @@ TEST_CASE("completion: what fits an assignment comes first", "[completion]") {
         analyzer.open(uri, before + assignment + ";\n  endfunction\nendmodule\n");
         const int line = int(std::count(before.begin(), before.end(), '\n'));
         const auto result =
-            complete_at(engine, analyzer, uri, line, 4 + int(assignment.size()));
+            complete_at(analyzer, uri, line, 4 + int(assignment.size()));
         std::vector<std::string> labels;
         auto items = result.items;
         std::ranges::sort(items, {}, [](const auto& item) { return *item.sortText; });
@@ -435,7 +423,8 @@ TEST_CASE("completion: what fits an assignment comes first", "[completion]") {
     const Labels states{"zz_a", "zz_b", "zz_next"};
     CHECK(first("state = ") == states);
     CHECK(first("state <= ") == states);
-    CHECK(first("state = zz_") == Labels{"zz_a", "zz_b", "zz_next", "zz_whole"});
+    CHECK(first("state = zz_") ==
+          Labels{"zz_a", "zz_b", "zz_next", "zz_red", "zz_blue", "zz_whole"});
     CHECK(first("list[2] = ") == states);
     CHECK(first("rec.st = ") == states);
     CHECK(first("state = flag ? ") == states);
@@ -453,7 +442,6 @@ TEST_CASE("completion: what fits an assignment comes first", "[completion]") {
 }
 
 TEST_CASE("completion: enum assignment respects typed prefix", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_enum_rhs_prefix.sv";
     const std::string text =
@@ -466,7 +454,7 @@ TEST_CASE("completion: enum assignment respects typed prefix", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 4, 18);
+    auto result = complete_at(analyzer, uri, 4, 18);
 
     CHECK(has_label(result, "TRAIN"));
     CHECK(!has_label(result, "IDLE"));
@@ -474,7 +462,6 @@ TEST_CASE("completion: enum assignment respects typed prefix", "[completion]") {
 }
 
 TEST_CASE("completion: NamedPort context suggests unconnected ports", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport.sv";
     const std::string text =
@@ -491,7 +478,7 @@ TEST_CASE("completion: NamedPort context suggests unconnected ports", "[completi
     analyzer.open(uri, text);
 
     // Line 7: "    m_fifo u0 (."  → col 16 is after the dot
-    auto result = complete_at(engine, analyzer, uri, 7, 16);
+    auto result = complete_at(analyzer, uri, 7, 16);
 
     CHECK(has_label(result, ".i_clk"));
     CHECK(has_label(result, ".i_data"));
@@ -502,7 +489,6 @@ TEST_CASE("completion: NamedPort context suggests unconnected ports", "[completi
 }
 
 TEST_CASE("completion: NamedPort filters already-connected ports", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport_filter.sv";
     const std::string text =
@@ -522,7 +508,7 @@ TEST_CASE("completion: NamedPort filters already-connected ports", "[completion]
     const std::string needle = ".i_clk(clk), .";
     auto [line, col] = pos_of(text, needle);
     // col points to start of needle; advance to after the trailing '.'
-    auto result = complete_at(engine, analyzer, uri, line, col + (int)needle.size());
+    auto result = complete_at(analyzer, uri, line, col + (int)needle.size());
 
     CHECK(!has_label(result, ".i_clk")); // already connected — must be absent
     CHECK(has_label(result, ".i_data"));
@@ -530,7 +516,6 @@ TEST_CASE("completion: NamedPort filters already-connected ports", "[completion]
 }
 
 TEST_CASE("completion: NamedPort works after previous last connection line", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_after_last_connection.sv";
 
@@ -559,7 +544,7 @@ TEST_CASE("completion: NamedPort works after previous last connection line", "[c
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 14, 9);
+    auto result = complete_at(analyzer, uri, 14, 9);
 
     CHECK(has_label(result, ".o_extra"));
     CHECK(!has_label(result, ".i_clk"));
@@ -569,7 +554,6 @@ TEST_CASE("completion: NamedPort works after previous last connection line", "[c
 }
 
 TEST_CASE("completion: NamedPort returns empty when all ports are connected", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_after_all_connected.sv";
 
@@ -595,13 +579,12 @@ TEST_CASE("completion: NamedPort returns empty when all ports are connected", "[
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 13, 9);
+    auto result = complete_at(analyzer, uri, 13, 9);
 
     CHECK(result.items.empty());
 }
 
 TEST_CASE("completion: NamedPort snippet format", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport_snippet.sv";
     const std::string text =
@@ -612,7 +595,7 @@ TEST_CASE("completion: NamedPort snippet format", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 15);
+    auto result = complete_at(analyzer, uri, 3, 15);
     const auto* item = find_item(result, ".i_clk");
     REQUIRE(item != nullptr);
     REQUIRE(item->insertText.has_value());
@@ -622,7 +605,6 @@ TEST_CASE("completion: NamedPort snippet format", "[completion]") {
 }
 
 TEST_CASE("completion: NamedPort snippet uses port name placeholder", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport_signal_match.sv";
     const std::string text =
@@ -635,7 +617,7 @@ TEST_CASE("completion: NamedPort snippet uses port name placeholder", "[completi
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 5, 15);
+    auto result = complete_at(analyzer, uri, 5, 15);
     const auto* item = find_item(result, ".i_clk");
     REQUIRE(item != nullptr);
     REQUIRE(item->insertText.has_value());
@@ -643,7 +625,6 @@ TEST_CASE("completion: NamedPort snippet uses port name placeholder", "[completi
 }
 
 TEST_CASE("completion: NamedPort excludes module parameters", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport_no_params.sv";
 
@@ -667,7 +648,7 @@ TEST_CASE("completion: NamedPort excludes module parameters", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 9, 15);
+    auto result = complete_at(analyzer, uri, 9, 15);
 
     CHECK(has_label(result, ".i_clk"));
     CHECK(has_label(result, ".o_data"));
@@ -676,7 +657,6 @@ TEST_CASE("completion: NamedPort excludes module parameters", "[completion]") {
 }
 
 TEST_CASE("completion: NamedPort insertText omits typed dot", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_namedport_textedit.sv";
     const std::string text =
@@ -688,7 +668,7 @@ TEST_CASE("completion: NamedPort insertText omits typed dot", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 15);
+    auto result = complete_at(analyzer, uri, 3, 15);
     const auto* item = find_item(result, ".i_clk");
     REQUIRE(item != nullptr);
 
@@ -705,7 +685,6 @@ TEST_CASE("completion: NamedPort insertText omits typed dot", "[completion]") {
 }
 
 TEST_CASE("completion: NamedPort uses cached project index for extra-file module", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto child_path =
@@ -727,7 +706,7 @@ TEST_CASE("completion: NamedPort uses cached project index for extra-file module
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 1, 26);
+    auto result = complete_at(analyzer, uri, 1, 26);
     CHECK(has_label(result, ".clk"));
     CHECK(has_label(result, ".done"));
 
@@ -735,7 +714,6 @@ TEST_CASE("completion: NamedPort uses cached project index for extra-file module
 }
 
 TEST_CASE("completion: Parameter context suggests params in #()", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_param.sv";
     const std::string text =
@@ -753,7 +731,7 @@ TEST_CASE("completion: Parameter context suggests params in #()", "[completion]"
     analyzer.open(uri, text);
 
     // Line 8: "    m_mem #(."  → col 13 is after the dot
-    auto result = complete_at(engine, analyzer, uri, 8, 13);
+    auto result = complete_at(analyzer, uri, 8, 13);
 
     CHECK(has_label(result, ".W_DEPTH"));
     CHECK(has_label(result, ".W_WIDTH"));
@@ -761,7 +739,6 @@ TEST_CASE("completion: Parameter context suggests params in #()", "[completion]"
 }
 
 TEST_CASE("completion: Parameter insertText omits typed dot", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_param_textedit.sv";
     const std::string text =
@@ -775,7 +752,7 @@ TEST_CASE("completion: Parameter insertText omits typed dot", "[completion]") {
 
     // Cursor is after the partially typed ".WI".  Completion clients replace
     // the word prefix ("WI") and leave the already-typed trigger dot in place.
-    auto result = complete_at(engine, analyzer, uri, 3, 15);
+    auto result = complete_at(analyzer, uri, 3, 15);
     const auto* item = find_item(result, ".WIDTH");
     REQUIRE(item != nullptr);
     REQUIRE(item->insertText.has_value());
@@ -786,7 +763,6 @@ TEST_CASE("completion: Parameter insertText omits typed dot", "[completion]") {
 }
 
 TEST_CASE("completion: Parameter shows default value in detail", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_param_detail.sv";
     const std::string text =
@@ -798,7 +774,7 @@ TEST_CASE("completion: Parameter shows default value in detail", "[completion]")
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 13);
+    auto result = complete_at(analyzer, uri, 3, 13);
     const auto* item = find_item(result, ".W_DATA");
     REQUIRE(item != nullptr);
     REQUIRE(item->detail.has_value());
@@ -806,7 +782,6 @@ TEST_CASE("completion: Parameter shows default value in detail", "[completion]")
 }
 
 TEST_CASE("completion: Macro context returns macro names", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_macro.sv";
     const std::string text =
@@ -818,7 +793,7 @@ TEST_CASE("completion: Macro context returns macro names", "[completion]") {
     analyzer.open(uri, text);
 
     // Line 3: "    logic [`"  → cursor at col 12 (after backtick)
-    auto result = complete_at(engine, analyzer, uri, 3, 12);
+    auto result = complete_at(analyzer, uri, 3, 12);
 
     CHECK(has_label(result, "MY_WIDTH"));
     CHECK(has_label(result, "MY_FUNC"));
@@ -827,7 +802,6 @@ TEST_CASE("completion: Macro context returns macro names", "[completion]") {
 }
 
 TEST_CASE("completion: Macro function-like gets snippet with params", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_macro_snip.sv";
     const std::string text =
@@ -837,7 +811,7 @@ TEST_CASE("completion: Macro function-like gets snippet with params", "[completi
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 2, 15);
+    auto result = complete_at(analyzer, uri, 2, 15);
     const auto* item = find_item(result, "CLAMP");
     REQUIRE(item != nullptr);
     REQUIRE(item->insertText.has_value());
@@ -848,7 +822,6 @@ TEST_CASE("completion: Macro function-like gets snippet with params", "[completi
 }
 
 TEST_CASE("completion: macros from extra files do not leak into unrelated files", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto extra = std::filesystem::temp_directory_path() / "completion_extra_macro.sv";
@@ -870,14 +843,13 @@ TEST_CASE("completion: macros from extra files do not leak into unrelated files"
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 2, 15);
+    auto result = complete_at(analyzer, uri, 2, 15);
 
     CHECK(has_label(result, "LOCAL_MACRO"));
     CHECK_FALSE(has_label(result, "EXTRA_UVM_STYLE_MACRO"));
 }
 
 TEST_CASE("completion: repeated visible macros are deduplicated", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto extra = std::filesystem::temp_directory_path() / "completion_duplicate_macro.sv";
@@ -900,15 +872,14 @@ TEST_CASE("completion: repeated visible macros are deduplicated", "[completion]"
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto macro_context = complete_at(engine, analyzer, uri, 2, 15);
+    auto macro_context = complete_at(analyzer, uri, 2, 15);
     CHECK(count_label(macro_context, "DUPLICATE_VISIBLE_MACRO") == 1);
 
-    auto identifier_context = complete_at(engine, analyzer, uri, 3, 4);
+    auto identifier_context = complete_at(analyzer, uri, 3, 4);
     CHECK(count_label(identifier_context, "`DUPLICATE_VISIBLE_MACRO") == 1);
 }
 
 TEST_CASE("completion: slang built-in macros are hidden", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const std::string uri = "file:///tmp/completion_builtin_macro_hidden.sv";
@@ -917,13 +888,12 @@ TEST_CASE("completion: slang built-in macros are hidden", "[completion]") {
                   "    logic a = `\n"
                   "endmodule\n");
 
-    auto without_user_define = complete_at(engine, analyzer, uri, 1, 15);
+    auto without_user_define = complete_at(analyzer, uri, 1, 15);
     CHECK_FALSE(has_label(without_user_define, "SV_COV_ERROR"));
     CHECK_FALSE(has_label(without_user_define, "`SV_COV_ERROR"));
 }
 
 TEST_CASE("completion: PackageScope context returns package symbols", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_pkgscope.sv";
     const std::string text =
@@ -937,14 +907,13 @@ TEST_CASE("completion: PackageScope context returns package symbols", "[completi
     analyzer.open(uri, text);
 
     // Line 5: "    my_pkg::"  → col 12 after '::'
-    auto result = complete_at(engine, analyzer, uri, 5, 12);
+    auto result = complete_at(analyzer, uri, 5, 12);
 
     CHECK(has_label(result, "byte_t"));
     CHECK(has_label(result, "TIMEOUT"));
 }
 
 TEST_CASE("completion: PackageScope context returns package classes", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_pkgscope_class.sv";
     const std::string text =
@@ -960,14 +929,13 @@ TEST_CASE("completion: PackageScope context returns package classes", "[completi
     analyzer.open(uri, text);
 
     auto [line, col] = pos_of(text, "uvm_pkg::");
-    auto result = complete_at(engine, analyzer, uri, line, col + (int)std::string("uvm_pkg::").size());
+    auto result = complete_at(analyzer, uri, line, col + (int)std::string("uvm_pkg::").size());
 
     CHECK(has_label(result, "uvm_object"));
     CHECK(has_label(result, "uvm_component"));
 }
 
 TEST_CASE("completion: PackageScope filters symbols by declaring package", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_pkgscope_filter.sv";
     const std::string text =
@@ -989,7 +957,7 @@ TEST_CASE("completion: PackageScope filters symbols by declaring package", "[com
     analyzer.open(uri, text);
 
     auto [line, col] = pos_of(text, "pkg_a::");
-    auto result = complete_at(engine, analyzer, uri, line,
+    auto result = complete_at(analyzer, uri, line,
                               col + (int)std::string("pkg_a::").size());
 
     CHECK(has_label(result, "a_state_t"));
@@ -1004,7 +972,6 @@ TEST_CASE("completion: PackageScope filters symbols by declaring package", "[com
 }
 
 TEST_CASE("completion: package scope survives opening package definition file", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto lib = std::filesystem::temp_directory_path() / "completion_pkg_nav_lib.sv";
@@ -1041,7 +1008,7 @@ TEST_CASE("completion: package scope survives opening package definition file", 
 
     auto [line, col] = pos_of(use_text, "nav_pkg::");
     auto before_nav =
-        complete_at(engine, analyzer, use_uri, line, col + (int)std::string("nav_pkg::").size());
+        complete_at(analyzer, use_uri, line, col + (int)std::string("nav_pkg::").size());
     CHECK(has_label(before_nav, "nav_byte_t"));
     CHECK(has_label(before_nav, "NAV_WIDTH"));
 
@@ -1051,7 +1018,7 @@ TEST_CASE("completion: package scope survives opening package definition file", 
     analyzer.open(lib_uri, lib_text);
 
     auto after_nav =
-        complete_at(engine, analyzer, use_uri, line, col + (int)std::string("nav_pkg::").size());
+        complete_at(analyzer, use_uri, line, col + (int)std::string("nav_pkg::").size());
     CHECK(has_label(after_nav, "nav_byte_t"));
     CHECK(has_label(after_nav, "NAV_WIDTH"));
 
@@ -1060,7 +1027,6 @@ TEST_CASE("completion: package scope survives opening package definition file", 
 }
 
 TEST_CASE("completion: project index shard follows live edits to extra file", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto lib = std::filesystem::temp_directory_path() / "completion_live_shard_lib.sv";
@@ -1106,7 +1072,7 @@ TEST_CASE("completion: project index shard follows live edits to extra file", "[
     analyzer.wait_for_background_index_idle();
 
     auto [line, col] = pos_of(use_text, "new_live_pkg::");
-    auto result = complete_at(engine, analyzer, use_uri, line,
+    auto result = complete_at(analyzer, use_uri, line,
                               col + (int)std::string("new_live_pkg::").size());
     CHECK(has_label(result, "NEW_VALUE"));
     CHECK_FALSE(has_label(result, "OLD_VALUE"));
@@ -1118,7 +1084,7 @@ TEST_CASE("completion: project index shard follows live edits to extra file", "[
     analyzer.change(use_uri, stale_query_text);
     analyzer.wait_for_background_index_idle();
     auto [old_line, old_col] = pos_of(stale_query_text, "old_live_pkg::");
-    auto stale_result = complete_at(engine, analyzer, use_uri, old_line,
+    auto stale_result = complete_at(analyzer, use_uri, old_line,
                                     old_col + (int)std::string("old_live_pkg::").size());
     CHECK_FALSE(has_label(stale_result, "OLD_VALUE"));
 
@@ -1133,7 +1099,6 @@ TEST_CASE("completion: repeated live edits to an extra file keep project shards 
     // snapshot.  A completion running in that window may hold the last
     // reference to the previously published snapshot, so it must keep that
     // snapshot alive for as long as it uses raw shard pointers.
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto lib = std::filesystem::temp_directory_path() / "completion_shard_lifetime_lib.sv";
@@ -1169,7 +1134,7 @@ TEST_CASE("completion: repeated live edits to an extra file keep project shards 
         analyzer.change(lib_uri,
                         "package race_pkg;\n    parameter int " + value + " = " +
                             std::to_string(i) + ";\nendpackage\n");
-        auto result = complete_at(engine, analyzer, use_uri, line, query_col);
+        auto result = complete_at(analyzer, use_uri, line, query_col);
         CHECK(has_label(result, value));
     }
 
@@ -1178,7 +1143,6 @@ TEST_CASE("completion: repeated live edits to an extra file keep project shards 
 }
 
 TEST_CASE("completion: identifier completion requires package import", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_import_filter.sv";
     const std::string text =
@@ -1200,18 +1164,18 @@ TEST_CASE("completion: identifier completion requires package import", "[complet
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto no_import = complete_at(engine, analyzer, uri, 6, 4);
+    auto no_import = complete_at(analyzer, uri, 6, 4);
     CHECK(has_label(no_import, "pkg_no_import"));
     CHECK_FALSE(has_label(no_import, "hidden_class"));
     CHECK_FALSE(has_label(no_import, "hidden_state_t"));
     CHECK_FALSE(has_label(no_import, "H_IDLE"));
 
-    auto explicit_import = complete_at(engine, analyzer, uri, 10, 4);
+    auto explicit_import = complete_at(analyzer, uri, 10, 4);
     CHECK(has_label(explicit_import, "hidden_class"));
     CHECK_FALSE(has_label(explicit_import, "hidden_state_t"));
     CHECK_FALSE(has_label(explicit_import, "H_IDLE"));
 
-    auto wildcard_import = complete_at(engine, analyzer, uri, 14, 4);
+    auto wildcard_import = complete_at(analyzer, uri, 14, 4);
     CHECK(has_label(wildcard_import, "hidden_class"));
     CHECK(has_label(wildcard_import, "hidden_state_t"));
     CHECK(has_label(wildcard_import, "H_IDLE"));
@@ -1224,7 +1188,6 @@ TEST_CASE("completion: an imported package in another open buffer is offered",
     // the *other open buffer's* shard -- generic identifier completion is
     // deliberately current-file-plus-open-buffers, so a package that is merely
     // on the .f list stays out either way (see the extra-files test below).
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const std::string pkg_uri = "file:///tmp/completion_open_pkg.sv";
@@ -1240,7 +1203,7 @@ TEST_CASE("completion: an imported package in another open buffer is offered",
                   "    \n"
                   "endmodule\n");
 
-    auto result = complete_at(engine, analyzer, uri, 2, 4);
+    auto result = complete_at(analyzer, uri, 2, 4);
 
     CHECK(has_label(result, "OPEN_PARAM"));
 }
@@ -1249,7 +1212,6 @@ TEST_CASE("completion: a design unit's import reaches its classes and subroutine
           "[completion][imports]") {
     // The import belongs to the enclosing package/module; the cursor's own
     // scope is a class or subroutine inside it.
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.open("file:///tmp/completion_probe_pkg.sv",
                   "package probe_pkg;\n"
@@ -1260,7 +1222,7 @@ TEST_CASE("completion: a design unit's import reaches its classes and subroutine
         const std::string uri = "file:///tmp/completion_probe_user.sv";
         analyzer.open(uri, text);
         const auto [line, col] = pos_after(text, "// here\n");
-        auto result = complete_at(engine, analyzer, uri, line, col + 8);
+        auto result = complete_at(analyzer, uri, line, col + 8);
         CHECK(has_label(result, "PROBE_PARAM"));
         CHECK(has_label(result, "probe_t"));
     };
@@ -1287,7 +1249,6 @@ TEST_CASE("completion: an import stays inside its design unit on a shared line",
           "[completion][imports]") {
     // Units that share a line are told apart by column, and a unit's end is
     // where the asking file spells it, not inside a macro expansion.
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.open("file:///tmp/completion_sameline_pkg.sv",
                   "package sameline_pkg;\n"
@@ -1297,7 +1258,7 @@ TEST_CASE("completion: an import stays inside its design unit on a shared line",
         const std::string uri = "file:///tmp/completion_sameline_user.sv";
         analyzer.open(uri, text);
         const auto [line, col] = pos_after(text, "/*here*/");
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         CHECK(has_label(result, "SAMELINE_PARAM") == visible);
     };
     SECTION("imported in an earlier module") {
@@ -1322,7 +1283,6 @@ TEST_CASE("completion: an un-imported package in another open buffer stays hidde
     // The other half: the gate must still filter.  Without an import statement
     // the same open-buffer package must not reach identifier completion, or the
     // fix above would just be "show everything from every open buffer".
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const std::string pkg_uri = "file:///tmp/completion_open_pkg_noimp.sv";
@@ -1337,13 +1297,12 @@ TEST_CASE("completion: an un-imported package in another open buffer stays hidde
                   "    \n"
                   "endmodule\n");
 
-    auto result = complete_at(engine, analyzer, uri, 1, 4);
+    auto result = complete_at(analyzer, uri, 1, 4);
 
     CHECK_FALSE(has_label(result, "UNIMPORTED_PARAM"));
 }
 
 TEST_CASE("completion: imports from extra files do not leak into current file", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto extra = std::filesystem::temp_directory_path() / "completion_extra_import.sv";
@@ -1368,7 +1327,7 @@ TEST_CASE("completion: imports from extra files do not leak into current file", 
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 1, 4);
+    auto result = complete_at(analyzer, uri, 1, 4);
 
     // Generic identifier completion is intentionally current-file-only on the
     // hot typing path.  The package can still be reached through explicit
@@ -1381,7 +1340,6 @@ TEST_CASE("completion: imports from extra files do not leak into current file", 
 }
 
 TEST_CASE("completion: current file listed in extra files is not duplicated", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto path = std::filesystem::temp_directory_path() / "completion_no_self_merge.sv";
@@ -1401,14 +1359,13 @@ TEST_CASE("completion: current file listed in extra files is not duplicated", "[
     const std::string uri = uri_from_path(path);
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 2, 4);
+    auto result = complete_at(analyzer, uri, 2, 4);
 
     CHECK(count_label(result, "clk") == 1);
     CHECK(count_label(result, "top_no_self_merge") == 1);
 }
 
 TEST_CASE("completion: module names are hidden in procedural context", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_module_context.sv";
     const std::string text =
@@ -1423,16 +1380,15 @@ TEST_CASE("completion: module names are hidden in procedural context", "[complet
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto module_item = complete_at(engine, analyzer, uri, 4, 4);
+    auto module_item = complete_at(analyzer, uri, 4, 4);
     CHECK(has_label(module_item, "child_for_inst"));
 
-    auto procedural = complete_at(engine, analyzer, uri, 6, 15);
+    auto procedural = complete_at(analyzer, uri, 6, 15);
     CHECK(has_label(procedural, "data"));
     CHECK_FALSE(has_label(procedural, "child_for_inst"));
 }
 
 TEST_CASE("completion: package scope works inside procedural block", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_pkgscope_procedural.sv";
     const std::string text =
@@ -1448,13 +1404,12 @@ TEST_CASE("completion: package scope works inside procedural block", "[completio
     analyzer.open(uri, text);
 
     auto [line, col] = pos_of(text, "uvm_pkg::");
-    auto result = complete_at(engine, analyzer, uri, line, col + (int)std::string("uvm_pkg::").size());
+    auto result = complete_at(analyzer, uri, line, col + (int)std::string("uvm_pkg::").size());
 
     CHECK(has_label(result, "uvm_object"));
 }
 
 TEST_CASE("completion: UVM-like package scope returns indexed symbols", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto setup = make_synthetic_uvm_fixture("uvm_pkg_scope_basic");
@@ -1470,14 +1425,13 @@ TEST_CASE("completion: UVM-like package scope returns indexed symbols", "[comple
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "        uvm_pkg::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "uvm_object"));
     CHECK(has_label(result, "uvm_component"));
 }
 
 TEST_CASE("completion: UVM-like macro prefix returns macros from included headers", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto setup = make_synthetic_uvm_fixture("uvm_macro_prefix");
@@ -1497,7 +1451,7 @@ TEST_CASE("completion: UVM-like macro prefix returns macros from included header
     // to resolve it.  Completing after a typed backtick prefix must then surface
     // those macros as ordinary macro completions, without mixing in UVM classes.
     auto [line, col] = pos_after(text, "  `uvm_");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "uvm_object_utils"));
     CHECK(has_label(result, "uvm_component_utils"));
@@ -1509,7 +1463,6 @@ TEST_CASE("completion: UVM-like macro prefix returns macros from included header
 }
 
 TEST_CASE("completion: UVM-like package scope returns expected package symbols", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto setup = make_synthetic_uvm_fixture("uvm_pkg_scope_expected");
@@ -1525,7 +1478,7 @@ TEST_CASE("completion: UVM-like package scope returns expected package symbols",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "        uvm_pkg::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "uvm_object"));
     CHECK(has_label(result, "uvm_component"));
@@ -1536,7 +1489,6 @@ TEST_CASE("completion: UVM-like package scope returns expected package symbols",
 }
 
 TEST_CASE("completion: UVM-like parameterized class scope returns static methods", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto setup = make_synthetic_uvm_fixture("uvm_config_db_static");
@@ -1556,7 +1508,7 @@ TEST_CASE("completion: UVM-like parameterized class scope returns static methods
     // completion engine should resolve the package class, ignore the concrete
     // type parameter for lookup purposes, and then return static class methods.
     auto [line, col] = pos_after(text, "        uvm_config_db#(uvm_object)::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "get"));
     CHECK(has_label(result, "set"));
@@ -1565,7 +1517,6 @@ TEST_CASE("completion: UVM-like parameterized class scope returns static methods
 }
 
 TEST_CASE("completion: parameterized class scope returns static methods", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_param_class_scope.sv";
     const std::string text =
@@ -1585,14 +1536,13 @@ TEST_CASE("completion: parameterized class scope returns static methods", "[comp
     analyzer.open(uri, text);
 
     auto [line, col] = pos_of(text, "uvm_config_db#(uvm_object)::");
-    auto result = complete_at(engine, analyzer, uri, line, col + (int)std::string("uvm_config_db#(uvm_object)::").size());
+    auto result = complete_at(analyzer, uri, line, col + (int)std::string("uvm_config_db#(uvm_object)::").size());
 
     CHECK(has_label(result, "get"));
     CHECK(has_label(result, "set"));
 }
 
 TEST_CASE("completion: MemberAccess returns class fields by type name", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member.sv";
     // MemberProvider resolves by the name to the left of '.'.
@@ -1608,14 +1558,13 @@ TEST_CASE("completion: MemberAccess returns class fields by type name", "[comple
     analyzer.open(uri, text);
 
     // Line 5: "    pkt."  → col 8 (after the dot)
-    auto result = complete_at(engine, analyzer, uri, 5, 8);
+    auto result = complete_at(analyzer, uri, 5, 8);
 
     CHECK(has_label(result, "addr"));
     CHECK(has_label(result, "data"));
 }
 
 TEST_CASE("completion: MemberAccess resolves class variable type", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_var_type.sv";
     const std::string text =
@@ -1630,7 +1579,7 @@ TEST_CASE("completion: MemberAccess resolves class variable type", "[completion]
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 7, 16);
+    auto result = complete_at(analyzer, uri, 7, 16);
 
     CHECK(has_label(result, "depth"));
     CHECK(has_label(result, "apply"));
@@ -1655,13 +1604,12 @@ static const std::string kThisSuperText =
 
 TEST_CASE("completion: super. returns the base class members, not the derived ones",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_super_handle.sv";
     analyzer.open(uri, kThisSuperText);
 
     auto [line, col] = pos_after(kThisSuperText, "        super.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "base_field"));
     CHECK(has_label(result, "base_only"));
@@ -1672,7 +1620,6 @@ TEST_CASE("completion: super. returns the base class members, not the derived on
 
 TEST_CASE("completion: this. returns the enclosing class members including inherited",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_this_handle.sv";
     std::string text = kThisSuperText;
@@ -1682,7 +1629,7 @@ TEST_CASE("completion: this. returns the enclosing class members including inher
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "        this.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "derived_field"));
     CHECK(has_label(result, "run"));
@@ -1692,7 +1639,6 @@ TEST_CASE("completion: this. returns the enclosing class members including inher
 // An out-of-body method (`function void d::build`) sits outside the class
 // declaration, but its body is still the class's scope.
 TEST_CASE("completion: this. and super. inside an out-of-body method", "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_oob_this_super.sv";
     const std::string text = "class plain_base;\n"
@@ -1712,13 +1658,13 @@ TEST_CASE("completion: this. and super. inside an out-of-body method", "[complet
     analyzer.open(uri, text);
 
     auto [tl, tc] = pos_after(text, "  this.");
-    auto with_this = complete_at(engine, analyzer, uri, tl, tc);
+    auto with_this = complete_at(analyzer, uri, tl, tc);
     CHECK(has_label(with_this, "own"));
     CHECK(has_label(with_this, "run")); // extern prototype
     CHECK(has_label(with_this, "pfield"));
 
     auto [sl, sc] = pos_after(text, "  super.");
-    auto with_super = complete_at(engine, analyzer, uri, sl, sc);
+    auto with_super = complete_at(analyzer, uri, sl, sc);
     CHECK(has_label(with_super, "pfield"));
     CHECK(has_label(with_super, "build"));
     CHECK_FALSE(has_label(with_super, "own"));
@@ -1729,7 +1675,6 @@ TEST_CASE("completion: this. and super. inside an out-of-body method", "[complet
 // A shard can only climb the bases it declares itself.
 TEST_CASE("completion: member access climbs a hierarchy split across files",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.open("file:///tmp/completion_split_root.sv",
                   "class root_c;\n  int root_field;\n  function string get_name(); endfunction\n"
@@ -1751,14 +1696,14 @@ TEST_CASE("completion: member access climbs a hierarchy split across files",
     analyzer.open(uri, text);
 
     auto [hl, hc] = pos_after(text, "    h.");
-    auto direct = complete_at(engine, analyzer, uri, hl, hc);
+    auto direct = complete_at(analyzer, uri, hl, hc);
     CHECK(has_label(direct, "mid_field"));
     CHECK(has_label(direct, "root_field"));
     CHECK(has_label(direct, "get_name"));
 
     // The handle's type is a typedef in this buffer.
     auto [al, ac] = pos_after(text, "    alias_h.");
-    auto aliased = complete_at(engine, analyzer, uri, al, ac);
+    auto aliased = complete_at(analyzer, uri, al, ac);
     CHECK(has_label(aliased, "mid_field"));
     CHECK(has_label(aliased, "root_field"));
 }
@@ -1785,7 +1730,6 @@ static const std::string kMineAgent = "package mine;\n"
 
 TEST_CASE("completion: a class extending another package's class of its name keeps its members",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_same_name_base.sv";
     std::string text = kMineAgent;
@@ -1806,13 +1750,13 @@ TEST_CASE("completion: a class extending another package's class of its name kee
     for (const std::string receiver : {"    x.", "    this."}) {
         INFO("after " << receiver);
         auto [line, col] = pos_after(text, receiver);
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         CHECK(count_label(result, "a") == 1);
         CHECK(count_label(result, "b") == 1);
         CHECK(count_label(result, "t") == 1);
     }
     auto [line, col] = pos_after(text, "    super.");
-    CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "a"));
+    CHECK(has_label(complete_at(analyzer, uri, line, col), "a"));
     if (!vend.empty())
         std::filesystem::remove(vend);
 }
@@ -1820,7 +1764,6 @@ TEST_CASE("completion: a class extending another package's class of its name kee
 // The base is the declaration `extends` names, not every class of that name.
 TEST_CASE("completion: a same-named base is the one its package qualifier picks",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_same_name_pick.sv";
     const std::string text = "package other;\nclass agent;\n  int z;\nendclass\nendpackage\n" +
@@ -1834,7 +1777,7 @@ TEST_CASE("completion: a same-named base is the one its package qualifier picks"
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "    h.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     CHECK(has_label(result, "a"));
     CHECK(has_label(result, "b"));
     CHECK(has_label(result, "c"));
@@ -1845,7 +1788,6 @@ TEST_CASE("completion: a same-named base is the one its package qualifier picks"
 // class of that name still counts, as it did before.
 TEST_CASE("completion: an imported base two packages of the file declare keeps its members",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_imported_base.sv";
     const std::string text = "package pa;\nclass cfg;\n  int in_a;\nendclass\nendpackage\n"
@@ -1857,14 +1799,13 @@ TEST_CASE("completion: an imported base two packages of the file declare keeps i
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "    this.");
-    CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "in_b"));
+    CHECK(has_label(complete_at(analyzer, uri, line, col), "in_b"));
 }
 
 // The usual UVM layout: `mine::agent` extends `vend::agent`, which extends a
 // class of a third package.  Every level counts, wherever it is declared.
 TEST_CASE("completion: members from above a same-named base come from other files too",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string root = "package r;\nclass root;\n  int rr;\nendclass\nendpackage\n";
     const std::string vend = "package vend;\nclass agent extends r::root;\n  int a;\nendclass\n"
@@ -1924,7 +1865,7 @@ TEST_CASE("completion: members from above a same-named base come from other file
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, at);
-    const auto result = complete_at(engine, analyzer, uri, line, col);
+    const auto result = complete_at(analyzer, uri, line, col);
     CHECK(count_label(result, "rr") == 1);
     CHECK(count_label(result, "a") == 1);
     // `super.` reaches past the class's own members, though its base has its name.
@@ -1937,7 +1878,6 @@ TEST_CASE("completion: members from above a same-named base come from other file
 
 TEST_CASE("completion: an unqualified base is the one of its own package", "[completion][handle]") {
     // `vend::agent extends base_c`: vend's, not the other package's.
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.open("file:///tmp/completion_own_base_a.sv",
                   "package other;\nclass base_c;\n  int z;\nendclass\nendpackage\n");
@@ -1948,7 +1888,7 @@ TEST_CASE("completion: an unqualified base is the one of its own package", "[com
     const std::string uri = "file:///tmp/completion_own_base_m.sv";
     analyzer.open(uri, kMineAgent);
     auto [line, col] = pos_after(kMineAgent, "    x.");
-    const auto result = complete_at(engine, analyzer, uri, line, col);
+    const auto result = complete_at(analyzer, uri, line, col);
     for (const char* name : {"tt", "vb", "a", "b", "t"}) {
         INFO(name);
         CHECK(has_label(result, name));
@@ -1962,7 +1902,6 @@ TEST_CASE("completion: a handle inherited from a same-named base, after this. an
     for (const bool same_file : {true, false})
         for (const std::string receiver : {"this.cfg.", "super.cfg.", "cfg.", "x.cfg."}) {
             INFO(receiver << " one file: " << same_file);
-            CompletionEngine engine;
             Analyzer analyzer;
             const std::string uri = "file:///tmp/completion_inherited_cfg.sv";
             std::string text = "package mine;\nclass agent extends vend::agent;\n  int b;\n"
@@ -1974,7 +1913,7 @@ TEST_CASE("completion: a handle inherited from a same-named base, after this. an
                 analyzer.open("file:///tmp/completion_inherited_cfg_v.sv", vend);
             analyzer.open(uri, text);
             auto [line, col] = pos_after(text, "    " + receiver);
-            const auto result = complete_at(engine, analyzer, uri, line, col);
+            const auto result = complete_at(analyzer, uri, line, col);
             CHECK(has_label(result, "k"));
             CHECK_FALSE(has_label(result, "a"));
         }
@@ -1982,7 +1921,6 @@ TEST_CASE("completion: a handle inherited from a same-named base, after this. an
 
 // The base an unqualified name means: an import counts before the file level.
 TEST_CASE("completion: a base class is looked up scope by scope", "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string pa = "package pa;\nclass cfg;\n  int a;\nendclass\nendpackage\n";
     const std::string z = "class cfg;\n  int z;\nendclass\n";
@@ -2026,7 +1964,7 @@ TEST_CASE("completion: a base class is looked up scope by scope", "[completion][
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "    x.");
-    const auto result = complete_at(engine, analyzer, uri, line, col);
+    const auto result = complete_at(analyzer, uri, line, col);
     CHECK(has_label(result, "a"));
     CHECK(has_label(result, "b"));
     CHECK(has_label(result, "t"));
@@ -2036,7 +1974,6 @@ TEST_CASE("completion: a base class is looked up scope by scope", "[completion][
 
 TEST_CASE("completion: a base at file level is found from inside a package",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     std::string text;
     SECTION("$unit:: past the package's own class of that name") {
@@ -2060,7 +1997,7 @@ TEST_CASE("completion: a base at file level is found from inside a package",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "    x.");
-    const auto result = complete_at(engine, analyzer, uri, line, col);
+    const auto result = complete_at(analyzer, uri, line, col);
     CHECK(has_label(result, "k"));
     CHECK(has_label(result, "a"));
     CHECK(has_label(result, "b"));
@@ -2086,7 +2023,6 @@ TEST_CASE("completion: a base whose qualifier only passes it on keeps its member
     }
     text += "  int b;\n  task t(d x);\n    x.\n  endtask\nendclass\nendpackage\n";
 
-    CompletionEngine engine;
     Analyzer analyzer;
     const auto file = write_temp_sv_file("completion_passed_on.sv", text);
     analyzer.set_extra_files({file.string()});
@@ -2096,7 +2032,7 @@ TEST_CASE("completion: a base whose qualifier only passes it on keeps its member
     analyzer.wait_for_background_index_idle();
 
     auto [line, col] = pos_after(text, "    x.");
-    const auto result = complete_at(engine, analyzer, uri, line, col);
+    const auto result = complete_at(analyzer, uri, line, col);
     CHECK(count_label(result, "a") == 1);
     CHECK(count_label(result, "b") == 1);
     CHECK(count_label(result, "t") == 1);
@@ -2113,7 +2049,6 @@ TEST_CASE("completion: a hop after this. or super. that is no handle offers noth
     const auto expect_nothing = [&](const std::string& base, const std::string& text,
                                     const std::string& typed) {
         INFO("after " << typed << (base.empty() ? ", one file" : ", two files"));
-        CompletionEngine engine;
         Analyzer analyzer;
         std::vector<std::filesystem::path> files;
         const auto list = [&](const std::string& name, const std::string& code) {
@@ -2131,7 +2066,7 @@ TEST_CASE("completion: a hop after this. or super. that is no handle offers noth
         analyzer.open(uri, text);
         analyzer.wait_for_background_index_idle();
         auto [line, col] = pos_after(text, typed);
-        const auto result = complete_at(engine, analyzer, uri, line, col);
+        const auto result = complete_at(analyzer, uri, line, col);
         CHECK(result.items.empty());
         for (const auto& file : files)
             std::filesystem::remove(file);
@@ -2165,7 +2100,6 @@ namespace {
 /// @p files.
 CompletionList complete_in_project(const std::vector<std::string>& files, const std::string& asked,
                                    const std::string& typed) {
-    CompletionEngine engine;
     Analyzer analyzer;
     std::vector<std::string> paths;
     for (const auto& code : files)
@@ -2181,7 +2115,7 @@ CompletionList complete_in_project(const std::vector<std::string>& files, const 
     analyzer.open(uri, asked);
     analyzer.wait_for_background_index_idle();
     auto [line, col] = pos_after(asked, typed);
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     for (const auto& path : paths)
         std::filesystem::remove(path);
     return result;
@@ -2255,7 +2189,6 @@ TEST_CASE("completion: an explicit import counts before a wildcard in another fi
 
 // Broken code, not a reason to recurse for ever.
 TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_base_cycle.sv";
     std::string text;
@@ -2283,7 +2216,7 @@ TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "    h.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     CHECK(count_label(result, "one") == 1);
     CHECK(count_label(result, "two") == 1);
 }
@@ -2312,7 +2245,6 @@ TEST_CASE("completion: a split hierarchy climbs the asking project's same-name c
                             .string());
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_project_index_publish_debounce_ms(0);
     analyzer.set_extra_files(files);
@@ -2324,7 +2256,7 @@ TEST_CASE("completion: a split hierarchy climbs the asking project's same-name c
     for (const std::string chip : {"a", "b"}) {
         const auto uri = uri_from_path(write("chip_" + chip + "/user.sv", text));
         analyzer.open(uri, text);
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         INFO("asking from chip_" << chip);
         CHECK(has_label(result, chip + "_field"));
         CHECK_FALSE(has_label(result, (chip == "a" ? "b" : "a") + std::string("_field")));
@@ -2351,7 +2283,6 @@ static lsTextDocumentPositionParams completion_params_after(const std::string& u
 
 TEST_CASE("completion: a member access typed just now waits for its parse",
           "[completion][handle]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_edit_in_flight.sv";
     const std::string before = "class item_c;\n  int max_len;\nendclass\n"
@@ -2375,8 +2306,7 @@ TEST_CASE("completion: a member access typed just now waits for its parse",
     CHECK(state->tree != nullptr);
     CHECK(state->text == after);
 
-    CancellationToken tok;
-    auto result = engine.complete(params, state, analyzer, tok, DesignConfig{});
+    auto result = complete(params, state, analyzer, DesignConfig{});
     CHECK(has_label(result, "max_len"));
     CHECK_FALSE(has_label(result, "module"));
 }
@@ -2424,7 +2354,6 @@ TEST_CASE("completion: an edit whose parse is late answers from the current text
 }
 
 TEST_CASE("completion: MemberAccess resolves typedef struct variable type", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_struct_var_type.sv";
     const std::string text =
@@ -2438,14 +2367,13 @@ TEST_CASE("completion: MemberAccess resolves typedef struct variable type", "[co
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 6, 16);
+    auto result = complete_at(analyzer, uri, 6, 16);
 
     CHECK(has_label(result, "addr"));
     CHECK(has_label(result, "valid"));
 }
 
 TEST_CASE("completion: MemberAccess includes inherited class members", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_inherited.sv";
     const std::string text =
@@ -2463,7 +2391,7 @@ TEST_CASE("completion: MemberAccess includes inherited class members", "[complet
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 10, 16);
+    auto result = complete_at(analyzer, uri, 10, 16);
     CHECK(has_label(result, "base_depth"));
     CHECK(has_label(result, "base_apply"));
     CHECK(has_label(result, "child_depth"));
@@ -2471,7 +2399,6 @@ TEST_CASE("completion: MemberAccess includes inherited class members", "[complet
 
 TEST_CASE("completion: MemberAccess inherits through a qualified parameterized base",
           "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_inherited_qualified.sv";
     // The `extends` clause is indexed verbatim, so a package qualifier and
@@ -2491,14 +2418,13 @@ TEST_CASE("completion: MemberAccess inherits through a qualified parameterized b
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 10, 16);
+    auto result = complete_at(analyzer, uri, 10, 16);
     CHECK(has_label(result, "base_depth"));
     CHECK(has_label(result, "child_depth"));
 }
 
 TEST_CASE("completion: MemberAccess resolves a package-qualified declared type",
           "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_qualified_decl.sv";
     // The qualifier sits on the variable declaration rather than on an
@@ -2515,12 +2441,11 @@ TEST_CASE("completion: MemberAccess resolves a package-qualified declared type",
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 7, 16);
+    auto result = complete_at(analyzer, uri, 7, 16);
     CHECK(has_label(result, "base_depth"));
 }
 
 TEST_CASE("completion: MemberAccess includes interface signals and modports", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_interface.sv";
     const std::string text =
@@ -2535,7 +2460,7 @@ TEST_CASE("completion: MemberAccess includes interface signals and modports", "[
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 7, 16);
+    auto result = complete_at(analyzer, uri, 7, 16);
     CHECK(has_label(result, "valid"));
     CHECK(has_label(result, "ready"));
     CHECK(has_label(result, "master"));
@@ -2550,7 +2475,6 @@ TEST_CASE("completion: MemberAccess resolves a virtual-interface class field",
     // from within one of the class's own methods to resolve at all -- the
     // same shape as a UVM component reading a virtual interface out of
     // uvm_config_db and then accessing it from a later method.
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_virtual_iface_field.sv";
     const std::string text =
@@ -2566,7 +2490,7 @@ TEST_CASE("completion: MemberAccess resolves a virtual-interface class field",
         "endclass\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 7, 12);
+    auto result = complete_at(analyzer, uri, 7, 12);
     CHECK(has_label(result, "valid"));
     CHECK(has_label(result, "ready"));
 }
@@ -2584,7 +2508,6 @@ TEST_CASE("completion: clocking block and its clockvars through a closed interfa
                                           "    input  ready;\n"
                                           "  endclocking\n"
                                           "endinterface\n");
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({iface.string()});
     analyzer.wait_for_background_index_idle();
@@ -2601,13 +2524,13 @@ TEST_CASE("completion: clocking block and its clockvars through a closed interfa
     };
     const std::string uri = "file:///tmp/completion_clocking_user.sv";
     analyzer.open(uri, user("vif."));
-    auto members = complete_at(engine, analyzer, uri, 3, 8);
+    auto members = complete_at(analyzer, uri, 3, 8);
     CHECK(has_label(members, "drv_cb"));
     CHECK(has_label(members, "valid"));
 
     const std::string uri2 = "file:///tmp/completion_clocking_user2.sv";
     analyzer.open(uri2, user("vif.drv_cb."));
-    auto clockvars = complete_at(engine, analyzer, uri2, 3, 15);
+    auto clockvars = complete_at(analyzer, uri2, 3, 15);
     CHECK(has_label(clockvars, "ready"));
     CHECK(has_label(clockvars, "valid"));
     CHECK_FALSE(has_label(clockvars, "drv_cb"));
@@ -2616,7 +2539,6 @@ TEST_CASE("completion: clocking block and its clockvars through a closed interfa
 }
 
 TEST_CASE("completion: EventControl suggests local signals", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_event_control.sv";
     const std::string text =
@@ -2627,20 +2549,19 @@ TEST_CASE("completion: EventControl suggests local signals", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 24);
+    auto result = complete_at(analyzer, uri, 3, 24);
 
     CHECK(has_label(result, "clk"));
     CHECK(has_label(result, "rst_n"));
 }
 
 TEST_CASE("completion: a parenthesis in a comment closes no event control", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_event_control_comment.sv";
     // $display is offered where any name may stand, and not in an event control.
     const auto offers_display = [&](const std::string& line) {
         analyzer.open(uri, "module top;\n    logic clk;\n" + line + "\nendmodule\n");
-        const auto result = complete_at(engine, analyzer, uri, 2, int(line.size()));
+        const auto result = complete_at(analyzer, uri, 2, int(line.size()));
         CHECK(has_label(result, "clk"));
         return has_label(result, "$display");
     };
@@ -2652,7 +2573,6 @@ TEST_CASE("completion: a parenthesis in a comment closes no event control", "[co
 }
 
 TEST_CASE("completion: NewExpression suggests classes", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_new_expr.sv";
     const std::string text =
@@ -2665,7 +2585,7 @@ TEST_CASE("completion: NewExpression suggests classes", "[completion]") {
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 4, 36);
+    auto result = complete_at(analyzer, uri, 4, 36);
 
     CHECK(has_label(result, "pkt_cfg"));
 }
@@ -2685,7 +2605,6 @@ TEST_CASE("completion: extends offers a base class from a closed project file", 
         out << "class lib_base_cfg;\n    int depth;\nendclass\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({base_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2695,7 +2614,7 @@ TEST_CASE("completion: extends offers a base class from a closed project file", 
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "extends lib_base_cfg");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "lib_base_cfg"));
 
@@ -2703,7 +2622,6 @@ TEST_CASE("completion: extends offers a base class from a closed project file", 
 }
 
 TEST_CASE("completion: extends still offers a base class from the same file", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_extends_local.sv";
     const std::string text =
@@ -2715,7 +2633,7 @@ TEST_CASE("completion: extends still offers a base class from the same file", "[
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "extends local_base");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "local_base"));
 }
@@ -2732,7 +2650,6 @@ TEST_CASE("completion: extends offers neither modules nor keywords", "[completio
                "class ext_only_cfg;\nendclass\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({extra_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2742,7 +2659,7 @@ TEST_CASE("completion: extends offers neither modules nor keywords", "[completio
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "extends ");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "ext_only_cfg"));
     CHECK_FALSE(has_label(result, "m_extends_adder"));
@@ -2762,7 +2679,6 @@ TEST_CASE("completion: implements offers an interface class from a closed projec
                "endclass\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({proto_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2772,7 +2688,7 @@ TEST_CASE("completion: implements offers an interface class from a closed projec
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "implements lib_proto_if");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "lib_proto_if"));
 
@@ -2796,7 +2712,6 @@ TEST_CASE("completion: a qualified extends base still resolves through package s
                "endpackage\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({pkg_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2806,7 +2721,7 @@ TEST_CASE("completion: a qualified extends base still resolves through package s
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "extends base_cfg_pkg::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "pkg_base_cfg"));
 
@@ -2814,12 +2729,11 @@ TEST_CASE("completion: a qualified extends base still resolves through package s
 }
 
 TEST_CASE("completion: snippet items included in identifier context", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_snippet.sv";
     analyzer.open(uri, "module top;\n    al\nendmodule\n");
 
-    auto result = complete_at(engine, analyzer, uri, 1, 6);
+    auto result = complete_at(analyzer, uri, 1, 6);
 
     // Structural snippets should appear
     CHECK(has_label(result, "always_ff"));
@@ -2827,13 +2741,12 @@ TEST_CASE("completion: snippet items included in identifier context", "[completi
 }
 
 TEST_CASE("completion: degradation never returns empty for identifier context", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_degrade.sv";
     // Malformed file — should still return keywords
     analyzer.open(uri, "xyzzy blorp (\n");
 
-    auto result = complete_at(engine, analyzer, uri, 0, 0);
+    auto result = complete_at(analyzer, uri, 0, 0);
     CHECK(!result.items.empty());
 }
 
@@ -2845,7 +2758,6 @@ TEST_CASE("completion: generic identifier completion avoids extra-file modules",
         out << "module m_extra_adder(input logic i_a);\nendmodule\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({extra_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2859,7 +2771,7 @@ TEST_CASE("completion: generic identifier completion avoids extra-file modules",
         "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 3, 5);
+    auto result = complete_at(analyzer, uri, 3, 5);
 
     // Generic identifier completion should stay local.  Extra-file modules are
     // used by narrower project-wide contexts such as named-port completion, not
@@ -2878,7 +2790,6 @@ TEST_CASE("completion: `include offers svh from extra files", "[completion]") {
         out << "// header\n";
     }
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({header_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -2889,7 +2800,7 @@ TEST_CASE("completion: `include offers svh from extra files", "[completion]") {
     analyzer.open(uri, text);
 
     // Line 2: "`include \""  → col 10 (after the quote)
-    auto result = complete_at(engine, analyzer, uri, 2, 10);
+    auto result = complete_at(analyzer, uri, 2, 10);
 
     CHECK(has_label(result, "my_params.svh"));
     // .sv files should NOT appear (only .svh/.vh)
@@ -2908,7 +2819,6 @@ TEST_CASE("completion: `include offers the filelist's own header extensions",
     for (const auto& path : {custom, standard})
         std::ofstream(path) << "// header\n";
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({custom.string(), standard.string()});
     analyzer.wait_for_background_index_idle();
@@ -2916,13 +2826,13 @@ TEST_CASE("completion: `include offers the filelist's own header extensions",
     const std::string uri = "file:///tmp/completion_header_ext.sv";
     analyzer.open(uri, "module top;\nendmodule\n`include \"\n");
 
-    const auto defaults = complete_at(engine, analyzer, uri, 2, 10);
+    const auto defaults = complete_at(analyzer, uri, 2, 10);
     CHECK(has_label(defaults, "defs.svh"));
     CHECK_FALSE(has_label(defaults, "regs.vinc"));
 
     DesignConfig design;
     design.header_extensions = {".vinc"};
-    const auto configured = complete_at(engine, analyzer, uri, 2, 10, design);
+    const auto configured = complete_at(analyzer, uri, 2, 10, design);
     CHECK(has_label(configured, "regs.vinc"));
     CHECK_FALSE(has_label(configured, "defs.svh"));
 
@@ -2954,7 +2864,6 @@ endpackage
 
 TEST_CASE("completion: inherited members come from a base class in an imported package",
           "[completion][class]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const auto pkg_path =
         write_temp_sv_file("lazyverilog_completion_pkg_class_lib.sv", kPackageClassLibraryFixture);
@@ -2973,7 +2882,7 @@ TEST_CASE("completion: inherited members come from a base class in an imported p
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "drv.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "own_field"));
     // The base class is declared in the package file, so it is only reachable
@@ -2987,7 +2896,6 @@ TEST_CASE("completion: inherited members come from a base class in an imported p
 
 TEST_CASE("completion: a subroutine argument typed by a package class offers its members",
           "[completion][class]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const auto pkg_path =
         write_temp_sv_file("lazyverilog_completion_pkg_class_arg.sv", kPackageClassLibraryFixture);
@@ -3004,7 +2912,7 @@ TEST_CASE("completion: a subroutine argument typed by a package class offers its
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "arg_phase.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "inline_method"));
     CHECK(has_label(result, "raise_objection"));
@@ -3014,7 +2922,6 @@ TEST_CASE("completion: a subroutine argument typed by a package class offers its
 
 TEST_CASE("completion: an inherited field resolves its own declared type",
           "[completion][class]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const auto pkg_path =
         write_temp_sv_file("lazyverilog_completion_pkg_class_field.sv", kPackageClassLibraryFixture);
@@ -3033,7 +2940,7 @@ TEST_CASE("completion: an inherited field resolves its own declared type",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "port_handle.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "inline_method"));
     CHECK(has_label(result, "raise_objection"));
@@ -3043,7 +2950,6 @@ TEST_CASE("completion: an inherited field resolves its own declared type",
 
 TEST_CASE("completion: member access inside a macro argument keeps its context",
           "[completion][macro]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const std::string uri = "file:///tmp/completion_macro_arg_member.sv";
@@ -3059,7 +2965,7 @@ TEST_CASE("completion: member access inside a macro argument keeps its context",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "it.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "addr"));
     CHECK(has_label(result, "data"));
@@ -3068,7 +2974,6 @@ TEST_CASE("completion: member access inside a macro argument keeps its context",
 }
 
 TEST_CASE("completion: a macro-generated typedef works as a scope", "[completion][macro]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const std::string uri = "file:///tmp/completion_macro_typedef_scope.sv";
@@ -3090,7 +2995,7 @@ TEST_CASE("completion: a macro-generated typedef works as a scope", "[completion
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "my_item::type_id::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "create"));
     CHECK(has_label(result, "set_override"));
@@ -3111,7 +3016,6 @@ TEST_CASE("completion: a class-scoped typedef in a closed file works as a scope"
                                              "    endclass\n"
                                              "endpackage\n");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({pkg_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -3126,7 +3030,7 @@ TEST_CASE("completion: a class-scoped typedef in a closed file works as a scope"
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "my_item::type_id::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "create"));
     CHECK(has_label(result, "set_override"));
@@ -3156,7 +3060,6 @@ TEST_CASE("completion: a class-scoped typedef resolves under its own qualifier",
                                              "    endclass\n"
                                              "endpackage\n");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_extra_files({pkg_path.string()});
     analyzer.wait_for_background_index_idle();
@@ -3169,7 +3072,7 @@ TEST_CASE("completion: a class-scoped typedef resolves under its own qualifier",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "item_b::type_id::");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "from_b"));
     CHECK_FALSE(has_label(result, "from_a"));
@@ -3179,7 +3082,6 @@ TEST_CASE("completion: a class-scoped typedef resolves under its own qualifier",
 
 TEST_CASE("completion: class scope offers typedefs declared in the class body",
           "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const auto header = write_temp_sv_file("completion_class_typedef_macros.svh",
                                            "`define CT_UTILS(T) \\\n"
@@ -3203,7 +3105,7 @@ TEST_CASE("completion: class scope offers typedefs declared in the class body",
                              "endmodule\n";
     analyzer.open(uri, text);
 
-    auto result = complete_at(engine, analyzer, uri, 6,
+    auto result = complete_at(analyzer, uri, 6,
                               (int)std::string("    initial handle = item_c::").size());
     CHECK(has_label(result, "get_type"));
     const auto* type_id = find_item(result, "type_id");
@@ -3213,7 +3115,6 @@ TEST_CASE("completion: class scope offers typedefs declared in the class body",
 }
 
 TEST_CASE("completion: MemberAccess follows a nested struct chain", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_nested_struct.sv";
     const std::string text =
@@ -3236,7 +3137,7 @@ TEST_CASE("completion: MemberAccess follows a nested struct chain", "[completion
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "reg2hw.ctrl.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "parity_en"));
     CHECK(has_label(result, "nco"));
@@ -3246,7 +3147,6 @@ TEST_CASE("completion: MemberAccess follows a nested struct chain", "[completion
 }
 
 TEST_CASE("completion: MemberAccess follows a three-deep struct chain", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_nested_struct_deep.sv";
     const std::string text =
@@ -3267,7 +3167,7 @@ TEST_CASE("completion: MemberAccess follows a three-deep struct chain", "[comple
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "reg2hw.ctrl.parity_en.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "q"));
     CHECK(has_label(result, "qe"));
@@ -3275,7 +3175,6 @@ TEST_CASE("completion: MemberAccess follows a three-deep struct chain", "[comple
 }
 
 TEST_CASE("completion: MemberAccess chain starts after a package qualifier", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_nested_qualified.sv";
     // `cfg_pkg::outer_cfg` is a scope qualification followed by a declared
@@ -3298,14 +3197,13 @@ TEST_CASE("completion: MemberAccess chain starts after a package qualifier", "[c
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "cfg.inner.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     CHECK(has_label(result, "inner_depth"));
     CHECK_FALSE(has_label(result, "inner"));
 }
 
 TEST_CASE("completion: MemberAccess chain with an unresolvable hop stays empty", "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string uri = "file:///tmp/completion_member_nested_unknown.sv";
     const std::string text =
@@ -3322,7 +3220,7 @@ TEST_CASE("completion: MemberAccess chain with an unresolvable hop stays empty",
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "cfg.nosuch.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     // Degrade to nothing rather than offering the receiver's own fields.
     CHECK_FALSE(has_label(result, "inner"));
@@ -3337,7 +3235,6 @@ TEST_CASE("completion: MemberAccess chain with an unresolvable hop stays empty",
 // declared in the file itself.
 TEST_CASE("completion: member access survives an include above the first declaration",
           "[completion]") {
-    CompletionEngine engine;
     Analyzer analyzer;
 
     const auto dir = std::filesystem::temp_directory_path() / "lazyverilog-completion-include";
@@ -3367,7 +3264,7 @@ TEST_CASE("completion: member access survives an include above the first declara
     analyzer.open(uri, text);
 
     auto [line, col] = pos_after(text, "sm.");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
 
     // The struct declared in this very file must complete even though the file
     // opens with an include that carries declarations of its own.
@@ -3428,14 +3325,13 @@ TEST_CASE("completion: a bare identifier in a method offers inherited members",
         tree.write("root.sv", "class root_c;\n  int root_field;\n"
                               "  function string get_name(); endfunction\nendclass\n"),
         tree.write("mid.sv", "class mid_c extends root_c;\n  int mid_field;\nendclass\n")};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
     const auto uri = uri_from_path(tree.write("user.sv", kSplitUser));
     analyzer.open(uri, kSplitUser);
 
     auto [line, col] = pos_after(kSplitUser, "  int local_v;\n  ");
-    auto all = complete_at(engine, analyzer, uri, line, col);
+    auto all = complete_at(analyzer, uri, line, col);
     for (const char* name : {"own_field", "local_v", "mid_field", "root_field", "get_name"})
         CHECK(has_label(all, name));
     // Own names and locals first, then each base level, nearest first.
@@ -3451,7 +3347,7 @@ TEST_CASE("completion: a bare identifier in a method offers inherited members",
     analyzer.enqueue_parse(uri, typed);
     REQUIRE(analyzer.get_state(uri)->tree == nullptr);
     auto [tl, tc] = pos_after(typed, "  get_n");
-    auto partial = complete_at(engine, analyzer, uri, tl, tc);
+    auto partial = complete_at(analyzer, uri, tl, tc);
     analyzer.set_parse_paused(false);
     CHECK(has_label(partial, "get_name"));
 }
@@ -3468,7 +3364,6 @@ TEST_CASE("completion: a bare identifier climbs through a specialization typedef
         tree.write("pa.sv", "package pa;\n  class pbase #(type T = int);\n"
                             "    int pkg_field;\n  endclass\n"
                             "  typedef pbase #(int) pbase_t;\nendpackage\n")};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
     const auto ask = [&](const std::string& file, const std::string& base) {
@@ -3477,7 +3372,7 @@ TEST_CASE("completion: a bare identifier climbs through a specialization typedef
         const auto uri = uri_from_path(tree.write(file, text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "  int local_v;\n  ");
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         analyzer.close(uri);
         return result;
     };
@@ -3509,7 +3404,7 @@ TEST_CASE("completion: a bare identifier climbs through a specialization typedef
         const auto uri = uri_from_path(tree.write("user_live.sv", text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "  int local_v;\n  ");
-        CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "live_field"));
+        CHECK(has_label(complete_at(analyzer, uri, line, col), "live_field"));
     }
 }
 
@@ -3525,14 +3420,13 @@ TEST_CASE("completion: a bare identifier climbs the asking project's same-name b
                                                                     ";\n  int " + chip +
                                                                     "_field;\nendclass\n"));
     }
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
     auto [line, col] = pos_after(kSplitUser, "  int local_v;\n  ");
     for (const std::string chip : {"a", "b"}) {
         const auto uri = uri_from_path(tree.write("chip_" + chip + "/user.sv", kSplitUser));
         analyzer.open(uri, kSplitUser);
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         INFO("asking from chip_" << chip);
         CHECK(has_label(result, chip + "_field"));
         CHECK_FALSE(has_label(result, (chip == "a" ? "b" : "a") + std::string("_field")));
@@ -3542,7 +3436,6 @@ TEST_CASE("completion: a bare identifier climbs the asking project's same-name b
 
 TEST_CASE("completion: an inherited handle typed by a base parameter takes the actual",
           "[completion][inherited]") {
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.open("file:///tmp/completion_param_base.sv",
                   "class drv_base #(type REQ = int, type RSP = REQ);\n"
@@ -3558,7 +3451,7 @@ TEST_CASE("completion: an inherited handle typed by a base parameter takes the a
                                  "  endfunction\nendclass\n";
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "    " + receiver);
-        return complete_at(engine, analyzer, uri, line, col);
+        return complete_at(analyzer, uri, line, col);
     };
     // Positional: REQ is item_c, and RSP's default `REQ` follows it.
     CHECK(has_label(complete_in("file:///tmp/completion_param_pos.sv",
@@ -3586,7 +3479,7 @@ TEST_CASE("completion: an inherited handle typed by a base parameter takes the a
         const std::string uri = "file:///tmp/completion_param_fwd_" + param + ".sv";
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "    req.");
-        CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "addr"));
+        CHECK(has_label(complete_at(analyzer, uri, line, col), "addr"));
     }
 }
 
@@ -3608,7 +3501,6 @@ TEST_CASE("completion: a type parameter follows the forwarding chain across file
         tree.write("agent/my_item.sv", "class my_item;\n  int addr;\nendclass\n"
                                        "class my_cfg;\n  int cfg_f;\nendclass\n"),
         tree.write("agent/my_pkg.sv", "typedef dv_base_driver #(my_item, my_cfg) base_t;\n")};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3619,7 +3511,7 @@ TEST_CASE("completion: a type parameter follows the forwarding chain across file
         const auto uri = uri_from_path(tree.write("agent/d" + std::to_string(n++) + ".sv", text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "    " + receiver);
-        return complete_at(engine, analyzer, uri, line, col);
+        return complete_at(analyzer, uri, line, col);
     };
     // Two steps: ITEM_T is my_item, REQ is ITEM_T; RSP via RSP_ITEM_T's default.
     const std::string two = "class d extends dv_base_driver #(my_item, my_cfg);\n";
@@ -3648,7 +3540,6 @@ TEST_CASE("completion: a package-qualified base picks that package's typedef",
                              "  typedef drv_base #(req_c) base_t;\nendpackage\n"),
         tree.write("b/p.sv", "package pb;\n  class rsp_c;\n    int rsp_field;\n  endclass\n"
                              "  typedef drv_base #(rsp_c) base_t;\nendpackage\n")};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3660,7 +3551,7 @@ TEST_CASE("completion: a package-qualified base picks that package's typedef",
         const auto uri = uri_from_path(tree.write("b/ask" + std::to_string(n++) + ".sv", text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "    req.");
-        return complete_at(engine, analyzer, uri, line, col);
+        return complete_at(analyzer, uri, line, col);
     };
     auto qualified = complete_in("pa::base_t");
     CHECK(has_label(qualified, "req_field"));
@@ -3686,7 +3577,6 @@ TEST_CASE("completion: a parameter is handed down a long chain of bases",
         files.push_back(tree.write("fwd" + std::to_string(i) + ".sv",
                                    "class fwd" + std::to_string(i) + " #(type T = int) extends fwd" +
                                        std::to_string(i - 1) + " #(T);\nendclass\n"));
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3697,7 +3587,7 @@ TEST_CASE("completion: a parameter is handed down a long chain of bases",
         const auto uri = uri_from_path(tree.write("ask" + std::to_string(n++) + ".sv", text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "    req.");
-        return complete_at(engine, analyzer, uri, line, col);
+        return complete_at(analyzer, uri, line, col);
     };
     CHECK(has_label(complete_in("fwd5 #(item_c)"), "addr"));
     auto deep = complete_in("fwd9 #(item_c)");
@@ -3719,7 +3609,6 @@ TEST_CASE("completion: backtick offers the asking project's macros only",
         tree.write("chip_a/inc/a_defs.svh", "`define A_MACRO 1\n`define A_FN(x) (x)\n"),
         tree.write("chip_b/b_defs.svh", "`define B_MACRO 1\n"),
         tree.write("loose/loose_defs.svh", "`define LOOSE_MACRO 1\n")};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3727,7 +3616,7 @@ TEST_CASE("completion: backtick offers the asking project's macros only",
     auto [line, col] = pos_after(text, "x = `");
     const auto uri = uri_from_path(tree.write("chip_a/rtl/m.sv", text));
     analyzer.open(uri, text);
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     CHECK(has_label(result, "A_MACRO"));
     CHECK(has_label(result, "A_FN"));
     CHECK_FALSE(has_label(result, "B_MACRO"));
@@ -3736,7 +3625,7 @@ TEST_CASE("completion: backtick offers the asking project's macros only",
     // A file in no project keeps only what its own includes reach.
     const auto loose = uri_from_path(tree.write("loose/m.sv", text));
     analyzer.open(loose, text);
-    auto alone = complete_at(engine, analyzer, loose, line, col);
+    auto alone = complete_at(analyzer, loose, line, col);
     CHECK_FALSE(has_label(alone, "A_MACRO"));
     CHECK_FALSE(has_label(alone, "LOOSE_MACRO"));
 }
@@ -3749,7 +3638,6 @@ TEST_CASE("completion: a project with many macros sends the best and says it is 
     for (int i = 0; i < 500; ++i)
         defs += "`define GEN_MACRO_" + std::to_string(i) + " " + std::to_string(i) + "\n";
     std::vector<std::string> files{tree.write("inc/defs.svh", defs)};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3757,12 +3645,12 @@ TEST_CASE("completion: a project with many macros sends the best and says it is 
     const auto uri = uri_from_path(tree.write("m.sv", text));
     analyzer.open(uri, text);
     auto [bl, bc] = pos_after(text, "x = `");
-    auto all = complete_at(engine, analyzer, uri, bl, bc);
+    auto all = complete_at(analyzer, uri, bl, bc);
     CHECK(all.isIncomplete);
     CHECK(all.items.size() <= 200);
     // A longer prefix narrows it to what fits, best match first.
     auto [nl, nc] = pos_after(text, "x = `GEN_MACRO_42");
-    auto narrow = complete_at(engine, analyzer, uri, nl, nc);
+    auto narrow = complete_at(analyzer, uri, nl, nc);
     CHECK_FALSE(narrow.isIncomplete);
     REQUIRE(!narrow.items.empty());
     CHECK(narrow.items.front().label == "GEN_MACRO_42");
@@ -3778,7 +3666,6 @@ TEST_CASE("completion: a capped macro prefix sends the best prefix matches",
     for (int i = 0; i < 500; ++i)
         defs += "`define GEN_MACRO_" + std::to_string(i) + " " + std::to_string(i) + "\n";
     std::vector<std::string> files{tree.write("inc/defs.svh", defs)};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3790,7 +3677,7 @@ TEST_CASE("completion: a capped macro prefix sends the best prefix matches",
         const auto uri = uri_from_path(tree.write("m.sv", text));
         analyzer.open(uri, text);
         auto [line, col] = pos_after(text, "x = `" + prefix);
-        auto result = complete_at(engine, analyzer, uri, line, col);
+        auto result = complete_at(analyzer, uri, line, col);
         analyzer.close(uri);
         INFO("prefix " << prefix);
         CHECK(result.isIncomplete);
@@ -3805,7 +3692,7 @@ TEST_CASE("completion: a capped macro prefix sends the best prefix matches",
     const auto uri = uri_from_path(tree.write("m.sv", text));
     analyzer.open(uri, text);
     auto [line, col] = pos_after(text, "x = `");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     CHECK(result.isIncomplete);
     CHECK(has_label(result, "AAA_FIRST"));
     CHECK_FALSE(has_label(result, "G_E_N_MACRO_FUZZY")); // last by name
@@ -3823,7 +3710,6 @@ TEST_CASE("completion: project macros count each name once against the cap",
         defs += "`define DUP_MACRO_" + std::to_string(i) + " " + std::to_string(i) + "\n";
     std::vector<std::string> files{tree.write("a/defs.svh", defs), tree.write("b/defs.svh", defs),
                                    tree.write("c/defs.svh", defs)};
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, files);
 
@@ -3831,7 +3717,7 @@ TEST_CASE("completion: project macros count each name once against the cap",
     const auto uri = uri_from_path(tree.write("m.sv", text));
     analyzer.open(uri, text);
     auto [line, col] = pos_after(text, "x = `DUP");
-    auto result = complete_at(engine, analyzer, uri, line, col);
+    auto result = complete_at(analyzer, uri, line, col);
     CHECK_FALSE(result.isIncomplete);
     CHECK(result.items.size() == 150);
     CHECK(count_label(result, "DUP_MACRO_7") == 1);
@@ -3843,7 +3729,6 @@ namespace {
 /// project of @p classes unrelated closed class files.
 struct InheritedProject {
     ScratchTree tree;
-    CompletionEngine engine;
     Analyzer analyzer;
     std::string uri;
     int line = 0, col = 0, publishes = 0;
@@ -3874,7 +3759,7 @@ struct InheritedProject {
     double cost(int times) {
         return scaling::cost([&] {
             for (int k = 0; k < times; ++k)
-                REQUIRE(has_label(complete_at(engine, analyzer, uri, line, col), "f0"));
+                REQUIRE(has_label(complete_at(analyzer, uri, line, col), "f0"));
         });
     }
     /// A changed listed file republishes the snapshot, dropping its cache.
@@ -3918,7 +3803,6 @@ namespace {
 /// design.
 struct MacroProject {
     ScratchTree tree;
-    CompletionEngine engine;
     Analyzer analyzer;
     const std::string includer = "`include \"../inc/fixed.svh\"\nmodule inc_user;\nendmodule\n";
     std::string includer_uri, uri;
@@ -3953,8 +3837,8 @@ struct MacroProject {
         return scaling::cost([&] {
             for (int k = 0; k < times; ++k) {
                 const auto fixed =
-                    complete_at(engine, analyzer, uri, fixed_at.first, fixed_at.second);
-                const auto bare = complete_at(engine, analyzer, uri, bare_at.first, bare_at.second);
+                    complete_at(analyzer, uri, fixed_at.first, fixed_at.second);
+                const auto bare = complete_at(analyzer, uri, bare_at.first, bare_at.second);
                 REQUIRE(fixed.isIncomplete);
                 REQUIRE(has_label(fixed, "FIXED_8"));
                 REQUIRE(bare.isIncomplete);
@@ -4020,14 +3904,14 @@ const std::string kIncludeLine = "`include \"";
 
 /// Complete at the end of `include "<typed> in a fresh buffer at @p path, with
 /// @p after following the cursor on the same line.
-CompletionList complete_include(CompletionEngine& engine, Analyzer& analyzer,
+CompletionList complete_include(Analyzer& analyzer,
                                 const std::string& path, const std::string& typed = "",
                                 const DesignConfig& design = {}, const std::string& after = "") {
     const std::string uri = uri_from_path(path);
     const std::string text = kIncludeLine + typed + after + "\nmodule top;\nendmodule\n";
     analyzer.open(uri, text);
     const int col = static_cast<int>(kIncludeLine.size() + typed.size());
-    return complete_at(engine, analyzer, uri, 0, col, design);
+    return complete_at(analyzer, uri, 0, col, design);
 }
 
 const lsCompletionItem* include_item(const CompletionList& list, const std::string& label) {
@@ -4052,11 +3936,10 @@ TEST_CASE("completion: `include offers the file's directory and its +incdir+",
     tree.write("inc/notes.txt", "");
     tree.write("inc/.hidden.svh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_include_dirs({(tree.root / "inc").string()});
 
-    const auto all = complete_include(engine, analyzer, top);
+    const auto all = complete_include(analyzer, top);
     const auto* local = include_item(all, "local.svh");
     const auto* defs = include_item(all, "defs.svh"); // reachable only through +incdir+
     const auto* agent = include_item(all, "agent.sv");
@@ -4081,7 +3964,7 @@ TEST_CASE("completion: `include offers the file's directory and its +incdir+",
     CHECK(sub->command->command == "editor.action.triggerSuggest");
 
     // "sub/" lists that subdirectory of each base; the edit replaces it all.
-    const auto inside = complete_include(engine, analyzer, top, "sub/");
+    const auto inside = complete_include(analyzer, top, "sub/");
     const auto* deep = include_item(inside, "deep.vh");
     REQUIRE(deep);
     CHECK(deep->textEdit->newText == "sub/deep.vh\"");
@@ -4090,7 +3973,7 @@ TEST_CASE("completion: `include offers the file's directory and its +incdir+",
     CHECK_FALSE(has_label(inside, "defs.svh"));
 
     // A typed name narrows the list.
-    const auto typed = complete_include(engine, analyzer, top, "de");
+    const auto typed = complete_include(analyzer, top, "de");
     CHECK(has_label(typed, "defs.svh"));
     CHECK_FALSE(has_label(typed, "local.svh"));
 }
@@ -4101,13 +3984,12 @@ TEST_CASE("completion: `include keeps the first of two equal paths", "[completio
     tree.write("rtl/defs.svh", "");
     const auto incdir_copy = tree.write("inc/defs.svh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_include_dirs({(tree.root / "inc").string()});
     analyzer.set_extra_files({incdir_copy});
     analyzer.wait_for_background_index_idle();
 
-    CHECK(count_label(complete_include(engine, analyzer, top), "defs.svh") == 1);
+    CHECK(count_label(complete_include(analyzer, top), "defs.svh") == 1);
 }
 
 TEST_CASE("completion: `include uses the project's own extensions", "[completion][include]") {
@@ -4117,13 +3999,12 @@ TEST_CASE("completion: `include uses the project's own extensions", "[completion
     tree.write("inc/defs.svh", "");
     tree.write("inc/agent.sv", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_include_dirs({(tree.root / "inc").string()});
 
     DesignConfig design;
     design.header_extensions = {".vinc"};
-    const auto list = complete_include(engine, analyzer, top, "", design);
+    const auto list = complete_include(analyzer, top, "", design);
     CHECK(has_label(list, "regs.vinc"));
     CHECK_FALSE(has_label(list, "defs.svh"));
     CHECK(index_of_label(list, "regs.vinc") < index_of_label(list, "agent.sv"));
@@ -4139,11 +4020,10 @@ TEST_CASE("completion: `include does not offer another project's filelist header
     const auto shared = tree.write("shared/common.svh", "");
     const auto top = tree.write("a/top.sv", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, {own, other, shared});
 
-    const auto list = complete_include(engine, analyzer, top);
+    const auto list = complete_include(analyzer, top);
     CHECK(has_label(list, "own.svh"));
     CHECK(has_label(list, "common.svh")); // under no project: admitted
     CHECK_FALSE(has_label(list, "other.svh"));
@@ -4158,20 +4038,19 @@ TEST_CASE("completion: `include listings follow watcher creates and deletes",
     // normalized (didChangeWatchedFiles).
     const auto inc = tree.root / "inc";
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_include_dirs({inc.string()});
-    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+    REQUIRE(has_label(complete_include(analyzer, top), "old.svh"));
 
     // Cached: a file appearing on disk is not seen until the watcher says so.
     tree.write("inc/new.svh", "");
-    CHECK_FALSE(has_label(complete_include(engine, analyzer, top), "new.svh"));
+    CHECK_FALSE(has_label(complete_include(analyzer, top), "new.svh"));
     invalidate_include_dir_listing(normalize_filesystem_path(inc / "new.svh").parent_path());
-    CHECK(has_label(complete_include(engine, analyzer, top), "new.svh"));
+    CHECK(has_label(complete_include(analyzer, top), "new.svh"));
 
     std::filesystem::remove(inc / "old.svh");
     invalidate_include_dir_listing(normalize_filesystem_path(inc / "old.svh").parent_path());
-    const auto after = complete_include(engine, analyzer, top);
+    const auto after = complete_include(analyzer, top);
     CHECK_FALSE(has_label(after, "old.svh"));
     CHECK(has_label(after, "new.svh"));
 }
@@ -4185,10 +4064,9 @@ TEST_CASE("completion: `include skips a directory over the entry cap",
     for (int i = 0; i <= 2500; ++i) // one past the cap
         std::ofstream(tree.root / "big" / ("h" + std::to_string(i) + ".svh"));
 
-    CompletionEngine engine;
     Analyzer analyzer;
     analyzer.set_include_dirs({(tree.root / "big").string(), (tree.root / "small").string()});
-    const auto list = complete_include(engine, analyzer, top);
+    const auto list = complete_include(analyzer, top);
     CHECK(has_label(list, "kept.svh"));
     CHECK_FALSE(has_label(list, "h0.svh")); // skipped whole, not truncated
 }
@@ -4201,11 +4079,10 @@ TEST_CASE("completion: `include replaces through an auto-closed quote", "[comple
     tree.write("rtl/sub/deep.vh", "");
     const int col = static_cast<int>(kIncludeLine.size());
 
-    CompletionEngine engine;
     Analyzer analyzer;
     // `include "|" -- the editor closed the quote: a file consumes it, a folder
     // keeps it for what is completed inside.
-    const auto closed = complete_include(engine, analyzer, top, "", {}, "\"");
+    const auto closed = complete_include(analyzer, top, "", {}, "\"");
     const auto* defs = include_item(closed, "defs.svh");
     const auto* sub = include_item(closed, "sub/");
     REQUIRE(defs);
@@ -4217,7 +4094,7 @@ TEST_CASE("completion: `include replaces through an auto-closed quote", "[comple
     CHECK(sub->textEdit->range.end.character == col);
 
     // `include "|old.svh" -- the rest of the old path goes too.
-    const auto editing = complete_include(engine, analyzer, top, "", {}, "old.svh\"");
+    const auto editing = complete_include(analyzer, top, "", {}, "old.svh\"");
     defs = include_item(editing, "defs.svh");
     sub = include_item(editing, "sub/");
     REQUIRE(defs);
@@ -4226,7 +4103,7 @@ TEST_CASE("completion: `include replaces through an auto-closed quote", "[comple
     CHECK(sub->textEdit->range.end.character == col + 7);
 
     // No closing quote on the line: nothing past the cursor is replaced.
-    const auto open = complete_include(engine, analyzer, top, "", {}, " // note");
+    const auto open = complete_include(analyzer, top, "", {}, " // note");
     defs = include_item(open, "defs.svh");
     REQUIRE(defs);
     CHECK(defs->textEdit->range.end.character == col);
@@ -4241,11 +4118,10 @@ TEST_CASE("completion: `include does not offer a nested project's filelist heade
     const auto nested = tree.write("a/sub/hdr/nested.svh", "");
     const auto top = tree.write("a/top.sv", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
     index_project(analyzer, {own, nested});
 
-    const auto list = complete_include(engine, analyzer, top);
+    const auto list = complete_include(analyzer, top);
     CHECK(has_label(list, "own.svh"));
     CHECK_FALSE(has_label(list, "nested.svh")); // under a/, but a/sub's own
 }
@@ -4255,15 +4131,14 @@ TEST_CASE("completion: a `include \"../dir/\" listing follows the watcher", "[co
     const auto top = tree.write("rtl/top.sv", "");
     tree.write("common/a.svh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
-    REQUIRE(has_label(complete_include(engine, analyzer, top, "../common/"), "a.svh"));
-    REQUIRE(has_label(complete_include(engine, analyzer, top, "./../common/"), "a.svh"));
+    REQUIRE(has_label(complete_include(analyzer, top, "../common/"), "a.svh"));
+    REQUIRE(has_label(complete_include(analyzer, top, "./../common/"), "a.svh"));
     tree.write("common/b.svh", "");
     invalidate_include_dir_listing(
         normalize_filesystem_path(tree.root / "common" / "b.svh").parent_path());
-    CHECK(has_label(complete_include(engine, analyzer, top, "../common/"), "b.svh"));
-    CHECK(has_label(complete_include(engine, analyzer, top, "./../common/"), "b.svh"));
+    CHECK(has_label(complete_include(analyzer, top, "../common/"), "b.svh"));
+    CHECK(has_label(complete_include(analyzer, top, "./../common/"), "b.svh"));
 }
 
 TEST_CASE("completion: `include listings follow didOpen and didSave of a file they lack",
@@ -4272,21 +4147,20 @@ TEST_CASE("completion: `include listings follow didOpen and didSave of a file th
     const auto top = tree.write("rtl/top.sv", "");
     tree.write("rtl/old.svh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
-    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+    REQUIRE(has_label(complete_include(analyzer, top), "old.svh"));
 
     // A file the listing has: nothing is dropped, nothing listed again.
     note_include_dir_file(uri_from_path(tree.root / "rtl" / "old.svh"));
     const size_t listed = include_dir_listing_count();
-    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+    REQUIRE(has_label(complete_include(analyzer, top), "old.svh"));
     CHECK(include_dir_listing_count() == listed);
 
     // One it lacks (created with no watcher event): its directory is listed again.
     const auto fresh = tree.write("rtl/fresh.svh", "");
-    CHECK_FALSE(has_label(complete_include(engine, analyzer, top), "fresh.svh"));
+    CHECK_FALSE(has_label(complete_include(analyzer, top), "fresh.svh"));
     note_include_dir_file(uri_from_path(fresh));
-    CHECK(has_label(complete_include(engine, analyzer, top), "fresh.svh"));
+    CHECK(has_label(complete_include(analyzer, top), "fresh.svh"));
 }
 
 TEST_CASE("completion: `include context looks back a bounded distance", "[completion][include]") {
@@ -4294,11 +4168,10 @@ TEST_CASE("completion: `include context looks back a bounded distance", "[comple
     const auto top = tree.write("rtl/top.sv", "");
     tree.write("rtl/defs.svh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
-    CHECK(has_label(complete_include(engine, analyzer, top, "de"), "defs.svh"));
+    CHECK(has_label(complete_include(analyzer, top, "de"), "defs.svh"));
     // Past the scan window the quote is not seen: no directory listing.
-    CHECK_FALSE(has_label(complete_include(engine, analyzer, top, std::string(600, 'x')),
+    CHECK_FALSE(has_label(complete_include(analyzer, top, std::string(600, 'x')),
                           "defs.svh"));
 }
 
@@ -4308,9 +4181,8 @@ TEST_CASE("completion: `include accepts a backslash on Windows", "[completion][i
     const auto top = tree.write("rtl/top.sv", "");
     tree.write("rtl/sub/deep.vh", "");
 
-    CompletionEngine engine;
     Analyzer analyzer;
-    const auto list = complete_include(engine, analyzer, top, "sub\\");
+    const auto list = complete_include(analyzer, top, "sub\\");
     const auto* deep = include_item(list, "deep.vh");
     REQUIRE(deep);
     CHECK(deep->textEdit->newText == "sub\\deep.vh\"");
@@ -4342,7 +4214,6 @@ namespace {
 /// @p headers headers spread over @p dirs +incdir+ directories.
 struct IncludeProject {
     ScratchTree tree;
-    CompletionEngine engine;
     Analyzer analyzer;
     std::string top;
     size_t items;
@@ -4358,13 +4229,13 @@ struct IncludeProject {
             tree.write("inc" + std::to_string(h % dirs) + "/h" + std::to_string(h) + ".svh", "");
         analyzer.set_include_dirs(incdirs);
         // The first completion lists the directories.
-        REQUIRE(complete_include(engine, analyzer, top).items.size() == items);
+        REQUIRE(complete_include(analyzer, top).items.size() == items);
     }
 
     double cost() {
         return scaling::cost([&] {
             for (int k = 0; k < 10; ++k)
-                REQUIRE(complete_at(engine, analyzer, uri_from_path(top), 0,
+                REQUIRE(complete_at(analyzer, uri_from_path(top), 0,
                                     static_cast<int>(kIncludeLine.size()))
                             .items.size() == items);
         });
@@ -4389,14 +4260,18 @@ TEST_CASE("completion: warm `include cost does not grow with the +incdir+ count"
 
 // ── What stands behind a dot is what the resolver says ──────────────────────
 
+namespace {
+struct Case {
+    const char* what;
+    std::vector<std::pair<std::string, std::string>> files; ///< listed, and closed
+    std::string text;                                       ///< `|` is the cursor
+    std::vector<std::string> offered, not_offered;
+};
+void check_offered(const std::vector<Case>& cases);
+} // namespace
+
 TEST_CASE("completion: after a dot or `::`", "[completion][members]") {
-    struct Case {
-        const char* what;
-        std::vector<std::pair<std::string, std::string>> files;
-        std::string text; ///< `|` is the cursor
-        std::vector<std::string> offered, not_offered;
-    };
-    const std::vector<Case> cases{
+    check_offered({
         {"interface class base",
          {},
          R"(interface class ia; pure virtual function void fa(); endclass
@@ -4669,7 +4544,152 @@ endclass)",
  /* a */ z = 1; endfunction endclass)",
          {"el_f"},
          {"z"}},
+    });
+}
+
+// ── A name with nothing before it is what the resolver finds there ──────────
+
+TEST_CASE("completion: what is in scope", "[completion][members]") {
+    check_offered({
+        {"everything a module declares",
+         {},
+         R"(module m #(parameter int W_p = 1) (input logic clk_i, output logic [3:0] q_o);
+localparam int L_p = 2; wire net_w; genvar g_i; typedef enum {E_a, E_b} e_t;
+function int f_f(int fa); return fa; endfunction
+task t_t(); endtask
+sub u_sub();
+assign q_o = |;
+logic later_l;
+endmodule
+module sub; logic in_sub; endmodule)",
+         {"W_p", "clk_i", "q_o", "L_p", "net_w", "g_i", "e_t", "E_a", "f_f", "t_t", "u_sub", "m",
+          "sub", "later_l"},
+         {"fa", "in_sub"}},
+        {"ports that are declared behind the header",
+         {},
+         R"(module m(a_i, b_o); parameter P_p = 1; input [3:0] a_i; output reg b_o;
+always @* b_o = |; endmodule)",
+         {"a_i", "b_o", "P_p"},
+         {}},
+        {"a local before the cursor, and none behind it",
+         {},
+         R"(module m; task t(input int arg_i); int one_l; begin int in_l; end | begin end endtask
+initial begin int other_l; end endmodule)",
+         {"arg_i", "one_l", "t"},
+         {"in_l", "other_l"}},
+        {"a local that is declared further down",
+         {},
+         R"(module m; initial begin int one_l; one_l = |; end
+initial begin int a; a = 1; begin int late_l; end end endmodule)",
+         {"one_l"},
+         {"late_l"}},
+        {"a generate block, and what is around it",
+         {},
+         R"(module m; logic out_l; if (1) begin : g logic in_l; assign in_l = |; end
+else begin : h logic not_l; end endmodule)",
+         {"out_l", "in_l", "g"},
+         {"not_l"}},
+        {"a package that is imported, of a closed file",
+         {{"p.sv", "package p; typedef logic t_t; localparam int C_p = 1; function int f_f(); "
+                   "endfunction endpackage\n"},
+          {"q.sv", "package q; localparam int D_p = 1, E_p = 2; endpackage\n"},
+          {"r.sv", "package r; localparam int R_p = 1; endpackage\n"}},
+         R"(module m import p::*; (input t_t a_i); import q::D_p; assign x = |; endmodule)",
+         {"t_t", "C_p", "f_f", "D_p", "a_i"},
+         {"E_p", "R_p"}},
+        {"an import behind the cursor",
+         {{"p.sv", "package p; localparam int C_p = 1; endpackage\n"}},
+         R"(module m; logic a_l; assign a_l = |; import p::*; endmodule)",
+         {"a_l"},
+         {"C_p"}},
+        {"what a package imports, and does not hand on",
+         {{"p.sv", "package p; localparam int C_p = 1; endpackage\n"},
+          {"q.sv", "package q; import p::*; localparam int D_p = 1; endpackage\n"}},
+         R"(module m; import q::*; assign x = |; endmodule)",
+         {"D_p"},
+         {"C_p"}},
+        {"an event control",
+         {{"p.sv", "package p; logic far_l; endpackage\n"}},
+         R"(module m(input logic clk_i); parameter P_p = 1; typedef logic t_t; event ev_e;
+always @(|) ; endmodule)",
+         {"clk_i", "ev_e"},
+         {"P_p", "t_t", "m", "far_l", "always_ff"}},
+        {"a block in a class's method, and what is around the class",
+         {},
+         R"(package p; localparam int C_p = 1; class b; int b_f; endclass
+class c #(int W_p = 1) extends b; rand int r_f; constraint k_c { r_f > 0; }
+function void f(int a_i); foreach (q[i_i]) begin | end endfunction endclass endpackage)",
+         {"C_p", "b_f", "W_p", "r_f", "a_i", "i_i", "f", "c", "b"},
+         {"k_c"}},
+        {"a file that is `include`d in a package",
+         {{"p.sv", "package p; localparam int C_p = 1; `include \"asks.sv\"\nendpackage\n"}},
+         R"(class c; int c_f; function void f(); | endfunction endclass)",
+         {"C_p", "c_f", "c"},
+         {}},
+        {"the value of a struct's member, in the scope around",
+         {},
+         R"(module m; typedef struct packed {logic s_f;} s_t; s_t s_l; assign s_l = '{s_f: |}; endmodule)",
+         {"s_l", "s_t"},
+         {}},
+        {"an argument of a macro's call",
+         {{"m.svh", "`define SAY(X) $display(X);\n"}},
+         R"(`include "m.svh"
+module m; initial begin int one_l; `SAY(one_l + |) end endmodule)",
+         {"one_l"},
+         {}},
+    });
+}
+
+TEST_CASE("completion: the nearest name comes first, with its type", "[completion][members]") {
+    ScratchTree tree("lazyverilog-completion-nearest");
+    tree.write("lazyverilog.toml", "[design]\n");
+    const auto package = tree.write(
+        "p.sv", "package p; localparam int sig_far = 1; localparam int sig_own = 2; endpackage\n");
+    const std::string text = "module m import p::*; (input logic [3:0] sig_port);\n"
+                             "logic sig_own;\n"
+                             "initial begin\n"
+                             "  int sig_z_local;\n"
+                             "  x = sig_\n"
+                             "end\n"
+                             "endmodule\n";
+    const auto asks = tree.write("asks.sv", text);
+    Analyzer analyzer;
+    index_project(analyzer, {package, asks});
+    const auto uri = uri_from_path(asks);
+    analyzer.open(uri, text);
+    const auto list = complete_at(analyzer, uri, 4, 10);
+    CHECK(index_of_label(list, "sig_z_local") == 0);
+    CHECK(index_of_label(list, "sig_port") < index_of_label(list, "sig_far"));
+    CHECK(count_label(list, "sig_own") == 1);
+    const auto detail = [&](const std::string& name) {
+        const auto* item = find_item(list, name);
+        return item && item->detail ? *item->detail : std::string{};
     };
+    CHECK(detail("sig_port") == "input logic [3:0]");
+    CHECK(detail("sig_own") == "logic");
+    CHECK(detail("sig_far") == "int");
+}
+
+TEST_CASE("completion: another project's open buffer adds no name", "[completion][project-root]") {
+    ScratchTree tree("lazyverilog-completion-projects");
+    std::vector<std::string> files;
+    for (const std::string p : {"a", "b"}) {
+        tree.write(p + "/lazyverilog.toml", "[design]\nvcode = \"files.f\"\n");
+        files.push_back(tree.write(p + "/one.sv", "module " + p + "_one; endmodule\n"));
+        files.push_back(tree.write(p + "/two.sv", "module " + p + "_two;\n  \nendmodule\n"));
+    }
+    Analyzer analyzer;
+    index_project(analyzer, files);
+    for (const auto& file : files)
+        analyzer.open(uri_from_path(file), *read_file_text_optional(file));
+    const auto list = complete_at(analyzer, uri_from_path(files[1]), 1, 2);
+    CHECK(has_label(list, "a_one"));
+    CHECK_FALSE(has_label(list, "b_one"));
+    CHECK_FALSE(has_label(list, "b_two"));
+}
+
+namespace {
+void check_offered(const std::vector<Case>& cases) {
     for (const auto& each : cases) {
         CAPTURE(each.what);
         ScratchTree tree("lazyverilog-completion-members");
@@ -4683,12 +4703,11 @@ endclass)",
         const auto line = std::count(text.begin(), text.begin() + long(cursor), '\n');
         const auto start = line == 0 ? 0 : text.rfind('\n', cursor - 1) + 1;
         files.push_back(tree.write("asks.sv", text));
-        CompletionEngine engine;
         Analyzer analyzer;
         index_project(analyzer, files);
         const auto uri = uri_from_path(files.back());
         analyzer.open(uri, text);
-        const auto result = complete_at(engine, analyzer, uri, int(line), int(cursor - start));
+        const auto result = complete_at(analyzer, uri, int(line), int(cursor - start));
         for (const auto& name : each.offered) {
             CAPTURE(name);
             CHECK(count_label(result, name) == 1);
@@ -4698,4 +4717,57 @@ endclass)",
             CHECK_FALSE(has_label(result, name));
         }
     }
+}
+} // namespace
+
+TEST_CASE("completion: names follow each edit of a listed file", "[completion]") {
+    // Most edits only change the inside of a module, and the rest of the project is not put
+    // together again for them: what does change for the others has to get there all the same.
+    ScratchTree tree("lazyverilog-completion-edits");
+    tree.write("lazyverilog.toml", "[design]\n");
+    const auto pkg = tree.write("pkg.sv", "package pk; typedef enum {ONE, TWO} st_t; endpackage\n");
+    const auto sub = tree.write("sub.sv", "module sub(input logic d); endmodule\n");
+    const auto top = tree.write("top.sv", "module top; endmodule\n");
+    Analyzer analyzer;
+    index_project(analyzer, {pkg, sub, top});
+    const auto pkg_uri = uri_from_path(pkg), sub_uri = uri_from_path(sub), uri = uri_from_path(top);
+    analyzer.open(pkg_uri, "package pk; typedef enum {ONE, TWO} st_t; endpackage\n");
+    analyzer.open(sub_uri, "module sub(input logic d); endmodule\n");
+    const auto edit = [&](const std::string& of, const std::string& text) {
+        analyzer.change(of, text);
+        analyzer.wait_for_background_index_idle();
+    };
+    const auto offered = [&](const std::string& text, const std::string& behind) {
+        analyzer.open(uri, text);
+        analyzer.wait_for_background_index_idle();
+        const auto [line, col] = pos_after(text, behind);
+        return complete_at(analyzer, uri, line, col);
+    };
+    const std::string use = "module top; import pk::*; logic zz; sub u_sub(.";
+    const std::string text = use + "d(zz));\n  always_comb zz = \nendmodule\n";
+
+    auto list = offered(text, "comb zz = ");
+    CHECK(has_label(list, "ONE"));
+    CHECK_FALSE(has_label(list, "THREE"));
+    edit(pkg_uri, "package pk; typedef enum {ONE, THREE} st_t; int aa; endpackage\n");
+    list = offered(text, "comb zz = ");
+    CHECK(has_label(list, "THREE"));
+    CHECK(has_label(list, "aa"));
+    CHECK_FALSE(has_label(list, "TWO"));
+    // The package goes by another name, and back.
+    edit(pkg_uri, "package other; typedef enum {ONE, THREE} st_t; endpackage\n");
+    CHECK_FALSE(has_label(offered(text, "comb zz = "), "THREE"));
+    edit(pkg_uri, "package pk; typedef enum {FOUR} st_t; endpackage\n");
+    CHECK(has_label(offered(text, "comb zz = "), "FOUR"));
+    // A module more, before the one that there is.
+    edit(sub_uri, "module a; endmodule\nmodule sub(input logic d, e); endmodule\n");
+    const auto at = analyzer.definition_of(uri, 0, int(use.find("sub u_sub")));
+    REQUIRE(at);
+    CHECK(at->uri == sub_uri);
+    CHECK(at->line == 1);
+    // A local name before the cursor, and the same with it gone.
+    const std::string more = "module top;\n  logic aaa;\n  assign aaa = \nendmodule\n";
+    CHECK(has_label(offered(more, "assign aaa = "), "aaa"));
+    CHECK_FALSE(has_label(offered("module top;\n  assign aaa = \nendmodule\n", "assign aaa = "),
+                          "aaa"));
 }

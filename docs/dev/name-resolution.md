@@ -64,8 +64,9 @@ reach every type the project gives it; and a class that the text does not see is
 that a single package has, for a file no package `include`s yet. Both resolvers read the
 same graphs.
 
-Completion asks which of the names it offers have the type an assignment needs
-(`Resolver::fitting()`): each is looked up where the value is typed, so an import, a class
+Completion lists what is in scope (`Resolver::visible()`): the walk of `lookup()`, from the
+scope around the cursor (`Scope::begin`, `end`) outwards. It then asks which of the names it
+offers have the type an assignment needs (`Resolver::fitting()`): each is looked up where the value is typed, so an import, a class
 that is inherited from or a nearer declaration counts as it does in the code. An enum is
 an expression of its own (`ExprKind::Enum`), the type of its variables and its members
 alike, so it needs no name to be told from another.

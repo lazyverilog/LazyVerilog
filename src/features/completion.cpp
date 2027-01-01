@@ -22,6 +22,43 @@
 #include <unordered_map>
 #include <unordered_set>
 
+// ── Completion context ────────────────────────────────────────────────────────
+
+enum class CompletionContextKind {
+    Identifier,    // a name with nothing before it, and keywords
+    MemberAccess,  // foo.
+    PackageScope,  // pkg::
+    NamedPort,     // .portname inside module instantiation ( )
+    Parameter,     // .param inside #( )
+    Macro,         // `
+    IncludeFile,   // `include "
+    NewExpression, // after new
+    BaseClass,     // after extends / implements
+    EventControl,  // inside @( ... )
+};
+
+enum class KeywordContextKind {
+    General,
+    ModuleItem,
+    Procedural,
+    Class,
+    Covergroup,
+};
+
+struct CompletionContext {
+    CompletionContextKind kind{CompletionContextKind::Identifier};
+    std::string prefix;     // text already typed (for prefix/fuzzy matching)
+    std::string scope_name; // the module whose port or parameter is named
+    KeywordContextKind keyword_context{KeywordContextKind::General};
+    int line{0}; // 0-based cursor line
+    int col{0};  // 0-based cursor column
+    // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
+    // same line, when there is one (an editor's auto-closed quote).
+    std::optional<int> include_closing_quote;
+    // Port/parameter names already wired in the current instantiation (NamedPort / Parameter)
+    std::unordered_set<std::string> connected_ports;
+};
+
 // ── Text helpers ──────────────────────────────────────────────────────────────
 
 // Convert 0-based LSP (line, character) to byte offset in text.
@@ -67,8 +104,6 @@ static std::optional<size_t> include_path_start(const std::string& text, size_t 
     return std::nullopt;
 }
 
-static bool range_contains_offset(const slang::SourceRange& range, size_t offset);
-
 // Offset of `token` in the document the user is editing.
 //
 // A token written inside a macro argument is reported at an expansion
@@ -108,31 +143,40 @@ static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTre
     return buffer;
 }
 
-static size_t token_start_offset(const slang::parsing::Token& token) {
-    if (!token || token.isMissing() || !token.location().valid())
-        return SIZE_MAX;
-    return token.location().offset();
-}
+/// The places of a tree in the text being edited: an offset for what stands in it, a macro's
+/// call and its arguments included, and none for what is in a file it `include`s.
+struct DocumentPlaces {
+    const slang::SourceManager& sm;
+    slang::BufferID buffer;
 
-static size_t token_end_offset(const slang::parsing::Token& token) {
-    const size_t start = token_start_offset(token);
-    if (start == SIZE_MAX)
-        return SIZE_MAX;
-    return start + token.rawText().size();
-}
+    explicit DocumentPlaces(const slang::syntax::SyntaxTree& tree)
+        : sm(tree.sourceManager()), buffer(completion_document_buffer(tree)) {}
 
-static bool token_delimited_region_contains(const slang::parsing::Token& open,
-                                            const slang::parsing::Token& close,
-                                            size_t offset) {
-    const size_t open_end = token_end_offset(open);
-    if (open_end == SIZE_MAX || open_end > offset)
-        return false;
-
-    const size_t close_start = token_start_offset(close);
-    if (close_start == SIZE_MAX)
-        return true;
-    return offset <= close_start;
-}
+    std::optional<size_t> start(const slang::parsing::Token& token) const {
+        if (!token || token.isMissing())
+            return std::nullopt;
+        return completion_original_offset(sm, buffer, token.location());
+    }
+    std::optional<size_t> end(const slang::parsing::Token& token) const {
+        const auto at = start(token);
+        return at ? std::optional(*at + token.rawText().size()) : std::nullopt;
+    }
+    bool between(const slang::parsing::Token& open, const slang::parsing::Token& close,
+                 size_t offset) const {
+        const auto from = end(open);
+        const auto to = start(close);
+        return from && *from <= offset && (!to || offset <= *to);
+    }
+    /// How long @p node is, when @p offset is in it.
+    std::optional<size_t> width_around(const slang::syntax::SyntaxNode& node, size_t offset) const {
+        const auto range = node.sourceRange();
+        const auto from = completion_original_offset(sm, buffer, range.start());
+        const auto to = completion_original_offset(sm, buffer, range.end());
+        if (!from || !to || *from > offset || offset > *to)
+            return std::nullopt;
+        return *to - *from;
+    }
+};
 
 static bool is_assignment_expression_kind(slang::syntax::SyntaxKind kind) {
     using slang::syntax::SyntaxKind;
@@ -163,128 +207,62 @@ struct NamedArgumentSyntaxContext {
     std::unordered_set<std::string> connected_names;
 };
 
-static void collect_named_params_before_dot(const slang::syntax::ParameterValueAssignmentSyntax& node,
-                                            size_t dot_offset,
-                                            std::unordered_set<std::string>& out) {
-    using namespace slang::syntax;
-    for (const auto* param : node.parameters) {
-        if (!param)
-            continue;
-        if (const auto* named = param->as_if<NamedParamAssignmentSyntax>()) {
-            const size_t named_dot = token_start_offset(named->dot);
-            if (named_dot != SIZE_MAX && named_dot < dot_offset && named->name &&
-                !named->name.isMissing()) {
-                out.insert(std::string(named->name.valueText()));
-            }
-        }
-    }
-}
+/// Finds what syntax_named_argument_context_at_dot() answers.
+struct NamedArgumentVisitor : slang::syntax::SyntaxVisitor<NamedArgumentVisitor> {
+    DocumentPlaces places;
+    size_t dot;
+    std::string_view type;
+    std::optional<NamedArgumentSyntaxContext> result;
 
-static void collect_named_ports_before_dot(const slang::syntax::HierarchicalInstanceSyntax& node,
-                                           size_t dot_offset,
-                                           std::unordered_set<std::string>& out) {
-    using namespace slang::syntax;
-    for (const auto* conn : node.connections) {
-        if (!conn)
-            continue;
-        if (const auto* named = conn->as_if<NamedPortConnectionSyntax>()) {
-            const size_t named_dot = token_start_offset(named->dot);
-            if (named_dot != SIZE_MAX && named_dot < dot_offset && named->name &&
-                !named->name.isMissing()) {
-                out.insert(std::string(named->name.valueText()));
-            }
-        }
-    }
-}
+    NamedArgumentVisitor(const slang::syntax::SyntaxTree& tree, size_t dot) : places(tree), dot(dot) {}
 
+    /// @p list are Named arguments, among others, of what starts with @p open.
+    template <typename Named, typename List>
+    bool take(CompletionContextKind kind, const slang::syntax::SyntaxNode& node, const List& list,
+              const slang::parsing::Token& open, const slang::parsing::Token& close) {
+        bool here = places.between(open, close, dot) || places.width_around(node, dot);
+        std::unordered_set<std::string> before;
+        for (const auto* each : list)
+            if (const auto* named = each ? each->template as_if<Named>() : nullptr) {
+                const auto at = places.start(named->dot);
+                here |= at == dot;
+                if (at && *at < dot && named->name && !named->name.isMissing())
+                    before.emplace(named->name.valueText());
+            }
+        if (here)
+            result = {kind, std::string(type), std::move(before)};
+        return here;
+    }
+
+    void handle(const slang::syntax::HierarchyInstantiationSyntax& node) {
+        if (result)
+            return;
+        type = node.type.valueText();
+        if (const auto* given = node.parameters;
+            given &&
+            take<slang::syntax::NamedParamAssignmentSyntax>(CompletionContextKind::Parameter, *given,
+                                             given->parameters, given->openParen,
+                                             given->closeParen))
+            return;
+        visitDefault(node);
+        type = {};
+    }
+
+    void handle(const slang::syntax::HierarchicalInstanceSyntax& node) {
+        if (!result && (type.empty() ||
+                        !take<slang::syntax::NamedPortConnectionSyntax>(CompletionContextKind::NamedPort, node,
+                                                         node.connections, node.openParen,
+                                                         node.closeParen)))
+            visitDefault(node);
+    }
+};
+
+/// The instantiation whose `#(` or `(` the dot at @p dot is in.
 static std::optional<NamedArgumentSyntaxContext>
-syntax_named_argument_context_at_dot(const slang::syntax::SyntaxTree& tree, size_t dot_offset) {
-    using namespace slang::syntax;
-
-    struct NamedArgVisitor : public SyntaxVisitor<NamedArgVisitor> {
-        size_t dot_offset;
-        std::optional<NamedArgumentSyntaxContext> result;
-        std::string current_instantiation_type;
-
-        explicit NamedArgVisitor(size_t dot_offset) : dot_offset(dot_offset) {}
-
-        bool done() const { return result.has_value(); }
-
-        void handle(const HierarchyInstantiationSyntax& node) {
-            if (done())
-                return;
-
-            const std::string saved_type = current_instantiation_type;
-            current_instantiation_type = std::string(node.type.valueText());
-
-            if (node.parameters) {
-                bool parameter_dot =
-                    token_delimited_region_contains(node.parameters->openParen,
-                                                    node.parameters->closeParen, dot_offset) ||
-                    range_contains_offset(node.parameters->sourceRange(), dot_offset);
-                for (const auto* param : node.parameters->parameters) {
-                    if (!param)
-                        continue;
-                    if (const auto* named = param->as_if<NamedParamAssignmentSyntax>()) {
-                        if (token_start_offset(named->dot) == dot_offset) {
-                            parameter_dot = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (parameter_dot) {
-                    NamedArgumentSyntaxContext ctx;
-                    ctx.kind = CompletionContextKind::Parameter;
-                    ctx.scope_name = current_instantiation_type;
-                    collect_named_params_before_dot(*node.parameters, dot_offset,
-                                                    ctx.connected_names);
-                    result = std::move(ctx);
-                    current_instantiation_type = saved_type;
-                    return;
-                }
-            }
-
-            visitDefault(node);
-            current_instantiation_type = saved_type;
-        }
-
-        void handle(const HierarchicalInstanceSyntax& node) {
-            if (done() || current_instantiation_type.empty()) {
-                visitDefault(node);
-                return;
-            }
-
-            bool port_dot = token_delimited_region_contains(node.openParen, node.closeParen,
-                                                            dot_offset) ||
-                            range_contains_offset(node.sourceRange(), dot_offset);
-            for (const auto* conn : node.connections) {
-                if (!conn)
-                    continue;
-                if (const auto* named = conn->as_if<NamedPortConnectionSyntax>()) {
-                    if (token_start_offset(named->dot) == dot_offset) {
-                        port_dot = true;
-                        break;
-                    }
-                }
-            }
-
-            if (port_dot) {
-                NamedArgumentSyntaxContext ctx;
-                ctx.kind = CompletionContextKind::NamedPort;
-                ctx.scope_name = current_instantiation_type;
-                collect_named_ports_before_dot(node, dot_offset, ctx.connected_names);
-                result = std::move(ctx);
-                return;
-            }
-
-            visitDefault(node);
-        }
-    };
-
-    NamedArgVisitor visitor(dot_offset);
+syntax_named_argument_context_at_dot(const slang::syntax::SyntaxTree& tree, size_t dot) {
+    NamedArgumentVisitor visitor(tree, dot);
     tree.root().visit(visitor);
-    return visitor.result;
+    return std::move(visitor.result);
 }
 
 /// The `(` whose list the end of @p text is in, or its size.  @p text is
@@ -342,132 +320,12 @@ static int prefix_score(std::string_view candidate, std::string_view pre) {
     return (pi == pre.size()) ? 30 : 0;
 }
 
-static std::string infer_current_scope_from_index(const SyntaxIndex& index, int line) {
-    const int one_based = line + 1;
-    std::string best;
-    int best_line = -1;
-    for (const auto& m : index.modules) {
-        if (m.line > 0 && m.line <= one_based && m.line > best_line) {
-            best = m.name;
-            best_line = m.line;
-        }
-    }
-    return best;
-}
-
-static bool range_contains_offset(const slang::SourceRange& range, size_t offset) {
-    if (!range.start().valid() || !range.end().valid())
-        return false;
-    return range.start().offset() <= offset && offset <= range.end().offset();
-}
-
-/// Whether @p range, which stands in @p buffer or not at all, contains @p offset:
-/// not one of a file that is `include`d, whose offsets are its own.
-static bool range_contains_offset(const slang::SourceManager& sm, slang::BufferID buffer,
-                                  const slang::SourceRange& range, size_t offset) {
-    if (!range.start().valid() || !range.end().valid())
-        return false;
-    const auto start = sm.getFullyExpandedLoc(range.start());
-    const auto end = sm.getFullyExpandedLoc(range.end());
-    return start.buffer() == buffer && end.buffer() == buffer && start.offset() <= offset &&
-           offset <= end.offset();
-}
-
 /// A 0-based line and UTF-16 column.
 static std::pair<int, int> place_in(const std::string& text, size_t offset) {
     offset = std::min(offset, text.size());
     const auto line = std::count(text.begin(), text.begin() + long(offset), '\n');
     const auto start = line == 0 ? 0 : text.rfind('\n', offset - 1) + 1;
     return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
-}
-
-/// Where the class around @p node is, as Analyzer::members_of_class() takes it.
-static std::vector<std::string> class_path(const slang::syntax::SyntaxNode* node) {
-    using namespace slang::syntax;
-    std::vector<std::string> path;
-    for (; node; node = node->parent) {
-        if (const auto* cls = node->as_if<ClassDeclarationSyntax>())
-            path.emplace_back(cls->name.valueText());
-        else if (const auto* module = node->as_if<ModuleDeclarationSyntax>())
-            path.emplace_back(module->header->name.valueText());
-        else if (const auto* block = node->as_if<GenerateBlockSyntax>()) {
-            const std::string name(block->beginName ? block->beginName->name.valueText()
-                                   : block->label   ? block->label->name.valueText()
-                                                    : std::string_view{});
-            if (!name.empty() && !name.starts_with('#'))
-                path.push_back(name);
-        } else if (const auto* body = node->as_if<FunctionDeclarationSyntax>())
-            if (const auto* name = body->prototype->name->as_if<ScopedNameSyntax>())
-                path.push_back(std::string(name->left->getLastToken().valueText()) +
-                               "::" + std::string(name->right->getLastToken().valueText()));
-    }
-    std::ranges::reverse(path);
-    return path;
-}
-
-/// @p in_class receives the class_path() of the scope when it is a class.
-static std::string infer_current_scope(const DocumentState& state, const SyntaxIndex& index,
-                                       size_t offset, int line,
-                                       std::vector<std::string>* in_class = nullptr) {
-    if (!state.tree)
-        return infer_current_scope_from_index(index, line);
-
-    using namespace slang::syntax;
-
-    struct Visitor : public SyntaxVisitor<Visitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID buffer;
-        size_t offset;
-        std::string result;
-        size_t best_width{SIZE_MAX};
-        const SyntaxNode* cls{nullptr};
-
-        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t offset)
-            : sm(sm), buffer(buffer), offset(offset) {}
-
-        void consider(const SyntaxNode& node, const slang::parsing::Token& token, bool is_class) {
-            std::string name(token.valueText());
-            if (name.empty())
-                return;
-            const auto range = node.sourceRange();
-            if (!range_contains_offset(sm, buffer, range, offset))
-                return;
-            const size_t width = sm.getFullyExpandedLoc(range.end()).offset() -
-                                 sm.getFullyExpandedLoc(range.start()).offset();
-            if (width <= best_width) {
-                best_width = width;
-                result = std::move(name);
-                cls = is_class ? &node : nullptr;
-            }
-        }
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            consider(node, node.header->name, false);
-            visitDefault(node);
-        }
-
-        void handle(const ClassDeclarationSyntax& node) {
-            consider(node, node.name, true);
-            visitDefault(node);
-        }
-
-        // `function void C::m(...)` outside the class: its body is C's scope.
-        void handle(const FunctionDeclarationSyntax& node) {
-            const auto* scoped = node.prototype && node.prototype->name
-                                     ? node.prototype->name->as_if<ScopedNameSyntax>()
-                                     : nullptr;
-            if (scoped && scoped->left && scoped->left->getLastToken())
-                consider(node, scoped->left->getLastToken(), true);
-        }
-    };
-
-    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), offset);
-    state.tree->root().visit(visitor);
-    if (in_class)
-        *in_class = class_path(visitor.cls);
-    if (!visitor.result.empty())
-        return visitor.result;
-    return infer_current_scope_from_index(index, line);
 }
 
 static KeywordContextKind infer_keyword_context(const DocumentState& state, size_t offset) {
@@ -477,19 +335,17 @@ static KeywordContextKind infer_keyword_context(const DocumentState& state, size
     using namespace slang::syntax;
 
     struct Visitor : public SyntaxVisitor<Visitor> {
+        DocumentPlaces places;
         size_t offset;
         KeywordContextKind result{KeywordContextKind::General};
         size_t best_width{SIZE_MAX};
 
-        explicit Visitor(size_t offset) : offset(offset) {}
+        Visitor(const SyntaxTree& tree, size_t offset) : places(tree), offset(offset) {}
 
         void consider(const SyntaxNode& node, KeywordContextKind kind) {
-            const auto range = node.sourceRange();
-            if (!range_contains_offset(range, offset))
-                return;
-            const size_t width = range.end().offset() - range.start().offset();
-            if (width <= best_width) {
-                best_width = width;
+            if (const auto width = places.width_around(node, offset);
+                width && *width <= best_width) {
+                best_width = *width;
                 result = kind;
             }
         }
@@ -515,7 +371,7 @@ static KeywordContextKind infer_keyword_context(const DocumentState& state, size
         }
     };
 
-    Visitor visitor(offset);
+    Visitor visitor(*state.tree, offset);
     state.tree->root().visit(visitor);
     return visitor.result;
 }
@@ -544,97 +400,6 @@ static void dedupe_completion_items(std::vector<lsCompletionItem>& items) {
     items = std::move(deduped);
 }
 
-/// What @p state imports at 0-based @p line and @p col: from the `import` on, to the end of
-/// the module, interface or package it is in, or of the file.
-static std::vector<CompletionContext::Import> imports_at(const DocumentState& state, int line,
-                                                         int col) {
-    std::vector<CompletionContext::Import> imports;
-    if (!state.tree)
-        return imports;
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        const slang::SourceManager& sm;
-        std::pair<int, int> cursor; ///< 1-based line, 0-based column
-        std::vector<CompletionContext::Import>& imports;
-        slang::BufferID buffer; ///< of what is walked; the unit's own, whatever it `include`s
-
-        Visitor(const slang::SourceManager& sm, std::pair<int, int> cursor,
-                std::vector<CompletionContext::Import>& imports)
-            : sm(sm), cursor(cursor), imports(imports) {}
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            const auto end = syntax_end_pos_line1_col0(sm, node);
-            if (end.first != 0 && cursor >= end)
-                return;
-            const auto outside = std::exchange(
-                buffer, sm.getFullyExpandedLoc(node.sourceRange().start()).buffer());
-            visitDefault(node);
-            buffer = outside;
-        }
-        void handle(const PackageImportDeclarationSyntax& node) {
-            // Where the unit's own file spells it: a macro's usage, not its define.
-            if (cursor < spelled_pos_line1_col0(sm, node.keyword.location(), buffer))
-                return;
-            for (const auto* item : node.items)
-                if (item)
-                    imports.push_back(
-                        {token_value_text(item->package),
-                         item->item.kind == slang::parsing::TokenKind::Star
-                             ? std::string{}
-                             : token_value_text(item->item)});
-        }
-    } visitor(state.tree->sourceManager(), {line + 1, col}, imports);
-    const auto& root = state.tree->root();
-    // End of file is always in the file itself, unlike its first token.
-    if (const auto eof = root.getLastToken())
-        visitor.buffer = visitor.sm.getFullyExpandedLoc(eof.location()).buffer();
-    root.visit(visitor);
-    return imports;
-}
-
-static bool value_visible_in_context(const SyntaxIndex& index, const CompletionContext& ctx,
-                                     const ValueEntry& value) {
-    if (!ctx.current_scope_name.empty() && !value.parent_scope.empty() &&
-        value.parent_scope != ctx.current_scope_name) {
-        if (!index.package_names.count(value.parent_scope))
-            return false;
-
-        if (!ctx.imported(value.parent_scope, value.name))
-            return false;
-    }
-
-    return true;
-}
-
-static bool package_symbol_visible_in_identifier_context(const SyntaxIndex& index,
-                                                         const CompletionContext& ctx,
-                                                         std::string_view package_name,
-                                                         std::string_view symbol_name) {
-    if (package_name.empty() || !index.package_names.count(std::string(package_name)))
-        return true;
-
-    if (ctx.current_scope_name == package_name)
-        return true;
-
-    return ctx.imported(package_name, symbol_name);
-}
-
-static bool module_name_visible_in_identifier_context(const SyntaxIndex& index,
-                                                      const CompletionContext& ctx,
-                                                      const ModuleEntry& module) {
-    // Package names are global namespace qualifiers.  Keeping them visible lets
-    // users type `uvm_pkg::` even when package members themselves are hidden
-    // until imported or explicitly scoped.
-    if (index.package_names.count(module.name))
-        return true;
-
-    // Module/interface names are useful where an instantiation or declaration
-    // can start.  They are noise in procedural expression contexts such as
-    // `state = |`, so hide them there instead of globally removing
-    // instantiation completion.
-    return ctx.keyword_context != KeywordContextKind::Procedural;
-}
-
 // ── Item construction helper ──────────────────────────────────────────────────
 
 static lsCompletionItem make_item(std::string label, lsCompletionItemKind kind) {
@@ -642,187 +407,6 @@ static lsCompletionItem make_item(std::string label, lsCompletionItemKind kind) 
     item.label = std::move(label);
     item.kind = optional<lsCompletionItemKind>(kind);
     return item;
-}
-
-static std::string completion_ast_text(const slang::syntax::SyntaxNode& node) {
-    return trim_copy(node.toString());
-}
-
-static void push_unique_item(std::vector<lsCompletionItem>& items,
-                             std::unordered_set<std::string>& seen,
-                             std::string name,
-                             lsCompletionItemKind kind,
-                             std::string detail = {}) {
-    if (name.empty() || !seen.insert(name).second)
-        return;
-    auto item = make_item(std::move(name), kind);
-    if (!detail.empty())
-        item.detail = optional<std::string>(std::move(detail));
-    items.push_back(std::move(item));
-}
-
-static std::vector<lsCompletionItem>
-current_file_identifier_items_from_ast(const DocumentState& state, const CompletionContext& ctx) {
-    std::vector<lsCompletionItem> items;
-    if (!state.tree)
-        return items;
-    std::unordered_set<std::string> seen;
-    const size_t offset = position_to_offset(state.text, ctx.line, ctx.col);
-
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID buffer;
-        const CompletionContext& ctx;
-        size_t offset;
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string>& seen;
-        bool in_current_module{false};
-        bool in_subroutine{false};
-        int package_depth{0};
-        std::vector<bool> block_contains_cursor;
-
-        Visitor(const slang::SourceManager& sm, slang::BufferID buffer,
-                const CompletionContext& ctx, size_t offset, std::vector<lsCompletionItem>& items,
-                std::unordered_set<std::string>& seen)
-            : sm(sm), buffer(buffer), ctx(ctx), offset(offset), items(items), seen(seen) {}
-
-        bool contains(const SyntaxNode& node) const {
-            return range_contains_offset(sm, buffer, node.sourceRange(), offset);
-        }
-
-        bool before_cursor(const slang::parsing::Token& token) const {
-            return token && token.location().valid() && token.location().offset() <= offset;
-        }
-
-        void handle(const ModuleDeclarationSyntax& node) {
-            const std::string name(node.header->name.valueText());
-            if (node.kind == SyntaxKind::PackageDeclaration) {
-                push_unique_item(items, seen, name, lsCompletionItemKind::Module, "package");
-                ++package_depth;
-                visitDefault(node);
-                --package_depth;
-                return;
-            }
-            if (module_name_visible_in_identifier_context(SyntaxIndex{}, ctx,
-                                                          ModuleEntry{.name = name}))
-                push_unique_item(items, seen, name, lsCompletionItemKind::Module, "module");
-
-            const bool old = in_current_module;
-            in_current_module = contains(node);
-            if (in_current_module)
-                visitDefault(node);
-            in_current_module = old;
-        }
-
-        void handle(const ClassDeclarationSyntax& node) {
-            if (package_depth == 0)
-                push_unique_item(items, seen, std::string(node.name.valueText()),
-                                 lsCompletionItemKind::Class);
-            // The class the cursor is in contributes its properties and the
-            // enclosing method's locals, like a module does.
-            if (!contains(node))
-                return;
-            const bool old = in_current_module;
-            in_current_module = true;
-            visitDefault(node);
-            in_current_module = old;
-        }
-
-        // Another subroutine's locals are not in scope; the one the cursor is
-        // in -- `task cls::m` outside its class included -- is.
-        void handle(const FunctionDeclarationSyntax& node) {
-            if (!contains(node))
-                return;
-            const bool old = in_current_module;
-            in_current_module = in_subroutine = true;
-            visitDefault(node);
-            in_current_module = old;
-            in_subroutine = false;
-        }
-
-        void handle(const FunctionPortSyntax& node) {
-            if (in_subroutine && node.declarator)
-                push_unique_item(items, seen, std::string(node.declarator->name.valueText()),
-                                 lsCompletionItemKind::Variable,
-                                 node.dataType ? completion_ast_text(*node.dataType) : "");
-        }
-
-        void handle(const TypedefDeclarationSyntax& node) {
-            if (package_depth > 0)
-                return;
-            push_unique_item(items, seen, std::string(node.name.valueText()),
-                             node.type->kind == SyntaxKind::EnumType ? lsCompletionItemKind::Enum
-                                                                     : lsCompletionItemKind::TypeParameter);
-            if (const auto* enum_type = node.type->as_if<EnumTypeSyntax>()) {
-                for (const auto* member : enum_type->members) {
-                    if (member)
-                        push_unique_item(items, seen, std::string(member->name.valueText()),
-                                         lsCompletionItemKind::EnumMember);
-                }
-            }
-        }
-
-        void handle(const BlockStatementSyntax& node) {
-            if (!in_current_module)
-                return;
-            block_contains_cursor.push_back(contains(node));
-            visitDefault(node);
-            block_contains_cursor.pop_back();
-        }
-
-        bool visible_here() const {
-            return block_contains_cursor.empty() ||
-                   std::find(block_contains_cursor.begin(), block_contains_cursor.end(), true) !=
-                       block_contains_cursor.end();
-        }
-
-        void handle(const DataDeclarationSyntax& node) {
-            if (!in_current_module || !visible_here())
-                return;
-            const auto type = completion_ast_text(*node.type);
-            for (const auto* decl : node.declarators) {
-                if (!decl || !before_cursor(decl->name))
-                    continue;
-                push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                 lsCompletionItemKind::Variable, type);
-            }
-            visitDefault(node);
-        }
-
-        void handle(const LocalVariableDeclarationSyntax& node) {
-            if (!in_current_module || !visible_here())
-                return;
-            const auto type = completion_ast_text(*node.type);
-            for (const auto* decl : node.declarators) {
-                if (!decl || !before_cursor(decl->name))
-                    continue;
-                push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                 lsCompletionItemKind::Variable, type);
-            }
-            visitDefault(node);
-        }
-
-        void handle(const PortDeclarationSyntax& node) {
-            if (!in_current_module)
-                return;
-            const auto type = completion_ast_text(*node.header);
-            for (const auto* decl : node.declarators) {
-                if (decl)
-                    push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                     lsCompletionItemKind::Variable, type);
-            }
-        }
-    };
-
-    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), ctx, offset,
-                    items, seen);
-    state.tree->root().visit(visitor);
-    return items;
-}
-
-static std::string current_ast_decl_text(const slang::syntax::SyntaxNode& node) {
-    return trim_copy(node.toString());
 }
 
 /// What can be connected in `m u (.` or overridden in `m #(.`, of the module @p ctx is in.
@@ -892,305 +476,84 @@ current_file_macro_items_from_ast(const DocumentState& state, bool with_backtick
     return items;
 }
 
-static void current_ast_emit_package_member(const slang::syntax::MemberSyntax& member,
-                                            std::vector<lsCompletionItem>& items,
-                                            std::unordered_set<std::string>& seen) {
-    using namespace slang::syntax;
-    if (const auto* td = member.as_if<TypedefDeclarationSyntax>()) {
-        push_unique_item(items, seen, std::string(td->name.valueText()),
-                         td->type->kind == SyntaxKind::EnumType ? lsCompletionItemKind::Enum
-                                                                : lsCompletionItemKind::TypeParameter);
-        if (const auto* enum_type = td->type->as_if<EnumTypeSyntax>()) {
-            for (const auto* em : enum_type->members) {
-                if (em)
-                    push_unique_item(items, seen, std::string(em->name.valueText()),
-                                     lsCompletionItemKind::EnumMember);
-            }
-        }
-    } else if (const auto* cls = member.as_if<ClassDeclarationSyntax>()) {
-        push_unique_item(items, seen, std::string(cls->name.valueText()), lsCompletionItemKind::Class);
-    } else if (const auto* fn = member.as_if<FunctionDeclarationSyntax>()) {
-        push_unique_item(items, seen, completion_ast_text(*fn->prototype->name),
-                         lsCompletionItemKind::Function);
-    } else if (const auto* data = member.as_if<DataDeclarationSyntax>()) {
-        for (const auto* decl : data->declarators) {
-            if (decl)
-                push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                 lsCompletionItemKind::Variable);
-        }
-    } else if (const auto* ps = member.as_if<ParameterDeclarationStatementSyntax>()) {
-        if (const auto* param = ps->parameter->as_if<ParameterDeclarationSyntax>()) {
-            for (const auto* decl : param->declarators) {
-                if (decl)
-                    push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                     lsCompletionItemKind::Constant);
-            }
-        }
-    }
-}
-
-/// Every class this buffer declares, for the contexts that admit only a class
-/// name: `new` and an `extends`/`implements` base.
-static std::vector<lsCompletionItem>
-current_file_class_name_items_from_ast(const DocumentState& state) {
-    std::vector<lsCompletionItem> items;
-    if (!state.tree)
-        return items;
-    std::unordered_set<std::string> seen;
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string>& seen;
-        Visitor(std::vector<lsCompletionItem>& items, std::unordered_set<std::string>& seen)
-            : items(items), seen(seen) {}
-        void handle(const ClassDeclarationSyntax& node) {
-            push_unique_item(items, seen, std::string(node.name.valueText()), lsCompletionItemKind::Class);
-            visitDefault(node);
-        }
-    } visitor(items, seen);
-    state.tree->root().visit(visitor);
-    return items;
-}
-
-static void append_current_file_imported_package_items(const DocumentState& state,
-                                                       const CompletionContext& ctx,
-                                                       std::vector<lsCompletionItem>& items) {
-    if (!state.tree)
-        return;
-    std::unordered_set<std::string> imported_pkgs;
-    std::unordered_set<std::string> wildcard_pkgs;
-    std::unordered_set<std::string> explicit_symbols;
-    for (const auto& import : ctx.imports) {
-        imported_pkgs.insert(import.package);
-        if (import.symbol.empty())
-            wildcard_pkgs.insert(import.package);
-        else
-            explicit_symbols.insert(import.symbol);
-    }
-    using namespace slang::syntax;
-    if (imported_pkgs.empty())
-        return;
-    std::unordered_set<std::string> seen;
-    struct PackageVisitor : SyntaxVisitor<PackageVisitor> {
-        const std::unordered_set<std::string>& pkgs;
-        const std::unordered_set<std::string>& wildcard_pkgs;
-        const std::unordered_set<std::string>& explicit_symbols;
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string>& seen;
-        PackageVisitor(const std::unordered_set<std::string>& pkgs,
-                       const std::unordered_set<std::string>& wildcard_pkgs,
-                       const std::unordered_set<std::string>& explicit_symbols,
-                       std::vector<lsCompletionItem>& items, std::unordered_set<std::string>& seen)
-            : pkgs(pkgs), wildcard_pkgs(wildcard_pkgs), explicit_symbols(explicit_symbols),
-              items(items), seen(seen) {}
-        void handle(const ModuleDeclarationSyntax& node) {
-            const std::string pkg_name(node.header->name.valueText());
-            if (node.kind != SyntaxKind::PackageDeclaration || !pkgs.count(pkg_name))
-                return;
-            std::vector<lsCompletionItem> tmp;
-            std::unordered_set<std::string> tmp_seen;
-            for (const auto* member : node.members) {
-                if (member)
-                    current_ast_emit_package_member(*member, tmp, tmp_seen);
-            }
-            for (auto& item : tmp) {
-                if (wildcard_pkgs.count(pkg_name) || explicit_symbols.count(item.label))
-                    push_unique_item(items, seen, item.label,
-                                     item.kind ? *item.kind : lsCompletionItemKind::Variable);
-            }
-        }
-    } pv(imported_pkgs, wildcard_pkgs, explicit_symbols, items, seen);
-    state.tree->root().visit(pv);
-}
-
 // ── Providers ─────────────────────────────────────────────────────────────────
 
 // KeywordProvider: comprehensive context-aware SystemVerilog keyword list.
-class KeywordProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::Identifier ||
-               ctx.kind == CompletionContextKind::Unknown;
+static void append_keywords(KeywordContextKind context, std::vector<lsCompletionItem>& items) {
+    // Snippets must be context-aware just like keywords.  Editors usually
+    // render snippet labels in the same completion menu as keywords, so a
+    // context-insensitive snippet list makes class scope look as if it
+    // supports illegal module items:
+    //
+    //     class pkt;
+    //         |   // should suggest function/task/constraint-ish items,
+    //             // not always_comb / always_ff / generate.
+    //     endclass
+    //
+    // Keep the tables separate instead of filtering by string after the
+    // fact; this documents which structural templates are valid in each
+    // SyntaxTree-derived keyword context.
+    // clang-format off
+    static const char* kGeneral[] = {
+        "module","interface","package","class","program","primitive",
+        "function","task","typedef","struct","union","enum","import",
+        "logic","wire","reg","bit","byte","shortint","int","longint",
+        "integer","real","realtime","time","shortreal","string","chandle",
+        "event","void","signed","unsigned","packed","unpacked",
+        nullptr
+    };
+    static const char* kModuleItem[] = {
+        "assign","always_comb","always_ff","always_latch","always",
+        "initial","final","generate","endgenerate","endmodule",
+        "function","task","typedef","class","covergroup","property",
+        "sequence","clocking","parameter","localparam","genvar",
+        "logic","wire","import","export",
+        nullptr
+    };
+    static const char* kProcedural[] = {
+        "if","else","case","casez","casex","endcase","unique","unique0",
+        "priority","for","foreach","while","do","repeat","forever",
+        "return","break","continue","disable","begin","end","fork",
+        "join","join_any","join_none","assert","assume","cover",
+        "wait","@(posedge","@(negedge",
+        "$display","$write","$finish","$stop","$fatal","$error",
+        "$warning","$info","$cast","$bits","$size","$signed","$unsigned",
+        nullptr
+    };
+    static const char* kClass[] = {
+        "function","task","constraint","covergroup","rand","randc",
+        "static","virtual","local","protected","extern","pure",
+        "typedef","class","extends","implements","new","this","super",
+        "endclass",
+        nullptr
+    };
+    static const char* kCovergroup[] = {
+        "coverpoint","cross","bins","illegal_bins","ignore_bins",
+        "option","type_option","with","iff","endgroup",
+        nullptr
+    };
+    // clang-format on
+    const char** keywords = kGeneral;
+    switch (context) {
+    case KeywordContextKind::ModuleItem:
+        keywords = kModuleItem;
+        break;
+    case KeywordContextKind::Procedural:
+        keywords = kProcedural;
+        break;
+    case KeywordContextKind::Class:
+        keywords = kClass;
+        break;
+    case KeywordContextKind::Covergroup:
+        keywords = kCovergroup;
+        break;
+    case KeywordContextKind::General:
+        keywords = kGeneral;
+        break;
     }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& /*index*/,
-                                           const CancellationToken& /*tok*/) const override {
-        // Snippets must be context-aware just like keywords.  Editors usually
-        // render snippet labels in the same completion menu as keywords, so a
-        // context-insensitive snippet list makes class scope look as if it
-        // supports illegal module items:
-        //
-        //     class pkt;
-        //         |   // should suggest function/task/constraint-ish items,
-        //             // not always_comb / always_ff / generate.
-        //     endclass
-        //
-        // Keep the tables separate instead of filtering by string after the
-        // fact; this documents which structural templates are valid in each
-        // SyntaxTree-derived keyword context.
-        // clang-format off
-        static const char* kGeneral[] = {
-            "module","interface","package","class","program","primitive",
-            "function","task","typedef","struct","union","enum","import",
-            "logic","wire","reg","bit","byte","shortint","int","longint",
-            "integer","real","realtime","time","shortreal","string","chandle",
-            "event","void","signed","unsigned","packed","unpacked",
-            nullptr
-        };
-        static const char* kModuleItem[] = {
-            "assign","always_comb","always_ff","always_latch","always",
-            "initial","final","generate","endgenerate","endmodule",
-            "function","task","typedef","class","covergroup","property",
-            "sequence","clocking","parameter","localparam","genvar",
-            "logic","wire","import","export",
-            nullptr
-        };
-        static const char* kProcedural[] = {
-            "if","else","case","casez","casex","endcase","unique","unique0",
-            "priority","for","foreach","while","do","repeat","forever",
-            "return","break","continue","disable","begin","end","fork",
-            "join","join_any","join_none","assert","assume","cover",
-            "wait","@(posedge","@(negedge",
-            "$display","$write","$finish","$stop","$fatal","$error",
-            "$warning","$info","$cast","$bits","$size","$signed","$unsigned",
-            nullptr
-        };
-        static const char* kClass[] = {
-            "function","task","constraint","covergroup","rand","randc",
-            "static","virtual","local","protected","extern","pure",
-            "typedef","class","extends","implements","new","this","super",
-            "endclass",
-            nullptr
-        };
-        static const char* kCovergroup[] = {
-            "coverpoint","cross","bins","illegal_bins","ignore_bins",
-            "option","type_option","with","iff","endgroup",
-            nullptr
-        };
-        // clang-format on
-        const char** keywords = kGeneral;
-        switch (ctx.keyword_context) {
-        case KeywordContextKind::ModuleItem:
-            keywords = kModuleItem;
-            break;
-        case KeywordContextKind::Procedural:
-            keywords = kProcedural;
-            break;
-        case KeywordContextKind::Class:
-            keywords = kClass;
-            break;
-        case KeywordContextKind::Covergroup:
-            keywords = kCovergroup;
-            break;
-        case KeywordContextKind::General:
-            keywords = kGeneral;
-            break;
-        }
-        std::vector<lsCompletionItem> items;
-        for (int i = 0; keywords[i]; ++i)
-            items.push_back(make_item(keywords[i], lsCompletionItemKind::Keyword));
-        return items;
-    }
-};
-
-// IdentifierProvider: modules, classes, interfaces, typedefs, ports, macros.
-class IdentifierProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::Identifier ||
-               ctx.kind == CompletionContextKind::Unknown;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& tok) const override {
-        std::vector<lsCompletionItem> items;
-
-        for (const auto& v : index.values) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!value_visible_in_context(index, ctx, v))
-                continue;
-
-            auto item = make_item(v.name,
-                                  (v.kind == "function") ? lsCompletionItemKind::Function
-                                  : (v.kind == "task")   ? lsCompletionItemKind::Method
-                                                        : lsCompletionItemKind::Variable);
-            std::string detail = v.kind;
-            if (!v.type.empty())
-                detail += (detail.empty() ? "" : " ") + v.type;
-            if (!detail.empty())
-                item.detail = optional<std::string>(std::move(detail));
-            items.push_back(std::move(item));
-        }
-
-        for (const auto& m : index.modules) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!module_name_visible_in_identifier_context(index, ctx, m))
-                continue;
-            const bool is_iface = index.interface_names.count(m.name) > 0;
-            const bool is_pkg   = index.package_names.count(m.name)   > 0;
-            const lsCompletionItemKind k = is_pkg   ? lsCompletionItemKind::Module
-                                           : is_iface ? lsCompletionItemKind::Interface
-                                                      : lsCompletionItemKind::Module;
-            auto it = make_item(m.name, k);
-            it.detail = optional<std::string>(is_iface ? std::string("interface")
-                                              : is_pkg  ? std::string("package")
-                                                        : std::string("module"));
-            items.push_back(std::move(it));
-
-            if (m.name != ctx.current_scope_name)
-                continue;
-            for (const auto& p : m.ports) {
-                auto pi = make_item(p.name, lsCompletionItemKind::Variable);
-                if (!p.direction.empty() || !p.type.empty())
-                    pi.detail = optional<std::string>(p.direction + " " + p.type);
-                items.push_back(std::move(pi));
-            }
-        }
-
-        for (const auto& c : index.classes) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!package_symbol_visible_in_identifier_context(index, ctx, c.parent_scope, c.name))
-                continue;
-            items.push_back(make_item(c.name, lsCompletionItemKind::Class));
-        }
-
-        for (const auto& t : index.typedefs) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!package_symbol_visible_in_identifier_context(index, ctx, t.parent_scope, t.name))
-                continue;
-            if (t.is_enum) {
-                auto it = make_item(t.name, lsCompletionItemKind::Enum);
-                it.detail = optional<std::string>("enum");
-                items.push_back(std::move(it));
-                for (const auto& em : t.enum_members) {
-                    if (package_symbol_visible_in_identifier_context(index, ctx, t.parent_scope,
-                                                                     em.name))
-                        items.push_back(make_item(em.name, lsCompletionItemKind::EnumMember));
-                }
-            } else {
-                auto it = make_item(t.name, lsCompletionItemKind::TypeParameter);
-                if (!t.resolved.empty()) it.detail = optional<std::string>(t.resolved);
-                items.push_back(std::move(it));
-            }
-        }
-
-        std::unordered_set<std::string> seen_macros;
-        for (const auto& mac : index.macros) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!ctx.visible_macros.count(mac.name))
-                continue;
-            if (!seen_macros.insert(mac.name).second)
-                continue;
-            items.push_back(make_item("`" + mac.name,
-                                       mac.is_function_like ? lsCompletionItemKind::Function
-                                                            : lsCompletionItemKind::Constant));
-        }
-
-        return items;
-    }
-};
+    for (int i = 0; keywords[i]; ++i)
+        items.push_back(make_item(keywords[i], lsCompletionItemKind::Keyword));
+}
 
 static lsCompletionItem macro_item(const MacroEntry& mac) {
     auto item = make_item(mac.name, mac.is_function_like ? lsCompletionItemKind::Function
@@ -1208,193 +571,98 @@ static lsCompletionItem macro_item(const MacroEntry& mac) {
     return item;
 }
 
-// MacroProvider: `define macro names (Macro trigger context).
-class MacroProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::Macro;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& /*tok*/) const override {
-        std::vector<lsCompletionItem> items;
-        std::unordered_set<std::string> seen_macros;
-        for (const auto& mac : index.macros) {
-            if (!ctx.visible_macros.count(mac.name))
-                continue;
-            if (!seen_macros.insert(mac.name).second)
-                continue;
-            items.push_back(macro_item(mac));
-        }
-        return items;
-    }
-};
-
-class NewExpressionProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::NewExpression;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& /*ctx*/,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& tok) const override {
-        std::vector<lsCompletionItem> items;
-        for (const auto& c : index.classes) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            auto item = make_item(c.name, lsCompletionItemKind::Class);
+/// The classes @p index declares, to construct or to extend one: the name alone where a type
+/// is written, and where a value is a call.
+static void append_classes(const SyntaxIndex& index, CompletionContextKind kind,
+                           std::vector<lsCompletionItem>& items) {
+    for (const auto& cls : index.classes) {
+        auto item = make_item(cls.name, lsCompletionItemKind::Class);
+        if (kind == CompletionContextKind::NewExpression) {
             item.detail = optional<std::string>("class constructor");
-            item.insertText = optional<std::string>(c.name + "::new($0)");
+            item.insertText = optional<std::string>(cls.name + "::new($0)");
             item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-            items.push_back(std::move(item));
+        } else {
+            item.detail = optional<std::string>(
+                cls.parent_scope.empty() ? "class" : "class in " + cls.parent_scope);
         }
-        return items;
+        items.push_back(std::move(item));
     }
-};
+}
 
-// BaseClassProvider: class names for an `extends`/`implements` clause.
-//
-// Unlike NewExpressionProvider this emits the bare name: the text being
-// completed is a type reference, not a constructor call, so a `::new()`
-// snippet would be wrong here.
-class BaseClassProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::BaseClass;
+static void append_snippets(KeywordContextKind context, std::vector<lsCompletionItem>& items) {
+    struct S {
+        const char* label;
+        const char* body;
+    };
+    // clang-format off
+    static const S kGeneralSnips[] = {
+        {"module",       "module ${1:name} (\n    $0\n);\n\nendmodule"},
+        {"interface",    "interface ${1:name} (\n    $0\n);\n\nendinterface"},
+        {"package",      "package ${1:name};\n    $0\nendpackage"},
+        {"class",        "class ${1:name};\n    $0\nendclass"},
+        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
+        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
+        {nullptr, nullptr}
+    };
+    static const S kModuleItemSnips[] = {
+        {"class",        "class ${1:name};\n    $0\nendclass"},
+        {"always_ff",    "always_ff @(posedge ${1:clk} or negedge ${2:rst_n}) begin\n    $0\nend"},
+        {"always_comb",  "always_comb begin\n    $0\nend"},
+        {"always_latch", "always_latch begin\n    $0\nend"},
+        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
+        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
+        {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
+        {"generate",     "generate\n    $0\nendgenerate"},
+        {nullptr, nullptr}
+    };
+    static const S kProceduralSnips[] = {
+        {"case",         "case (${1:expr})\n    default: $0\nendcase"},
+        {"for",          "for (int ${1:i} = 0; ${1:i} < ${2:N}; ++${1:i}) begin\n    $0\nend"},
+        {"foreach",      "foreach (${1:arr}[${2:i}]) begin\n    $0\nend"},
+        {nullptr, nullptr}
+    };
+    static const S kClassSnips[] = {
+        {"class",        "class ${1:name};\n    $0\nendclass"},
+        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
+        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
+        {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
+        {nullptr, nullptr}
+    };
+    static const S kCovergroupSnips[] = {
+        {nullptr, nullptr}
+    };
+    // clang-format on
+
+    const S* snippets = kGeneralSnips;
+    switch (context) {
+    case KeywordContextKind::ModuleItem:
+        snippets = kModuleItemSnips;
+        break;
+    case KeywordContextKind::Procedural:
+        snippets = kProceduralSnips;
+        break;
+    case KeywordContextKind::Class:
+        snippets = kClassSnips;
+        break;
+    case KeywordContextKind::Covergroup:
+        snippets = kCovergroupSnips;
+        break;
+    case KeywordContextKind::General:
+        snippets = kGeneralSnips;
+        break;
     }
 
-    std::vector<lsCompletionItem> provide(const CompletionContext& /*ctx*/,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& tok) const override {
-        std::vector<lsCompletionItem> items;
-        for (const auto& c : index.classes) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            auto item = make_item(c.name, lsCompletionItemKind::Class);
-            item.detail = optional<std::string>(c.parent_scope.empty()
-                                                    ? std::string("class")
-                                                    : "class in " + c.parent_scope);
-            items.push_back(std::move(item));
-        }
-        return items;
+    for (int i = 0; snippets[i].label; ++i) {
+        lsCompletionItem item;
+        item.label = snippets[i].label;
+        item.kind = optional<lsCompletionItemKind>(lsCompletionItemKind::Snippet);
+        item.detail = optional<std::string>("snippet");
+        item.insertText = optional<std::string>(snippets[i].body);
+        item.insertTextFormat =
+            optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
+        items.push_back(std::move(item));
     }
-};
-
-class EventControlProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::EventControl;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& tok) const override {
-        std::vector<lsCompletionItem> items;
-        for (const auto& v : index.values) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!ctx.current_scope_name.empty() && !v.parent_scope.empty() &&
-                v.parent_scope != ctx.current_scope_name &&
-                !index.package_names.count(v.parent_scope))
-                continue;
-            auto item = make_item(v.name, lsCompletionItemKind::Variable);
-            std::string detail = v.kind;
-            if (!v.type.empty())
-                detail += (detail.empty() ? "" : " ") + v.type;
-            if (!detail.empty())
-                item.detail = optional<std::string>(std::move(detail));
-            items.push_back(std::move(item));
-        }
-        return items;
-    }
-};
-
-// SnippetProvider: structural snippets for common SV constructs.
-class SnippetProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::Identifier ||
-               ctx.kind == CompletionContextKind::Unknown;
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& /*index*/,
-                                           const CancellationToken& /*tok*/) const override {
-        struct S {
-            const char* label;
-            const char* body;
-        };
-        // clang-format off
-        static const S kGeneralSnips[] = {
-            {"module",       "module ${1:name} (\n    $0\n);\n\nendmodule"},
-            {"interface",    "interface ${1:name} (\n    $0\n);\n\nendinterface"},
-            {"package",      "package ${1:name};\n    $0\nendpackage"},
-            {"class",        "class ${1:name};\n    $0\nendclass"},
-            {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-            {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-            {nullptr, nullptr}
-        };
-        static const S kModuleItemSnips[] = {
-            {"class",        "class ${1:name};\n    $0\nendclass"},
-            {"always_ff",    "always_ff @(posedge ${1:clk} or negedge ${2:rst_n}) begin\n    $0\nend"},
-            {"always_comb",  "always_comb begin\n    $0\nend"},
-            {"always_latch", "always_latch begin\n    $0\nend"},
-            {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-            {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-            {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
-            {"generate",     "generate\n    $0\nendgenerate"},
-            {nullptr, nullptr}
-        };
-        static const S kProceduralSnips[] = {
-            {"case",         "case (${1:expr})\n    default: $0\nendcase"},
-            {"for",          "for (int ${1:i} = 0; ${1:i} < ${2:N}; ++${1:i}) begin\n    $0\nend"},
-            {"foreach",      "foreach (${1:arr}[${2:i}]) begin\n    $0\nend"},
-            {nullptr, nullptr}
-        };
-        static const S kClassSnips[] = {
-            {"class",        "class ${1:name};\n    $0\nendclass"},
-            {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-            {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-            {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
-            {nullptr, nullptr}
-        };
-        static const S kCovergroupSnips[] = {
-            {nullptr, nullptr}
-        };
-        // clang-format on
-
-        const S* snippets = kGeneralSnips;
-        switch (ctx.keyword_context) {
-        case KeywordContextKind::ModuleItem:
-            snippets = kModuleItemSnips;
-            break;
-        case KeywordContextKind::Procedural:
-            snippets = kProceduralSnips;
-            break;
-        case KeywordContextKind::Class:
-            snippets = kClassSnips;
-            break;
-        case KeywordContextKind::Covergroup:
-            snippets = kCovergroupSnips;
-            break;
-        case KeywordContextKind::General:
-            snippets = kGeneralSnips;
-            break;
-        }
-
-        std::vector<lsCompletionItem> items;
-        for (int i = 0; snippets[i].label; ++i) {
-            lsCompletionItem item;
-            item.label = snippets[i].label;
-            item.kind = optional<lsCompletionItemKind>(lsCompletionItemKind::Snippet);
-            item.detail = optional<std::string>("snippet");
-            item.insertText = optional<std::string>(snippets[i].body);
-            item.insertTextFormat =
-                optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-            items.push_back(std::move(item));
-        }
-        return items;
-    }
-};
+}
 
 // ── `include "…" files (#214) ──────────────────────────────────────────────────
 //
@@ -1517,8 +785,7 @@ list_include_dir(const std::filesystem::path::string_type& key) {
 /// The listing of each of @p keys, in order.  One lock for all hits, since a
 /// warm request asks for every +incdir+; misses are listed outside it.
 std::vector<std::shared_ptr<const IncludeDirListing>>
-include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys,
-                     const CancellationToken& tok) {
+include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys) {
     auto& cache = include_dir_cache();
     std::vector<std::shared_ptr<const IncludeDirListing>> listings(keys.size());
     uint64_t generation = 0;
@@ -1532,8 +799,6 @@ include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys
     for (size_t i = 0; i < keys.size(); ++i) {
         if (listings[i])
             continue;
-        if (tok.cancelled)
-            throw CompletionCancelled{};
         listings[i] = list_include_dir(keys[i]);
         std::lock_guard<std::mutex> lock(cache.mutex);
         ++cache.listings;
@@ -1552,8 +817,7 @@ include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys
 std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
                                                  const CompletionContext& ctx,
                                                  const Analyzer& analyzer,
-                                                 const DesignConfig& design,
-                                                 const CancellationToken& tok) {
+                                                 const DesignConfig& design) {
     const std::string_view typed = ctx.prefix;
 #ifdef _WIN32
     const size_t slash = typed.find_last_of("/\\");
@@ -1622,9 +886,7 @@ std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
     keys.reserve(bases.size());
     for (const auto& base : bases)
         keys.push_back(include_dir_key(base, dir_part));
-    for (const auto& listing : include_dir_listings(keys, tok)) {
-        if (tok.cancelled)
-            throw CompletionCancelled{};
+    for (const auto& listing : include_dir_listings(keys)) {
         for (const auto& name : listing->files) {
             const auto kind = classify_hdl_path(std::string_view(name), design);
             if (kind == HdlFileKind::Header || kind == HdlFileKind::Source)
@@ -1759,11 +1021,11 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
     return parsed && latest && parsed->text == latest->text ? parsed : latest;
 }
 
-// ── Class scope and project layers ────────────────────────────────────────────
+// ── Project macros ────────────────────────────────────────────────────────────
 
-/// A bare identifier in a uvm_component method inherits hundreds of names, and
-/// a project can define thousands of macros: those contexts send the best this
-/// many with `isIncomplete`, and the client asks again as the prefix grows.
+/// A name in a uvm_component method can be one of hundreds that it inherits, and
+/// a project can define thousands of macros: the best this many are sent, with
+/// `isIncomplete`, and the client asks again as the prefix grows.
 static constexpr size_t kMaxCompletionItems = 200;
 
 /// Every macro the asking file's project defines, in any of its files.  A file
@@ -1872,52 +1134,7 @@ static bool append_project_macro_items(const DocumentState& state, const Complet
     return truncated;
 }
 
-// ── CompletionEngine ──────────────────────────────────────────────────────────
-
-CompletionEngine::CompletionEngine() {
-    // Semantic providers first (they have narrower accepts() and higher
-    // relevance); structural providers last.
-    providers_.push_back(std::make_unique<MacroProvider>());
-    providers_.push_back(std::make_unique<NewExpressionProvider>());
-    providers_.push_back(std::make_unique<BaseClassProvider>());
-    providers_.push_back(std::make_unique<EventControlProvider>());
-    providers_.push_back(std::make_unique<IdentifierProvider>());
-    providers_.push_back(std::make_unique<SnippetProvider>());
-    providers_.push_back(std::make_unique<KeywordProvider>());
-}
-
-static bool completion_context_needs_project_index(CompletionContextKind kind) {
-    switch (kind) {
-    case CompletionContextKind::MemberAccess:
-        // A variable in the current file can have a class/interface/typedef
-        // type declared in a filelist library file.
-        return true;
-    case CompletionContextKind::PackageScope:
-        // Explicit `pkg::` / `class::` asks for symbols from that scope, which
-        // commonly lives in a package library listed in .f.
-        return true;
-    case CompletionContextKind::NewExpression:
-        // Class construction is an explicit class-oriented context.  Project
-        // classes are useful here, but this context is much less frequent than
-        // generic identifier completion.
-        return true;
-    case CompletionContextKind::BaseClass:
-        // `extends`/`implements` names a class, and a base class living in a
-        // different file is the normal case, not the exception: a child in a
-        // live buffer extending a base in a closed project file is exactly the
-        // shape UVM and any layered testbench has.  Like NewExpression this is
-        // an explicit, rare, class-only position, so consulting the project
-        // index here does not put a project-wide scan on ordinary typing.
-        return true;
-    case CompletionContextKind::Identifier:
-    case CompletionContextKind::Macro:
-    case CompletionContextKind::IncludeFile:
-    case CompletionContextKind::EventControl:
-    case CompletionContextKind::Unknown:
-        return false;
-    }
-    return false;
-}
+// ── The list ──────────────────────────────────────────────────────────────────
 
 /// What an assignment assigns to: a name, 0-based, and how many `[i]` stand behind it.
 struct Assigned {
@@ -2009,47 +1226,33 @@ static std::optional<Analyzer::Members> members_before(const std::shared_ptr<con
     return analyzer.members_after(state, place_in(text, behind));
 }
 
-static lsCompletionItem member_item(const Analyzer::Members::Member& member, bool scope) {
+static lsCompletionItemKind kind_of(const Analyzer::Members::Member& member, bool after_dot) {
     using enum names::DeclKind;
-    auto kind = lsCompletionItemKind::Field;
     switch (member.kind) {
     case Class:
-        kind = lsCompletionItemKind::Class;
-        break;
+        return lsCompletionItemKind::Class;
     case Typedef:
+        if (member.enumeration)
+            return lsCompletionItemKind::Enum;
+        [[fallthrough]];
     case ForwardTypedef:
     case TypeParameter:
-        kind = lsCompletionItemKind::TypeParameter;
-        break;
+        return lsCompletionItemKind::TypeParameter;
     case Subroutine:
     case Prototype:
-        kind = scope ? lsCompletionItemKind::Function : lsCompletionItemKind::Method;
-        break;
+        return after_dot ? lsCompletionItemKind::Method : lsCompletionItemKind::Function;
     case EnumMember:
-        kind = lsCompletionItemKind::EnumMember;
-        break;
+        return lsCompletionItemKind::EnumMember;
     case Interface:
     case Modport:
-        kind = lsCompletionItemKind::Interface;
-        break;
+        return lsCompletionItemKind::Interface;
     case Module:
+    case Package:
     case Instance:
-        kind = lsCompletionItemKind::Module;
-        break;
-    case Variable:
-    case Parameter:
-        if (scope)
-            kind = lsCompletionItemKind::Variable;
-        break;
+        return lsCompletionItemKind::Module;
     default:
-        break;
+        return after_dot ? lsCompletionItemKind::Field : lsCompletionItemKind::Variable;
     }
-    auto item = make_item(member.name, kind);
-    if (!member.detail.empty())
-        item.detail = optional<std::string>(member.detail);
-    else if (member.kind == Modport)
-        item.detail = optional<std::string>("modport");
-    return item;
 }
 
 /// Whether @p member can stand after the dot or `::`.
@@ -2071,10 +1274,32 @@ static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::
     }
 }
 
-/// Whether @p member of the class around can be named with nothing before it.
-static bool can_stand_alone(const Analyzer::Members::Member& member) {
-    return member.name != "new" && member.kind != names::DeclKind::Formal &&
-           member.kind != names::DeclKind::Constraint;
+/// Whether a name of @p kind can be written in @p context with nothing before it.
+static bool can_stand_alone(std::string_view name, names::DeclKind kind,
+                            const CompletionContext& context) {
+    using enum names::DeclKind;
+    if (name == "new")
+        return false;
+    const bool event = context.kind == CompletionContextKind::EventControl;
+    switch (kind) {
+    case Constraint:
+        return false;
+    case Module:
+    case Interface:
+        // They start an instantiation or a declaration, and are noise in `state = |`.
+        return !event && context.keyword_context != KeywordContextKind::Procedural;
+    case Package:
+    case Class:
+    case Typedef:
+    case ForwardTypedef:
+    case TypeParameter:
+    case Parameter:
+    case EnumMember:
+    case Block:
+        return !event;
+    default:
+        return true;
+    }
 }
 
 /// The methods of arrays and queues (LRM 7.9, 7.10, 7.12).
@@ -2083,8 +1308,7 @@ static void append_array_methods(std::vector<lsCompletionItem>& items) {
         items.push_back(make_item(std::string(name), lsCompletionItemKind::Method));
 }
 
-CompletionContext CompletionEngine::detect_context(const DocumentState& state, int line, int col,
-                                                    const SyntaxIndex& index) const {
+static CompletionContext detect_context(const DocumentState& state, int line, int col) {
     const std::string& text = state.text;
     CompletionContext ctx;
     ctx.line = line;
@@ -2107,7 +1331,6 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
         return ctx;
     }
 
-    ctx.current_scope_name = infer_current_scope(state, index, offset, line);
     ctx.keyword_context = infer_keyword_context(state, offset);
 
     // Step 1: read the prefix (identifier chars already typed after trigger)
@@ -2192,305 +1415,177 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
     return ctx;
 }
 
-void CompletionEngine::rank_and_sort(std::vector<lsCompletionItem>& items,
-                                      const CompletionContext& ctx,
-                                      const std::unordered_set<std::string>& local_names,
-                                      const std::unordered_set<std::string>& expected_names,
-                                      const std::unordered_set<std::string>& same_type_names,
-                                      const std::unordered_map<std::string, int>& member_depth) const {
-    // Compute scores using a parallel index array — items stay in place during
-    // scoring and sorting so each item is moved only once into the output.
-    std::vector<std::pair<int, size_t>> scored; // (score, original index)
-    scored.reserve(items.size());
+/// What is known of a name beside how it matches.
+struct Standing {
+    bool expected{false};  ///< a literal of the enum that is assigned to
+    bool same_type{false}; ///< has the type of what is assigned to
+    int level{-1};         ///< how far out it is declared; none of a keyword or a macro
+};
 
-    for (size_t i = 0; i < items.size(); ++i) {
-        const auto& item = items[i];
-        const std::string_view candidate =
-            item.filterText ? std::string_view(*item.filterText)
-                            : std::string_view(item.label);
-        const int s = prefix_score(candidate, ctx.prefix);
-        if (s > 0 || ctx.prefix.empty()) {
-            // Scope score: +30 if declared in the current document's index.
-            const int scope     = local_names.count(item.label)      ? 30   : 0;
-            const int expected  = expected_names.count(item.label)   ? 1000 : 0;
-            const int same_type = same_type_names.count(item.label)  ? 500  : 0;
-            int score = s + scope + expected + same_type;
-            if (!member_depth.empty()) {
-                // In a class method: a real prefix match first, then the class's
-                // own names and locals, then each base level nearest first.
-                const auto it = member_depth.find(item.label);
-                const int depth_rank = it == member_depth.end() ? 0 : 9 - std::min(it->second, 8);
-                // Each band outweighs everything below it (s + scope <= 130).
-                score = (expected + same_type) * 10 + (s >= 50 ? 3000 : 0) + depth_rank * 150 +
-                        s + scope;
-            }
-            scored.push_back({score, i});
-        }
-    }
-
-    std::stable_sort(scored.begin(), scored.end(), [&](const auto& a, const auto& b) {
-        if (a.first != b.first) return a.first > b.first;
-        return items[a.second].label < items[b.second].label;
-    });
-
-    std::vector<lsCompletionItem> sorted;
-    sorted.reserve(scored.size());
-    char buf[8];
-    for (size_t i = 0; i < scored.size(); ++i) {
-        std::snprintf(buf, sizeof(buf), "%05zu", i);
-        auto& item = items[scored[i].second];
-        item.sortText = optional<std::string>(std::string(buf));
-        sorted.push_back(std::move(item));
-    }
-    items = std::move(sorted);
+/// The best first: a literal of the enum that is assigned to, a value of that type, what
+/// starts with what is typed, what is declared nearest, and the closest match.
+static int score_of(const lsCompletionItem& item, const Standing& standing,
+                    std::string_view prefix) {
+    const int match = prefix_score(item.filterText ? *item.filterText : item.label, prefix);
+    if (match == 0)
+        return 0;
+    // Each weighs more than all below it: a match is at most 100.
+    return (standing.expected ? 10000 : 0) + (standing.same_type ? 5000 : 0) +
+           (match >= 50 ? 2000 : 0) +
+           (standing.level < 0 ? 0 : 9 - std::min(standing.level, 8)) * 150 + match;
 }
 
-CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& params,
-                                           const std::shared_ptr<const DocumentState>& snapshot,
-                                           const Analyzer& analyzer,
-                                           const CancellationToken& tok,
-                                           const DesignConfig& design) const {
+/// Leaves the @p limit best that match @p prefix, in order; returns whether any were left out.
+static bool keep_best(std::vector<lsCompletionItem>& items,
+                      const std::unordered_map<std::string, Standing>& standings,
+                      std::string_view prefix, size_t limit) {
+    std::vector<std::pair<int, size_t>> scored; // the index in `items`
+    scored.reserve(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto known = standings.find(items[i].label);
+        if (const int score =
+                score_of(items[i], known == standings.end() ? Standing{} : known->second, prefix))
+            scored.push_back({score, i});
+    }
+    std::ranges::stable_sort(scored, [&](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first > b.first
+                                  : items[a.second].label < items[b.second].label;
+    });
+    const bool more = scored.size() > limit;
+    scored.resize(std::min(scored.size(), limit));
+
+    std::vector<lsCompletionItem> best;
+    best.reserve(scored.size());
+    char number[8];
+    for (const auto& [score, i] : scored) {
+        std::snprintf(number, sizeof(number), "%05zu", best.size());
+        items[i].sortText = optional<std::string>(number);
+        best.push_back(std::move(items[i]));
+    }
+    items = std::move(best);
+    return more;
+}
+
+CompletionList complete(const lsTextDocumentPositionParams& params,
+                        const std::shared_ptr<const DocumentState>& snapshot,
+                        const Analyzer& analyzer, const DesignConfig& design) {
     const DocumentState& state = *snapshot;
     CompletionList result;
     result.isIncomplete = false;
 
     const int line = params.position.line;
-    const int col  = params.position.character;
-    SyntaxIndex context_index;
+    const int col = params.position.character;
+    const size_t offset = position_to_offset(state.text, line, col);
 
-    CompletionContext ctx;
-    std::optional<Analyzer::Members> members;
-    try {
-        // Context detection should stay cheap for ordinary typing.  The current
-        // buffer index has enough information to decide whether the cursor is
-        // in a generic identifier, member access, named-port, parameter, macro,
-        // include, or explicit scope context.  Do not touch the .f project
-        // cache until after we know this request actually needs project-wide
-        // symbols.
-        //
-        // The index stays empty here on purpose.  Detection scans whatever it is
-        // given, and handing it the current file's full dynamic index measured
-        // ~18ms -> ~37ms per member-access completion on a UVM buffer for no
-        // change in results; the AST-based detection below already answers the
-        // questions detection actually asks.
-        members = members_before(snapshot, analyzer, position_to_offset(state.text, line, col));
-        ctx = detect_context(state, line, col, context_index);
-        if (members)
-            ctx.kind = members->scope ? CompletionContextKind::PackageScope
-                                      : CompletionContextKind::MemberAccess;
-    } catch (...) {
-        ctx.kind = CompletionContextKind::Identifier;
-    }
-    // A path, not a symbol: nothing below applies, and none of it should run.
-    if (ctx.kind == CompletionContextKind::IncludeFile) {
-        result.items = include_file_items(state, ctx, analyzer, design, tok);
-        return result;
-    }
-    // Imports and macros are the current file's only: an import written in another
-    // buffer must not make its package visible here, while the values the imports
-    // gate come from the other buffers' shards.
-    for (const auto& mac : get_dynamic_index(state).macros)
-        ctx.visible_macros.insert(mac.name);
-    ctx.imports = imports_at(state, line, col);
+    auto members = members_before(snapshot, analyzer, offset);
+    auto ctx = detect_context(state, line, col);
+    if (members)
+        ctx.kind = members->scope ? CompletionContextKind::PackageScope
+                                  : CompletionContextKind::MemberAccess;
 
-    // clangd-style index layering:
-    //
-    //   1. current file AST query    — exact unsaved text
-    //   2. dynamic/opened-file shard — other buffers parsed in this session
-    //   3. background project shard  — .f files parsed asynchronously
-    //
-    // The expensive/background layer is still context-gated.  Generic typing
-    // should not pull the whole .f project into the completion menu, but it is
-    // Other open buffers are consumed as per-file shards, not merged into the
-    // current file index.  This avoids rebuilding a full "all open files except
-    // current" SyntaxIndex on every edit-driven cache miss while still reusing
-    // each immutable DocumentState's cached dynamic SyntaxIndex.
-    // Deliberately empty: the current file contributes through the AST paths
-    // below, not through a provider index.  Copying the cached dynamic index
-    // here would add a full per-keystroke index copy for items that are already
-    // being emitted from the live AST.
-    SyntaxIndex completion_index;
-    auto opened_shards = analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_);
-    // The snapshot owns the only guaranteed reference to these shards: a
-    // concurrent didOpen/didChange replaces the per-file shard in the analyzer
-    // cache and the background publish replaces the snapshot itself.  Keep the
-    // snapshot alive for as long as the raw shard pointers are used.
-    std::shared_ptr<const ProjectIndexSnapshot> project_index;
-    std::vector<const SyntaxIndex*> project_shards;
-    if (completion_context_needs_project_index(ctx.kind)) {
-        project_index = analyzer.project_index_snapshot();
-        if (project_index) {
-            project_shards.reserve(project_index->shards.size());
-            for (const auto& shard : project_index->shards) {
-                if (shard.index)
-                    project_shards.push_back(shard.index.get());
-            }
-        }
-    }
-
-    // Collect symbol names declared in the current document for scope scoring.
-    // Include AST-derived block locals so live current-file symbols rank as
-    // local even though they are no longer stored in DocumentState::index by
-    // didChange.
-    std::unordered_set<std::string> local_names;
-    auto add_local_names = [&](const SyntaxIndex& index) {
-        for (const auto& m : index.modules)  local_names.insert(m.name);
-        for (const auto& c : index.classes)  local_names.insert(c.name);
-        for (const auto& t : index.typedefs) local_names.insert(t.name);
-        for (const auto& mac : index.macros) local_names.insert(mac.name);
-        for (const auto& v : index.values) {
-            if (v.parent_scope.empty() || v.parent_scope == ctx.current_scope_name)
-                local_names.insert(v.name);
-        }
-    };
-    add_local_names(completion_index);
-    for (const auto& shard : *opened_shards)
-        if (shard.index)
-            add_local_names(*shard.index);
-
-    std::vector<lsCompletionItem> all_items;
-    std::optional<Assigned> assigned; // where the value of an assignment is typed
-    std::shared_ptr<const DocumentState> assigned_in;
-    std::unordered_set<std::string> expected_names, same_type_names;
-    // Inside a class method: each offered name's distance from that class.
-    std::unordered_map<std::string, int> member_depth;
+    auto& items = result.items;
+    std::unordered_map<std::string, Standing> standings;
+    size_t limit = SIZE_MAX;
 
     switch (ctx.kind) {
+    case CompletionContextKind::IncludeFile: // a path, not a symbol
+        items = include_file_items(state, ctx, analyzer, design);
+        return result;
     case CompletionContextKind::Identifier:
-    case CompletionContextKind::Unknown:
     case CompletionContextKind::EventControl: {
-        // Identifier typing answers from the text-only placeholder
+        // Typing a name is answered from the text-only placeholder
         // (completion_document_state()); the last parse of this buffer still
-        // knows its declarations and which class the cursor is in.  Only the
-        // declarations: the context was detected on the current text.  Reading
-        // them walks that tree, which costs a fraction of its parse, so a file
-        // that parses slowly keeps the placeholder's instant answer.
-        constexpr auto kPreviousParseWalkBudget = std::chrono::milliseconds(50);
-        const DocumentState& parsed =
-            !state.tree && state.previous_parsed && state.previous_parsed->tree &&
-                    state.previous_parsed->parse_time <= kPreviousParseWalkBudget
-                ? *state.previous_parsed
-                : state;
-        std::vector<std::string> in_class;
-        ctx.current_scope_name =
-            infer_current_scope(parsed, context_index,
-                                position_to_offset(parsed.text, line, col), line, &in_class);
-        auto items = current_file_identifier_items_from_ast(parsed, ctx);
-        auto macros = current_file_macro_items_from_ast(state, true);
-        if (!in_class.empty()) {
-            const auto of_class = analyzer.members_of_class(
-                &parsed == &state ? snapshot : state.previous_parsed, in_class);
-            for (const auto& item : items)
-                member_depth.emplace(item.label, 0);
-            for (const auto& member : of_class.members)
-                if ((ctx.prefix.empty() || prefix_score(member.name, ctx.prefix) != 0) &&
-                    can_stand_alone(member) &&
-                    member_depth.try_emplace(member.name, member.level).second)
-                    items.push_back(member_item(member, false));
+        // knows what is declared around the cursor.  Only that is read there:
+        // the context was detected on the current text.  Putting the names
+        // together costs a fraction of a parse, so a file that parses slowly
+        // keeps the placeholder's instant answer.
+        constexpr auto kPreviousParseBudget = std::chrono::milliseconds(50);
+        const auto& parsed = !state.tree && state.previous_parsed && state.previous_parsed->tree &&
+                                     state.previous_parsed->parse_time <= kPreviousParseBudget
+                                 ? state.previous_parsed
+                                 : snapshot;
+        members = analyzer.visible_at(
+            parsed, {line, col}, [&](std::string_view name, names::DeclKind kind) {
+                return can_stand_alone(name, kind, ctx) && prefix_score(name, ctx.prefix) != 0;
+            });
+        for (const auto& member : members->members) {
+            items.push_back(make_item(member.name, kind_of(member, false)));
+            standings[member.name].level = member.level;
         }
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
-        all_items.insert(all_items.end(), std::make_move_iterator(macros.begin()),
-                         std::make_move_iterator(macros.end()));
-        append_current_file_imported_package_items(state, ctx, all_items);
         // The previous parse has the assignment too when only its value was typed since.
-        size_t behind = position_to_offset(state.text, line, col);
+        size_t behind = offset;
         backward_read_word(state.text, behind);
         backward_skip_ws(state.text, behind);
-        if (parsed.text.compare(0, behind, state.text, 0, behind) == 0)
-            assigned = assigned_before(parsed, behind);
-        assigned_in = &parsed == &state ? snapshot : state.previous_parsed;
+        if (parsed->text.compare(0, behind, state.text, 0, behind) == 0)
+            if (const auto assigned = assigned_before(*parsed, behind)) {
+                std::vector<std::string_view> names;
+                for (const auto& member : members->members)
+                    names.push_back(member.name);
+                const auto fitting =
+                    analyzer.fitting(parsed, assigned->name, assigned->selects, names);
+                for (const auto& value : fitting.values)
+                    standings[value].same_type = true;
+                for (const auto& literal : fitting.literals) {
+                    standings[literal].expected = true;
+                    items.push_back(make_item(literal, lsCompletionItemKind::EnumMember));
+                }
+            }
+        for (auto& macro : current_file_macro_items_from_ast(state, true))
+            items.push_back(std::move(macro));
+        if (ctx.kind == CompletionContextKind::Identifier) {
+            append_snippets(ctx.keyword_context, items);
+            append_keywords(ctx.keyword_context, items);
+        }
+        limit = kMaxCompletionItems;
         break;
     }
     case CompletionContextKind::MemberAccess:
     case CompletionContextKind::PackageScope:
-        if (members) {
-            for (const auto& member : members->members)
-                if (can_follow(member, *members))
-                    all_items.push_back(member_item(member, members->scope));
-            if (members->array)
-                append_array_methods(all_items);
-        }
+        if (!members)
+            break;
+        for (const auto& member : members->members)
+            if (can_follow(member, *members))
+                items.push_back(make_item(member.name, kind_of(member, !members->scope)));
+        if (members->array)
+            append_array_methods(items);
         break;
     case CompletionContextKind::NamedPort:
     case CompletionContextKind::Parameter: {
         DesignUnits units(analyzer, snapshot);
-        auto items = named_argument_items(units, ctx);
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
+        items = named_argument_items(units, ctx);
         break;
     }
-    case CompletionContextKind::Macro: {
-        auto items = current_file_macro_items_from_ast(state, false);
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
-        if (append_project_macro_items(state, ctx, analyzer, kMaxCompletionItems, all_items))
-            result.isIncomplete = true;
+    case CompletionContextKind::Macro:
+        items = current_file_macro_items_from_ast(state, false);
+        result.isIncomplete =
+            append_project_macro_items(state, ctx, analyzer, kMaxCompletionItems, items);
+        limit = kMaxCompletionItems;
         break;
-    }
     case CompletionContextKind::NewExpression:
-    case CompletionContextKind::BaseClass: {
-        auto items = current_file_class_name_items_from_ast(state);
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
-        break;
-    }
-    default:
-        break;
-    }
-
-    try {
-        for (const auto& provider : providers_) {
-            if (tok.cancelled) throw CompletionCancelled{};
-            if (!provider->accepts(ctx)) continue;
-            const auto add = [&](const SyntaxIndex& index) {
-                auto items = provider->provide(ctx, index, tok);
-                all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                                 std::make_move_iterator(items.end()));
-            };
-            add(completion_index);
-            for (const auto& shard : *opened_shards)
+    case CompletionContextKind::BaseClass:
+        // The one place a whole project is listed: a base class is most often in
+        // another file, and nothing but a class can stand here.
+        append_classes(get_dynamic_index(state), ctx.kind, items);
+        for (const auto& shard : *analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_))
+            if (shard.index)
+                append_classes(*shard.index, ctx.kind, items);
+        if (const auto project = analyzer.project_index_snapshot())
+            for (const auto& shard : project->shards)
                 if (shard.index)
-                    add(*shard.index);
-            for (const auto* shard : project_shards)
-                if (shard)
-                    add(*shard);
-        }
-    } catch (const CompletionCancelled&) {
-        return result; // return empty on cancellation
+                    append_classes(*shard.index, ctx.kind, items);
+        break;
     }
 
-    // Degradation: never return empty for Identifier/Unknown context
-    if (all_items.empty() && ctx.kind != CompletionContextKind::MemberAccess &&
-        ctx.kind != CompletionContextKind::PackageScope &&
-        ctx.kind != CompletionContextKind::NamedPort &&
-        ctx.kind != CompletionContextKind::Parameter &&
-        // Only a class name is legal after `extends`/`implements`; offering the
-        // keyword list when the project has no matching class would be noise.
-        ctx.kind != CompletionContextKind::BaseClass) {
-        KeywordProvider fallback;
-        CancellationToken dummy;
-        all_items = fallback.provide(ctx, completion_index, dummy);
+    dedupe_completion_items(items);
+    result.isIncomplete |= keep_best(items, standings, ctx.prefix, limit);
+    // Of what is shown: a type is read from the file it is written in.
+    if (members) {
+        std::unordered_map<std::string_view, size_t> by_name;
+        for (size_t i = 0; i < members->members.size(); ++i)
+            by_name.emplace(members->members[i].name, i);
+        for (auto& item : items)
+            if (const auto it = by_name.find(item.label); it != by_name.end() && !item.insertText)
+                item.detail = optional<std::string>(members->detail(it->second));
     }
-
-    if (assigned) {
-        std::vector<std::string_view> names;
-        for (const auto& item : all_items)
-            names.push_back(item.label);
-        const auto fitting =
-            analyzer.fitting(assigned_in, assigned->name, assigned->selects, names);
-        expected_names.insert(fitting.literals.begin(), fitting.literals.end());
-        same_type_names.insert(fitting.values.begin(), fitting.values.end());
-        for (const auto& literal : fitting.literals)
-            all_items.push_back(make_item(literal, lsCompletionItemKind::EnumMember));
-    }
-    dedupe_completion_items(all_items);
-    rank_and_sort(all_items, ctx, local_names, expected_names, same_type_names, member_depth);
-    if (all_items.size() > kMaxCompletionItems &&
-        (!member_depth.empty() || ctx.kind == CompletionContextKind::Macro)) {
-        all_items.erase(all_items.begin() + kMaxCompletionItems, all_items.end());
-        result.isIncomplete = true;
-    }
-    result.items = std::move(all_items);
     return result;
 }

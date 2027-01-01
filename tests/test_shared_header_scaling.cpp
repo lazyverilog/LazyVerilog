@@ -757,14 +757,12 @@ TEST_CASE("header shard: a file-scope class lives only in the header's shard",
         return loc.uri == design.module_uri(0) && loc.line == 2;
     }));
 
-    CompletionEngine engine;
     lsTextDocumentPositionParams params;
     params.textDocument.uri.raw_uri_ = user_uri;
     params.position = lsPosition(2, 13);
-    CancellationToken tok;
     const auto state = analyzer.get_state(user_uri);
     REQUIRE(state != nullptr);
-    const auto list = engine.complete(params, state, analyzer, tok, DesignConfig{});
+    const auto list = complete(params, state, analyzer, DesignConfig{});
     CHECK(std::any_of(list.items.begin(), list.items.end(),
                       [](const lsCompletionItem& item) { return item.label == "data"; }));
 }
