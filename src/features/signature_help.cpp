@@ -1,6 +1,7 @@
 #include "signature_help.hpp"
 #include "../design_units.hpp"
 #include "../lsp_position.hpp"
+#include "../quiet_text.hpp"
 #include "../syntax_index_shared.hpp"
 #include <algorithm>
 #include <cctype>
@@ -45,43 +46,8 @@ static std::string_view ident_before(std::string_view text, size_t end) {
     return text.substr(start, end - start);
 }
 
-/// @p text with strings and comments turned into spaces, so what they contain
-/// cannot be read as the brackets and commas of a call.  Offsets are kept.  One
-/// still open at the end is the one being typed.
-static std::string blank_strings_and_comments(std::string text) {
-    const auto blank = [&](size_t from, size_t to) {
-        for (size_t i = from; i < to; ++i)
-            if (text[i] != '\n')
-                text[i] = ' ';
-    };
-    const size_t size = text.size();
-    for (size_t i = 0; i < size;) {
-        const size_t start = i;
-        if (text[i] == '"') {
-            // A string ends with its line unless the line is continued.
-            for (++i; i < size && text[i] != '"' && text[i] != '\n'; ++i)
-                if (text[i] == '\\')
-                    ++i;
-            i = std::min(i + 1, size);
-            blank(start, i);
-        } else if (text.compare(i, 2, "//") == 0) {
-            i = std::min(text.find('\n', i), size);
-            blank(start, i);
-        } else if (text.compare(i, 2, "/*") == 0) {
-            const size_t close = text.find("*/", i + 2);
-            i = close == std::string::npos ? size : close + 2;
-            blank(start, i);
-        } else {
-            // "\"" and "`\"" outside a string belong to a macro body or an
-            // escaped identifier; neither opens a string here.
-            i += (text[i] == '\\' || text[i] == '`') && i + 1 < size ? 2 : 1;
-        }
-    }
-    return text;
-}
-
-/// The call the end of @p prefix is in the argument list of.  @p prefix has its
-/// strings and comments blanked.
+/// The call the end of @p prefix is in the argument list of.  @p prefix is
+/// only_code(): a comment or string still open at its end is being typed.
 static std::optional<CallContext> find_call_context(std::string_view prefix) {
     int depth = 0;
     int active = 0;
@@ -246,7 +212,7 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
     const size_t cursor = std::min(lsp_position_to_byte_offset(state->text, params.position.line,
                                                                params.position.character),
                                    state->text.size());
-    const std::string prefix = blank_strings_and_comments(state->text.substr(0, cursor));
+    const std::string prefix = only_code(std::string_view(state->text).substr(0, cursor));
 
     auto ctx = find_call_context(prefix);
     if (!ctx)

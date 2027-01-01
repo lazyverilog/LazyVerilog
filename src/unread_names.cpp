@@ -1,5 +1,6 @@
 #include "unread_names.hpp"
 
+#include "quiet_text.hpp"
 #include "string_utils.hpp"
 
 #include <algorithm>
@@ -29,31 +30,6 @@ size_t past_line(std::string_view text, size_t at) {
         if (last == at || text[last - 1] != '\\')
             return end;
         at = end + 1;
-    }
-    return at;
-}
-
-/// Past the comment or string at @p at, or @p at.
-size_t past_quiet(std::string_view text, size_t at) {
-    // Asked at every character of a file.
-    if (text[at] != '"' && text[at] != '/')
-        return at;
-    if (text.compare(at, 3, "\"\"\"") == 0) {
-        for (at += 3; at < text.size() && text.compare(at, 3, "\"\"\"") != 0; ++at)
-            at += text[at] == '\\';
-        return std::min(at + 3, text.size());
-    }
-    if (text[at] == '"') {
-        for (++at; at < text.size() && text[at] != '"' && text[at] != '\n'; ++at)
-            if (text[at] == '\\')
-                at += text.compare(at + 1, 2, "\r\n") == 0 ? 2 : 1;
-        return std::min(at + 1, text.size());
-    }
-    if (text.compare(at, 2, "//") == 0)
-        return std::min(text.find('\n', at), text.size());
-    if (text.compare(at, 2, "/*") == 0) {
-        const auto end = text.find("*/", at + 2);
-        return end == std::string_view::npos ? text.size() : end + 2;
     }
     return at;
 }
@@ -722,17 +698,6 @@ int macro_written_on(std::string_view text, std::string_view name) {
     return found == std::string_view::npos
                ? 0
                : 1 + int(std::ranges::count(text.substr(0, found), '\n'));
-}
-
-/// @p text with its comments and strings blanked.
-static std::string only_code(std::string_view text) {
-    std::string code(text);
-    for (size_t at = 0; at < text.size();) {
-        const auto past = past_quiet(text, at);
-        std::fill(code.begin() + ptrdiff_t(at), code.begin() + ptrdiff_t(past), ' ');
-        at = std::max(past, at + 1);
-    }
-    return code;
 }
 
 /// UnreadName::binds and inherits, of a file.

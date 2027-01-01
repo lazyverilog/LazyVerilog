@@ -20,6 +20,7 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 | `shard_store.cpp/.hpp` | The index shards held in memory, who `include`s whom, and what to read again after a change; no lock of its own |
 | `background_indexer.cpp/.hpp` | Queue, turns, gates and threads of the background index; what a turn does is the analyzer's |
 | `open_documents.cpp/.hpp` | The open buffers and what is known of each (version, edited, failed parse, compiler diagnostics); no lock of its own |
+| `quiet_text.hpp` | Where a comment or string ends in text that has no syntax tree; the one reader of that outside the formatter |
 | `module_facts.cpp/.hpp` | Clocks, resets, FIFOs and flop chains of a module, read from its syntax; kept in the index for `:Diagram` |
 | `syntax_index.cpp` | Fast symbol lookup index built from parsed AST |
 | `syntax_index.hpp` | Syntax index interface |

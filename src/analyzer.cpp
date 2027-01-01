@@ -8,6 +8,7 @@
 #include "dynamic_file_index.hpp"
 #include "formal_arguments.hpp"
 #include "syntax_index_shared.hpp"
+#include "quiet_text.hpp"
 #include "string_utils.hpp"
 #include "diagnostic_code.hpp"
 #include "features/fix_slang.hpp"
@@ -517,83 +518,6 @@ static std::string header_cache_key(const slang::SourceManager& sm, const std::s
     return {};
 }
 
-/// Where a line's block comments begin and end, for the projection below.
-struct LineCommentSpan {
-    /// End of a block comment that was already open when the line started and
-    /// closed on it -- so the text before this offset belongs to that comment.
-    /// Zero when the line did not start inside one.
-    size_t lead_end{0};
-    /// Start of a block comment still open when the line ended, or the line's
-    /// length when none is.  Text from here on is the beginning of a comment
-    /// whose closing `*/` is on a line the projection drops.
-    size_t open_start{0};
-    /// The first character that is neither whitespace nor a comment.
-    size_t text_start{0};
-};
-
-/// Whether @p line's first thing that is neither whitespace nor a comment is a
-/// backtick, updating @p in_block_comment for the line that follows and
-/// reporting @p span so the caller can emit the line without its comments.
-///
-/// The comment state has to be carried whether or not the answer is already
-/// known, or a dropped line that opens a block comment would leave a later
-/// `define inside it looking like a directive.
-static bool line_starts_directive(std::string_view line, bool& in_block_comment,
-                                  LineCommentSpan& span) {
-    span = LineCommentSpan{0, line.size(), 0};
-    // Whether the comment currently open was opened on this line, which is what
-    // separates a lead-in the caller must blank from a tail it must cut.
-    bool opened_here = false;
-    bool starts = false;
-    bool decided = false;
-    for (size_t i = 0; i < line.size();) {
-        if (in_block_comment) {
-            if (line.compare(i, 2, "*/") == 0) {
-                in_block_comment = false;
-                i += 2;
-                if (opened_here) {
-                    opened_here = false;
-                    span.open_start = line.size(); // closed again; nothing hangs over
-                } else {
-                    span.lead_end = i;
-                }
-            } else {
-                ++i;
-            }
-            continue;
-        }
-        if (line.compare(i, 2, "//") == 0)
-            break;
-        if (line.compare(i, 2, "/*") == 0) {
-            in_block_comment = true;
-            opened_here = true;
-            span.open_start = i;
-            i += 2;
-            continue;
-        }
-        if (line[i] == '"') {
-            // Skipped rather than scanned: a backtick or a /* inside a string
-            // literal is neither a directive nor a comment.
-            ++i;
-            while (i < line.size() && line[i] != '"') {
-                if (line[i] == '\\' && i + 1 < line.size())
-                    ++i;
-                ++i;
-            }
-            ++i;
-            decided = true;
-            continue;
-        }
-        if (!decided && std::isspace(static_cast<unsigned char>(line[i])) == 0) {
-            starts = line[i] == '`';
-            span.text_start = i;
-            decided = true;
-        }
-        ++i;
-    }
-    return starts;
-}
-
 /// Whether the backtick at @p tick of @p line is of a directive, and not of a
 /// call of a macro.
 static bool is_real_directive(std::string_view line, size_t tick) {
@@ -642,27 +566,47 @@ static std::string header_directives_only(std::string_view text) {
     std::string projected;
     projected.reserve(text.size() / 8 + 64);
 
-    bool in_block_comment = false;
     bool continuing = false;
+    // Where the scan for comments and strings is: behind the start of a line
+    // that a comment or string of an earlier one reaches into.
+    size_t at = 0;
+    bool in_comment = false;
     size_t pos = 0;
     while (pos < text.size()) {
-        const auto eol = text.find('\n', pos);
-        const auto line_end = eol == std::string_view::npos ? text.size() : eol;
+        const auto line_end = std::min(text.find('\n', pos), text.size());
         const auto line = text.substr(pos, line_end - pos);
 
-        LineCommentSpan span;
-        const bool directive = line_starts_directive(line, in_block_comment, span) &&
-                               is_real_directive(line, span.text_start);
+        // The text of the line between the block comment that ends on it and
+        // the one that is still open at its end.
+        const size_t lead_end = in_comment ? std::min(at, line_end) - pos : 0;
+        size_t open_start = line.size();
+        bool directive = false;
+        bool decided = at > pos && !in_comment; // the line starts in a string
+        while (at < line_end) {
+            const size_t start = at;
+            if (at = past_comment(text, start); at != start) {
+                in_comment = at > line_end;
+                if (in_comment)
+                    open_start = start - pos;
+                continue;
+            }
+            if (!decided && std::isspace(static_cast<unsigned char>(text[start])) == 0) {
+                directive = text[start] == '`' && is_real_directive(line, start - pos);
+                decided = true;
+            }
+            at = std::max({start + 1, past_string(text, start), past_macro_string(text, start)});
+            in_comment = false;
+        }
         const bool keep = continuing || directive;
 
         // Everything the directive needs sits between the comment that ended on
         // this line and the one that starts on it; both ends belong to lines
         // that are dropped, so neither can be emitted.
-        std::string_view body = line.substr(span.lead_end, span.open_start - span.lead_end);
+        std::string_view body = line.substr(lead_end, open_start - lead_end);
         if (keep) {
             // Blanked rather than removed: a directive keeps the column it is
             // written in, for the same reason a dropped line keeps its place.
-            projected.append(span.lead_end, ' ');
+            projected.append(lead_end, ' ');
             projected.append(body);
         }
 
@@ -672,10 +616,11 @@ static std::string header_directives_only(std::string_view text) {
         // comment this cut is not a line continuation of the text that remains.
         continuing = keep && !body.empty() && body.back() == '\\';
 
-        if (eol == std::string_view::npos)
+        if (line_end == text.size())
             break;
         projected.push_back('\n');
-        pos = eol + 1;
+        pos = line_end + 1;
+        at = std::max(at, pos);
     }
     return projected;
 }

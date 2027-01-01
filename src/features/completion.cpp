@@ -1,6 +1,7 @@
 #include "completion.hpp"
 #include "../design_units.hpp"
 #include "../name_resolver.hpp"
+#include "../quiet_text.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../syntax_index.hpp"
 #include "../syntax_index_shared.hpp"
@@ -286,35 +287,16 @@ syntax_named_argument_context_at_dot(const slang::syntax::SyntaxTree& tree, size
     return visitor.result;
 }
 
-// Find the byte offset of the '(' that opens the argument list enclosing
-// cursor_offset (paren depth 0 when scanning backward). Returns text.size()
-// if not found.  String literals are skipped so parens inside them do not
-// confuse the depth counter (e.g. `$display(")")` before an event control).
-static size_t find_opening_paren(const std::string& text, size_t cursor_offset) {
-    if (cursor_offset == 0) return text.size();
+/// The `(` whose list the end of @p text is in, or its size.  @p text is
+/// only_code(), and no event control holds a `;`.
+static size_t find_opening_paren(const std::string& text) {
     int depth = 0;
-    size_t pos = cursor_offset;
-    while (pos > 0) {
-        --pos;
-        const char c = text[pos];
-        if (c == '"') {
-            // pos is at a closing '"'; scan backward for the matching opening '"'.
-            while (pos > 0) {
-                --pos;
-                if (text[pos] != '"') continue;
-                // Count preceding backslashes to detect escaped quotes.
-                size_t bp = pos;
-                int bs = 0;
-                while (bp > 0 && text[bp - 1] == '\\') { ++bs; --bp; }
-                if (bs % 2 == 0) break; // unescaped: this is the opening '"'
-            }
-            continue;
-        }
-        if (c == ')') ++depth;
-        else if (c == '(') {
-            if (depth == 0) return pos;
-            --depth;
-        }
+    for (size_t pos = text.size(); pos > 0 && text[pos - 1] != ';'; --pos) {
+        const char c = text[pos - 1];
+        if (c == ')')
+            ++depth;
+        else if (c == '(' && depth-- == 0)
+            return pos - 1;
     }
     return text.size();
 }
@@ -2198,8 +2180,9 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
 
     // --- event control @( ... | ) -----------------------------------------
     {
-        const size_t open = find_opening_paren(text, pos);
-        if (open < text.size() && paren_is_event_control(text, open)) {
+        const auto before = only_code(std::string_view(text).substr(0, pos));
+        const size_t open = find_opening_paren(before);
+        if (open < before.size() && paren_is_event_control(before, open)) {
             ctx.kind = CompletionContextKind::EventControl;
             return ctx;
         }

@@ -1,6 +1,7 @@
 #include "autofunc.hpp"
 #include "../syntax_index_shared.hpp"
 #include "../callee_name.hpp"
+#include "../quiet_text.hpp"
 #include "../string_utils.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
@@ -170,21 +171,11 @@ std::pair<size_t, size_t> code_in(std::string_view text) {
         next = i + 1;
         if (std::string_view(" \t\r\n").find(text[i]) != std::string_view::npos)
             continue;
-        const auto to = [&](std::string_view closer, size_t from) {
-            const auto at = text.find(closer, from);
-            return at == text.npos ? text.size() : at + closer.size();
-        };
-        if (text.substr(i, 2) == "//") {
-            next = to("\n", i);
+        if (const auto past = past_comment(text, i); past != i) {
+            next = past;
             continue;
         }
-        if (text.substr(i, 2) == "/*") {
-            next = to("*/", i + 2);
-            continue;
-        }
-        if (text[i] == '"')
-            while (next < text.size() && text[next++] != '"')
-                next += text[next - 1] == '\\';
+        next = std::max(next, past_string(text, i));
         // The blank that ends an escaped name is part of it.
         if (text[i] == '\\')
             next = text.find_first_of(" \t\r\n", i) + 1;

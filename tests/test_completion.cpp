@@ -2633,6 +2633,24 @@ TEST_CASE("completion: EventControl suggests local signals", "[completion]") {
     CHECK(has_label(result, "rst_n"));
 }
 
+TEST_CASE("completion: a parenthesis in a comment closes no event control", "[completion]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_event_control_comment.sv";
+    // $display is offered where any name may stand, and not in an event control.
+    const auto offers_display = [&](const std::string& line) {
+        analyzer.open(uri, "module top;\n    logic clk;\n" + line + "\nendmodule\n");
+        const auto result = complete_at(engine, analyzer, uri, 2, int(line.size()));
+        CHECK(has_label(result, "clk"));
+        return has_label(result, "$display");
+    };
+    CHECK(offers_display("    initial x = (1 + "));
+    CHECK_FALSE(offers_display("    always @(posedge clk or "));
+    CHECK_FALSE(offers_display("    always @(posedge clk /* (a) ) */ or "));
+    CHECK_FALSE(offers_display("    always @(f(\"\"\"a\" )\"\"\") or "));
+    CHECK(offers_display("    always /* @( */ x = 1 + "));
+}
+
 TEST_CASE("completion: NewExpression suggests classes", "[completion]") {
     CompletionEngine engine;
     Analyzer analyzer;

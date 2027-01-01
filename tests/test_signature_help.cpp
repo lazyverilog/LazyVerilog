@@ -1442,3 +1442,17 @@ endmodule
     SECTION("in one file") { check(p1 + p2 + top); }
     SECTION("in closed files") { check_with({{"p1.sv", p1}, {"p2.sv", p2}}, top); }
 }
+
+TEST_CASE("signature help: a comma in a string of several quotes parts no arguments",
+          "[signature]") {
+    check(R"(module t;
+    function void three(input string s, int n, int k); endfunction
+    initial begin
+        three("""a" b, c, d""", /*@1|three(input string s, int n, int k)*/1, 2);
+        three("""a, "b"
+            c, (d""", 1, /*@2|three(input string s, int n, int k)*/2);
+        three("a b, c", /*@1|three(input string s, int n, int k)*/1, 2);
+    end
+endmodule
+)");
+}
