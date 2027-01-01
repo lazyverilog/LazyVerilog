@@ -1,5 +1,6 @@
 #include "macro_role.hpp"
 #include "../project_root.hpp"
+#include "../quiet_text.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index.hpp"
 #include "../syntax_index_shared.hpp"
@@ -26,27 +27,15 @@ std::string code_of_body(std::string_view body) {
     out.reserve(body.size());
     for (size_t i = 0; i < body.size(); ++i) {
         const char c = body[i];
-        if (c == '"') {
-            const size_t start = i++;
-            while (i < body.size() && body[i] != '"') {
-                if (body[i] == '\\')
-                    ++i;
-                ++i;
-            }
-            out.append(body.substr(start, std::min(i + 1, body.size()) - start));
+        if (const size_t past = past_string(body, i); past != i) {
+            out.append(body.substr(i, past - i));
+            i = past - 1;
             continue;
         }
-        if (c == '/' && i + 1 < body.size() && body[i + 1] == '/') {
-            // To the end of the source line; a continued line goes on after it.
-            while (i < body.size() && body[i] != '\n')
-                ++i;
+        if (const size_t past = past_comment(body, i); past != i) {
             out += ' ';
-            continue;
-        }
-        if (c == '/' && i + 1 < body.size() && body[i + 1] == '*') {
-            const size_t end = body.find("*/", i + 2);
-            i = end == std::string_view::npos ? body.size() : end + 1;
-            out += ' ';
+            // A continued line goes on behind a `//` comment.
+            i = past < body.size() && body[past] == '\n' ? past : past - 1;
             continue;
         }
         if (c == '\\' && i + 1 < body.size() && (body[i + 1] == '\n' || body[i + 1] == '\r')) {
@@ -83,13 +72,8 @@ Scan scan_code(std::string_view code) {
     std::vector<bool> stack_pattern;
     for (size_t i = 0; i < code.size(); ++i) {
         const char c = code[i];
-        if (c == '"') {
-            ++i;
-            while (i < code.size() && code[i] != '"') {
-                if (code[i] == '\\')
-                    ++i;
-                ++i;
-            }
+        if (const size_t past = past_string(code, i); past != i) {
+            i = past - 1;
             continue;
         }
         if (c == ';')
@@ -188,9 +172,7 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
             for (; past < code.size(); ++past) {
                 const char c = code[past];
                 if (c == '"') {
-                    for (++past; past < code.size() && code[past] != '"'; ++past)
-                        if (code[past] == '\\')
-                            ++past;
+                    past = past_string(code, past) - 1;
                 } else if (c == '(' || c == '[' || c == '{') {
                     ++depth;
                 } else if ((c == ')' || c == ']' || c == '}') && --depth == 0) {
@@ -471,22 +453,11 @@ namespace {
 
 /// Whether @p offset of SystemVerilog @p text is inside a comment.
 bool in_comment(std::string_view text, size_t offset) {
-    for (size_t i = 0; i < offset && i < text.size(); ++i) {
-        if (text[i] == '"') {
-            for (++i; i < text.size() && text[i] != '"' && text[i] != '\n'; ++i)
-                if (text[i] == '\\')
-                    ++i;
-        } else if (text.substr(i, 2) == "//") {
-            const size_t eol = text.find('\n', i);
-            if (eol == std::string_view::npos || eol >= offset)
-                return true;
-            i = eol;
-        } else if (text.substr(i, 2) == "/*") {
-            const size_t close = text.find("*/", i + 2);
-            if (close == std::string_view::npos || close + 2 > offset)
-                return true;
-            i = close + 1;
-        }
+    for (size_t at = 0; at < std::min(offset, text.size());) {
+        const size_t past = past_quiet(text, at);
+        if (past > offset)
+            return text[at] == '/';
+        at = std::max(past, at + 1);
     }
     return false;
 }

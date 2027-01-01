@@ -938,6 +938,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_cpu_budget.cpp
     tests/test_path_uri.cpp
     tests/test_json_string.cpp
+    tests/test_quiet_text.cpp
     tests/test_fix_apply.cpp
     tests/test_lint_fix.cpp
     tests/test_filelist.cpp

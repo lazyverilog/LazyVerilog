@@ -87,6 +87,7 @@ TEST_CASE("macro role: strings, block labels and assignment patterns", "[macro-r
     // A `;` inside a string is no statement end.
     CHECK(macro_role_for_body("$sformatf(\"a;b\")", false) == "object_like_expr");
     CHECK(macro_role_for_body("$display(\"a;b\");", false) == "statement_terminator_like");
+    CHECK(macro_role_for_body("$sformatf(\"\"\"a\";b\"\"\")", false) == "object_like_expr");
     // A block's end label.
     CHECK(macro_role_for_body("begin : blk a = 1; end : blk", false) == "statement_like");
     CHECK(macro_role_for_body("fork a(); join_none : f", false) == "statement_like");

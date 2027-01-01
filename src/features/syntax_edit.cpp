@@ -1,4 +1,5 @@
 #include "syntax_edit.hpp"
+#include "../quiet_text.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
 
@@ -125,20 +126,15 @@ std::vector<Comment> read_gap(std::string_view gap) {
             ++i;
             continue;
         }
-        const auto two = gap.substr(i, 2);
-        size_t end = std::string_view::npos;
-        if (two == "//")
-            end = std::min(gap.find('\n', i), gap.size());
-        else if (two == "/*" && (end = gap.find("*/", i + 2)) != std::string_view::npos)
-            end += 2;
-        if (two == "(*")
+        if (gap.substr(i, 2) == "(*")
             throw Refusal{"there is an attribute between the connections"};
-        if (end == std::string_view::npos)
+        const size_t end = past_comment(gap, i);
+        if (end == i)
             throw Refusal{"there is a macro or directive between the connections"};
         auto text = gap.substr(i, end - i);
         while (text.ends_with('\r'))
             text.remove_suffix(1);
-        out.push_back({std::string(text), new_line, two == "//"});
+        out.push_back({std::string(text), new_line, text.starts_with("//")});
         new_line = false;
         i = end;
     }
@@ -193,15 +189,11 @@ Edit insert_lines_after(const Document& doc, size_t offset, const std::vector<st
     while (at < doc.text.size() && doc.text[at] != '\n') {
         if (is_space(doc.text[at])) {
             ++at;
-        } else if (doc.text.substr(at, 2) == "//") {
-            at = std::min(doc.text.find('\n', at), doc.text.size());
         } else {
-            const auto end = doc.text.substr(at, 2) == "/*" ? doc.text.find("*/", at + 2)
-                                                            : std::string_view::npos;
-            if (end == std::string_view::npos ||
-                doc.text.substr(at, end - at).find('\n') != std::string_view::npos)
+            const auto end = past_comment(doc.text, at);
+            if (end == at || doc.text.substr(at, end - at).find('\n') != std::string_view::npos)
                 break;
-            at = end + 2;
+            at = end;
         }
     }
 

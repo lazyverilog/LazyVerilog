@@ -259,11 +259,20 @@ TEST_CASE("header projection: a block comment crossing a line keeps its macros",
         "                       over two lines */\n"
         "`define AFTER_BLOCK 2\n"
         "/* a comment opened on its own line\n"
-        "*/ `define AFTER_CLOSE 3\n";
+        "*/ `define AFTER_CLOSE 3\n"
+        // The comment opens behind a string, and another only in one.
+        "`define QUOTED \"a \\\" /* b\" /* explains\n"
+        "  QUOTED */\n"
+        "`define CARRIED \"a \\\n"
+        "  /* b\"\n"
+        "`define AFTER_STRINGS 4\n";
     const std::string extra_body =
         "    localparam int T = `TRAILING;\n"
         "    localparam int A = `AFTER_BLOCK;\n"
-        "    localparam int C = `AFTER_CLOSE;\n";
+        "    localparam int C = `AFTER_CLOSE;\n"
+        "    localparam string Q = `QUOTED;\n"
+        "    localparam string S = `CARRIED;\n"
+        "    localparam int N = `AFTER_STRINGS;\n";
 
     ProjectedHeaderProject project("block-comment", 4000,
                                    ProjectedHeaderProject::Shape::StandsAlone, extra_header,
