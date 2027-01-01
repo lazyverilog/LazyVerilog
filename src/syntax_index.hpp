@@ -23,6 +23,18 @@ using SourceFileID = uint32_t;
 inline constexpr SourceFileID kInvalidSourceFileID =
     std::numeric_limits<SourceFileID>::max();
 
+/// A type as a declaration writes it, in the parts that stand in columns of their own.
+struct TypeText {
+    std::string name;   ///< `logic signed`, `pkg::state_t`
+    std::string packed; ///< `[3:0][7:0]`
+
+    bool empty() const { return name.empty() && packed.empty(); }
+    std::string text() const {
+        return name.empty() || packed.empty() ? name + packed : name + " " + packed;
+    }
+    bool operator==(const TypeText&) const = default;
+};
+
 struct PortEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
@@ -35,9 +47,10 @@ struct PortEntry {
     // Datatype to use when synthesizing an internal bridge signal. This is
     // derived from slang syntax facts, not from string inspection. Net ports
     // become variables, for example `output wire [5:0] o` -> `logic [5:0] s`,
-    // but only a net can be connected to an `inout`: `wire [5:0] s`.
+    // but only a net can be connected to an `inout`: `wire [5:0] s`.  `reg` is
+    // the older word for `logic`.
     // Without the unpacked dimensions, which go behind the name of the signal.
-    std::string signal_decl_type;
+    TypeText signal_type;
     std::string unpacked_dimensions;
     // Default value text for parameter/localparam ports (empty for regular ports).
     std::string default_value;

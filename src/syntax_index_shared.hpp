@@ -145,7 +145,7 @@ struct PortHeaderFacts {
     std::string direction{"unknown"}; ///< `input`/`output`/... or "unknown"
     std::string type;
     std::string decl_type;
-    std::string signal_decl_type;
+    TypeText signal_type; ///< see PortEntry
 };
 /// @p direction is that of a header that has none.
 PortHeaderFacts port_header_facts(const slang::SourceManager& sm,
@@ -224,6 +224,15 @@ std::string render_syntax_node_text(const slang::SourceManager& sm,
 std::string render_declaration_type_text(const slang::SourceManager& sm,
                                          const slang::syntax::SyntaxNode& node);
 
+/// The same in its parts.  A macro call that writes the end of the name and the start of
+/// the dimensions is not parted: all of that type is in `name`.
+TypeText render_type(const slang::SourceManager& sm, const slang::syntax::DataTypeSyntax& type);
+
+/// @p type with the dimensions behind the name of @p declarator: `logic [7:0] [4]` of
+/// `logic [7:0] mem [4]`.
+std::string with_declarator_dimensions(const slang::SourceManager& sm, std::string type,
+                                       const slang::syntax::DeclaratorSyntax& declarator);
+
 /// The value of the declaration of @p name: as the user spells it, or what a macro that
 /// declares it makes of it.
 std::string render_declaration_value_text(const slang::SourceManager& sm,
@@ -232,8 +241,7 @@ std::string render_declaration_value_text(const slang::SourceManager& sm,
 
 /// The tokens of @p node themselves, never the call they come from: for a declaration that
 /// *lives inside* a macro body, where the call is not a type at all.
-std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
-                                             const slang::syntax::SyntaxNode& node);
+std::string render_syntax_node_text_expanded(const slang::syntax::SyntaxNode& node);
 
 /// Return the token a subroutine's *name* occupies.
 ///

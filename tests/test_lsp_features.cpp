@@ -3049,6 +3049,49 @@ TEST_CASE("autowire: insertion anchor ignores declarations nested in a subroutin
     CHECK(decl < function_start);
 }
 
+// The type of a port is kept in its parts, which are columns here; none is read off the text.
+TEST_CASE("autowire: each part of a port's type is a column", "[autowire]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lazyverilog_autowire_type_parts.sv";
+    analyzer.open(uri, R"(`define W 8
+`define BYTE logic [7:0]
+`define T logic
+package p; typedef logic [3:0] n_t; endpackage
+module sub (output logic [`W-1:0] a, output p::n_t [1:0][2:0] b, output reg signed [3:0] c,
+            output wire p::n_t d, output signed [4:0] e, output `BYTE f, output `T [1:0] g,
+            output logic [7:0] h [4], output int i, inout [5:0] j, output reg k,
+            output struct packed { logic [1:0] x; } [1:0] l);
+endmodule
+module top;
+  sub u (.a(a), .b(b), .c(c), .d(d), .e(e), .f(f), .g(g), .h(h), .i(i), .j(j), .k(k), .l(l));
+endmodule
+)");
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    DesignUnits units(analyzer, state);
+    AutowireOptions options;
+    const auto edit = autowire_edit(*state, units, options, 11);
+    REQUIRE(edit);
+    std::string squeezed = "\n";
+    for (const char c : edit->text)
+        if (c != ' ' || (squeezed.back() != ' ' && squeezed.back() != '\n'))
+            squeezed += c;
+    for (const char* line :
+         {"logic [`W-1:0] a;", "p::n_t [1:0][2:0] b;", "logic signed [3:0] c;", "p::n_t d;",
+          "logic signed [4:0] e;", "logic [7:0] f;", "logic [1:0] g;", "logic [7:0] h [4];",
+          "int i;", "wire [5:0] j;", "logic k;", "struct packed { logic [1:0] x; } [1:0] l;"}) {
+        INFO(edit->text);
+        CHECK(squeezed.find("\n" + std::string(line) + "\n") != std::string::npos);
+    }
+
+    for (const auto& module : get_structural_index(*state).modules)
+        for (const auto& port : module.ports)
+            if (port.name == "b") {
+                CHECK(port.signal_type == TypeText{"p::n_t", "[1:0][2:0]"});
+                CHECK(port.type == "p::n_t [1:0][2:0]");
+            }
+}
+
 // The scoped-call path looks a declaration up by location, then read it back
 // through MethodEntry -- which only class methods have.  A package free function
 // in a closed file therefore produced no signatures at all, while the very same

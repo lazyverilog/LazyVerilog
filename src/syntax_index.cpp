@@ -34,9 +34,6 @@ static bool index_macro_has_user_source_location(const slang::SourceManager& sm,
     return name && name.location().valid() && sm.isFileLoc(name.location());
 }
 
-static std::string with_declarator_dimensions(const slang::SourceManager& sm, std::string type,
-                                              const DeclaratorSyntax& declarator);
-
 /// Declarations directly inside a *named* generate block, recorded with the
 /// block label so `u_dut.g_lane[0].acc` can name them from another file.
 ///
@@ -117,35 +114,10 @@ static void index_generate_block_declarations(const MemberSyntax& member, Syntax
     }
 }
 
-static std::string with_declarator_dimensions(const slang::SourceManager& sm, std::string type,
-                                              const DeclaratorSyntax& declarator) {
-    // A port header owns the shared packed type while each declarator owns its
-    // unpacked dimensions:
-    //
-    //     input logic [1:0] a [7:0], b [3:0];
-    //           ^^^^^^^^^^^ shared header type
-    //                         ^^^^^  ^^^^^ per-declarator dimensions
-    //
-    // The syntax index is used by hover's fast path, so it must retain those
-    // dimensions; otherwise hover only shows "input logic [1:0]".
-    for (const auto* dimension : declarator.dimensions) {
-        if (!dimension)
-            continue;
-
-        const auto rendered = render_declaration_type_text(sm, *dimension);
-        if (rendered.empty())
-            continue;
-
-        type += (type.empty() ? "" : " ") + rendered;
-    }
-    return type;
-}
-
 static void add_port(std::vector<PortEntry>& ports, SyntaxIndex& index,
                      SourceFileIdResolver& resolver, const slang::SourceManager& sm,
                      const slang::parsing::Token& name, std::string direction, std::string type,
-                     std::string decl_type, std::string signal_decl_type,
-                     std::string default_value = {}) {
+                     std::string decl_type, TypeText signal_type, std::string default_value = {}) {
     if (!name)
         return;
 
@@ -156,7 +128,7 @@ static void add_port(std::vector<PortEntry>& ports, SyntaxIndex& index,
         .direction = std::move(direction),
         .type = std::move(type),
         .decl_type = std::move(decl_type),
-        .signal_decl_type = std::move(signal_decl_type),
+        .signal_type = std::move(signal_type),
         .default_value = std::move(default_value),
         .line = line,
         .col = col,
@@ -169,7 +141,7 @@ static void add_port(std::vector<PortEntry>& ports, SyntaxIndex& index,
     const auto count = ports.size();
     add_port(ports, index, resolver, sm, declarator.name, header.direction,
              with_declarator_dimensions(sm, header.type, declarator),
-             with_declarator_dimensions(sm, header.decl_type, declarator), header.signal_decl_type);
+             with_declarator_dimensions(sm, header.decl_type, declarator), header.signal_type);
     if (ports.size() > count)
         ports.back().unpacked_dimensions = with_declarator_dimensions(sm, {}, declarator);
 }
@@ -708,7 +680,7 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
             // otherwise report every field's type as the macro invocation the
             // user wrote, which is not a type.  The field's own tokens are the
             // answer here; the invocation spelling belongs to the invocation.
-            const std::string type_text = render_syntax_node_text_expanded(sm, *member->type);
+            const std::string type_text = render_syntax_node_text_expanded(*member->type);
             for (const auto* decl : member->declarators) {
                 if (!decl)
                     continue;
