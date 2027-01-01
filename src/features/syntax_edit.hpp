@@ -64,7 +64,10 @@ struct Document {
     std::optional<ByteRange> spelled(const slang::parsing::Token& token) const;
     std::optional<ByteRange> find(const slang::syntax::SyntaxNode& node) const;
 
-    /// The same, refusing where there is none.
+    /// Where @p node starts in the document: at the `include` for one of an include file.
+    size_t start_of(const slang::syntax::SyntaxNode& node) const;
+
+    /// The same as find(), refusing where there is none.
     ByteRange spelled(const slang::syntax::SyntaxNode& node) const;
     /// A token that has to be typed right here, not come out of a macro.
     ByteRange typed(const slang::parsing::Token& token) const;
@@ -128,10 +131,6 @@ std::string as_expression(std::string_view name);
 /// of several there the one @p col is in, if it is given.
 const slang::syntax::ModuleDeclarationSyntax*
 module_at(const Document& doc, const slang::syntax::SyntaxNode& root, int line, int col = -1);
-
-/// Every name @p module declares, its ports and parameters included, at any
-/// depth but in no nested module.
-std::set<std::string> declared_names(const slang::syntax::ModuleDeclarationSyntax& module);
 
 /// How often @p node refers to @p names: in expressions, and as `.name`.
 size_t count_uses(const slang::syntax::SyntaxNode& node, const std::set<std::string>& names);

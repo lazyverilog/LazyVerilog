@@ -11,6 +11,7 @@
 #include "fix_apply.hpp"
 #include "lsp_position.hpp"
 #include "string_utils.hpp"
+#include "utf8.hpp"
 
 #include <set>
 #include <string>

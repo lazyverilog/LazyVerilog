@@ -57,6 +57,13 @@ std::optional<ByteRange> Document::find(const SyntaxNode& node) const {
     return range;
 }
 
+size_t Document::start_of(const SyntaxNode& node) const {
+    auto at = sm.getFullyExpandedLoc(node.getFirstToken().location());
+    while (at.valid() && at.buffer() != buffer)
+        at = sm.getFullyExpandedLoc(sm.getIncludedFrom(at.buffer()));
+    return at.valid() ? at.offset() : 0;
+}
+
 ByteRange Document::spelled(const SyntaxNode& node) const {
     const auto first = spelled(node.getFirstToken());
     const auto last = spelled(node.getLastToken());
@@ -276,22 +283,6 @@ const ModuleDeclarationSyntax* module_at(const Document& doc, const SyntaxNode& 
     return found;
 }
 
-std::set<std::string> declared_names(const ModuleDeclarationSyntax& module) {
-    std::set<std::string> names;
-    auto visitor = makeSyntaxVisitor(
-        [&](auto& self, const DeclaratorSyntax& node) {
-            names.emplace(node.name.valueText());
-            self.visitDefault(node);
-        },
-        [&](auto&, const ExplicitAnsiPortSyntax& node) { names.emplace(node.name.valueText()); },
-        [&](auto& self, const ModuleDeclarationSyntax& node) {
-            if (&node == &module)
-                self.visitDefault(node);
-        });
-    module.visit(visitor);
-    return names;
-}
-
 namespace {
 
 bool is_declaration(const MemberSyntax& member) {
@@ -386,11 +377,10 @@ Edit declare(const Document& doc, const ModuleDeclarationSyntax& module,
     };
     bool used = false;
     for (const auto* member : module.members) {
-        const auto range = doc.find(*member);
-        if (range)
-            reach(range->begin);
+        reach(doc.start_of(*member));
         if ((used = uses(*member)))
             break;
+        const auto range = doc.find(*member);
         if (!range || !is_declaration(*member))
             continue;
         next = Place{range->end, doc.indent_at(range->begin)};

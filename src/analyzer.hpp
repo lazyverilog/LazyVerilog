@@ -977,6 +977,11 @@ class Analyzer {
     /// Return URIs that currently have cached semantic diagnostics.
     std::vector<std::string> semantic_diagnostic_uris() const;
 
+    /// @p state, or if its parse did not read what stands at @p offset -- it is in a branch
+    /// of an `ifdef that is off, or in the text of a `define -- what a parse is that did.
+    std::shared_ptr<const DocumentState>
+    read_at(const std::shared_ptr<const DocumentState>& state, size_t offset) const;
+
   private:
     std::shared_ptr<DocumentState> make_state(const std::string& uri,
                                               const std::string& text) const;
@@ -1256,8 +1261,9 @@ class Analyzer {
                             const NotIndexed& where) const;
     /// What find_references() reads, kept until a buffer or the index changes.
     struct ProjectNames;
+    struct KeptNames;
     mutable std::mutex project_names_mutex_;
-    mutable std::shared_ptr<ProjectNames> project_names_;
+    mutable std::shared_ptr<const KeptNames> project_names_;
     /// Which files that call macros another file defines are read with them.
     enum class Expand : uint8_t {
         All,

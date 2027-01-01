@@ -49,6 +49,7 @@ struct PortEntry {
     // but only a net can be connected to an `inout`: `wire [5:0] s`.  `reg` is
     // the older word for `logic`.
     // Without the unpacked dimensions, which go behind the name of the signal.
+    // Of a type parameter its default.
     TypeText signal_type;
     std::string unpacked_dimensions;
     // Default value text for parameter/localparam ports (empty for regular ports).

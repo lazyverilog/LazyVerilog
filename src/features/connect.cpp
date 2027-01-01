@@ -2,6 +2,8 @@
 #include "../syntax_index_shared.hpp"
 #include "../design_units.hpp"
 #include "../port_order.hpp"
+#include "../port_type.hpp"
+#include "../project_names.hpp"
 #include "../string_utils.hpp"
 #include "instance_edit.hpp"
 #include "syntax_edit.hpp"
@@ -16,7 +18,9 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -267,12 +271,14 @@ static std::string decl_type_for_port(const PortEntry& port) {
     return port.decl_type.empty() ? port.type : port.decl_type;
 }
 
-static std::string signal_decl_type_for_port(const PortEntry& port) {
+/// Of a signal to connect to @p port, as the module of that says it.
+static SignalType signal_type_for_port(const PortEntry& port) {
     // This is precomputed by SyntaxIndex from slang syntax node kinds.  Do not
     // infer net-vs-variable from textual prefixes here: `wire`, dimensions,
     // typedef names, and macros are source text, while the choice to generate a
     // variable bridge signal is a syntax fact.
-    return port.signal_type.empty() ? decl_type_for_port(port) : port.signal_type.text();
+    return {port.signal_type.empty() ? TypeText{decl_type_for_port(port), {}} : port.signal_type,
+            port.unpacked_dimensions};
 }
 
 /// The signal @p connection names: `.clk(clk)` and `.clk`, but no expression.
@@ -395,6 +401,14 @@ class Editor {
         return {&file, found, at->begin};
     }
 
+    /// @p inside, which @p module says, as the code around its @p instance does.
+    SignalType outside(const Instance& instance, const ModuleEntry& module,
+                       const SignalType& inside) {
+        const auto& statement =
+            instance.node->parent->as<slang::syntax::HierarchyInstantiationSyntax>();
+        return OutsideInstance(module, statement.parameters, open(*instance.file).doc.sm)(inside);
+    }
+
     std::string connected_to(const Instance& instance, const std::string& port,
                              std::span<const std::string> ports) {
         return instance_edit::connected_to(open(*instance.file).doc, *instance.node, port, ports);
@@ -419,7 +433,11 @@ class Editor {
         const auto& source = open(file);
         const auto& node = declaration_of(source, module);
         const std::set<std::string> names{std::string(bare_port_name(name))};
-        if (syntax_edit::declared_names(node).contains(*names.begin()))
+        OwnNames own(*source.state);
+        if (std::ranges::any_of(users, [&](const Instance& user) {
+                return user.file->uri == file.uri &&
+                       own.declares(*names.begin(), user.node->decl->name.location());
+            }))
             return std::nullopt;
         const auto uses = [&](const MemberSyntax& member) {
             const auto range = source.doc.find(member);
@@ -672,16 +690,26 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
     // present, and fall back to a scalar logic declaration for entirely new
     // leaf-to-leaf connections.
     r.wire_type = "logic";
-    const auto wire_as = [&](const PortEntry& port) {
-        if (auto type = signal_decl_type_for_port(port); !type.empty()) {
-            r.wire_type = std::move(type);
-            r.wire_unpacked = port.unpacked_dimensions;
+    Editor editor(analyzer);
+    // What the signal is around each instance on the way from the port its type is of.
+    std::map<const InstanceEntry*, SignalType> around;
+    const auto wire_as = [&](const PortEntry& port, std::span<const ResolvedInst> way) {
+        auto signal = signal_type_for_port(port);
+        if (signal.type.empty())
+            return;
+        around.clear();
+        for (const auto& inst : way) {
+            signal = editor.outside(editor.instance(*inst.parent, *inst.entry),
+                                    *inst.module->module, signal);
+            around.emplace(inst.entry, signal);
         }
+        r.wire_type = signal.type.text();
+        r.wire_unpacked = signal.unpacked;
     };
     if (sp)
-        wire_as(*sp);
+        wire_as(*sp, source_steps);
     else if (dp)
-        wire_as(*dp);
+        wire_as(*dp, dest_steps);
 
     if (sp && dp && decl_type_for_port(*sp) != decl_type_for_port(*dp))
         r.warnings.push_back("type mismatch: source port '" + decl_type_for_port(*sp) + "' vs dest port '" + decl_type_for_port(*dp) + "' — using source type");
@@ -711,9 +739,8 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                         : std::pair(dest_boundary_ports, dest_steps);
     if (!exported.empty())
         if (const auto* port = port_of(steps.front().parent, exported.front()))
-            wire_as(*port);
+            wire_as(*port, std::span(steps).subspan(1));
 
-    Editor editor(analyzer);
     struct InstanceEditGroup {
         Editor::Instance instance;
         const Unit* module{nullptr};
@@ -753,7 +780,8 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
 
     // Adds the port to its module, unless that has it.
     const auto add_port = [&](const Unit& unit, const std::string& direction,
-                              const std::string& name, const std::string& reason) {
+                              const std::string& name, const std::string& reason,
+                              const InstanceEntry* inside = nullptr) {
         const auto* module = unit.module;
         const auto& module_name = module->name;
         if (const auto it = module->port_by_name.find(name); it != module->port_by_name.end()) {
@@ -779,10 +807,13 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                               module_name + "'"};
             return;
         }
-        ports.push_back({direction, r.wire_type, name, r.wire_unpacked});
+        const auto known = around.find(inside);
+        const auto type = known == around.end() ? r.wire_type : known->second.type.text();
+        const auto unpacked = known == around.end() ? r.wire_unpacked : known->second.unpacked;
+        ports.push_back({direction, type, name, unpacked});
         r.preview.push_back(PreviewEdit{basename_from_uri(unit.uri), 0,
-                                        "add " + direction + " " + r.wire_type + " " +
-                                            with_unpacked(name, r.wire_unpacked) + " to " +
+                                        "add " + direction + " " + type + " " +
+                                            with_unpacked(name, unpacked) + " to " +
                                             module_name + reason,
                                         false});
     };
@@ -805,7 +836,7 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                                                  : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < source_steps.size())
-            add_port(*inst.parent, "output", source_boundary_ports[i], "");
+            add_port(*inst.parent, "output", source_boundary_ports[i], "", inst.entry);
     }
 
     // Destination side: import the LCA-local bridge wire downward through each
@@ -817,7 +848,7 @@ static ConnectBuildResult build_connect(const Analyzer& analyzer, const std::str
                                                                : wire_name;
         add_step(inst, inst_port, signal, i == 0);
         if (i + 1 < dest_steps.size())
-            add_port(*inst.parent, "input", dest_boundary_ports[i], "");
+            add_port(*inst.parent, "input", dest_boundary_ports[i], "", inst.entry);
     }
 
     for (const auto& pending : pending_module_ports)
@@ -1097,15 +1128,18 @@ std::string interface_connect_edit_json(const Analyzer& analyzer, const std::str
     std::string unpacked;
     const auto* mod1 = design.module_of(*a.entry, *a.file);
     const auto* mod2 = design.module_of(*b.entry, *b.file);
-    for (const auto& [unit, name] : {std::pair(mod1, &inst1_port), {mod2, &inst2_port}})
-        if (const auto* port = port_of(unit, *name); port && port->direction == "output") {
-            declaration_type = signal_decl_type_for_port(*port);
-            unpacked = port->unpacked_dimensions;
-        }
-
     Editor editor(analyzer);
     const auto first = editor.instance(*a.file, *a.entry);
     const auto second = editor.instance(*b.file, *b.entry);
+    for (const auto& [unit, name, instance] :
+         {std::tuple(mod1, &inst1_port, &first), {mod2, &inst2_port, &second}})
+        if (const auto* port = port_of(unit, *name); port && port->direction == "output") {
+            const auto signal =
+                editor.outside(*instance, *unit->module, signal_type_for_port(*port));
+            declaration_type = signal.type.text();
+            unpacked = signal.unpacked;
+        }
+
     editor.connect(first, {{inst1_port, wire_name}}, ordered_ports(mod1));
     editor.connect(second, {{inst2_port, wire_name}}, ordered_ports(mod2));
     if (const auto* parent = module_around(*a.file, *a.entry))

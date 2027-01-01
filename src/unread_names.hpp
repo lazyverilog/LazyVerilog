@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -78,6 +79,11 @@ bool taken_with(std::string_view text, size_t a, size_t b);
 /// @p text with the branches of each conditional that has the offset @p at, and of any
 /// other the first with none of the offsets @p without.
 std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without);
+/// @p text so that a parse reads what stands at the offset @p at, on line @p line,
+/// 1-based: a branch that the parse, which read @p graph, did not take, as in a
+/// configuration that takes it, or the text of a `define as if it stood there.  Every place stays where it is.  None if that was read.
+std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line,
+                                      size_t at);
 /// Whether the offset @p at is in a module, an interface, a package or a program.
 bool in_design_unit(std::string_view text, size_t at);
 

@@ -324,6 +324,92 @@ TEST_CASE("autowire: a port that is only a name is as the one before it", "[auto
           "  sub u (.a, .b, .c, .d, .i, .j);\nendmodule\n" + sub);
 }
 
+TEST_CASE("autowire: a name that is declared where it cannot be used is missing", "[autowire]") {
+    const std::string head = "module m;\n"
+                             "  typedef struct packed { logic parity; logic [3:0] d; } s_t;\n"
+                             "  s_t data;\n";
+    const std::string body = "  function automatic int f(int x); int y; return x; endfunction\n"
+                             "  assign parity = ^data;\n"
+                             "  assign y = 1'b0;\n"
+                             "  always_comb begin logic own; own = 1'b0; end\n"
+                             "  if (1) begin : g\n    logic w;\n    assign w = 1'b0;\n  end\n"
+                             "  assign m = 1'b0;\n"
+                             "endmodule\n";
+    CHECK(with_autowire(head + body) ==
+          head + "  logic parity;\n  logic y;\n  logic m;\n\n" + body);
+}
+
+// An `include file's text stands in the module, next to what that file declares.
+TEST_CASE("autowire: a name that an include file drives", "[autowire]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_autowire_include";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "drives.svh") << "logic there;\n"
+                                         "assign there = 1'b0;\n"
+                                         "assign above = 1'b0;\n"
+                                         "assign nowhere = 1'b0;\n"
+                                         "`define DRIVE(n) assign n = 1'b1; assign fixed = n;\n"
+                                         "if (1) begin : g logic in_g; assign in_g = 1'b0; end\n";
+    const std::string uri = uri_from_path(dir / "m.sv");
+    const std::string head = "module m;\n  logic above;\n  logic given;\n";
+    const std::string text = head + "  `include \"drives.svh\"\n"
+                                    "  `DRIVE(given)\n"
+                                    "  assign there = 1'b1;\n"
+                                    "endmodule\n";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    const auto state = analyzer.get_state(uri);
+    REQUIRE(state);
+    DesignUnits units(analyzer, state);
+    const auto edit = autowire(*state, units, AutowireOptions{});
+    REQUIRE(edit);
+    CHECK(syntax_edit::apply(text, {edit->edit}) ==
+          head + "  logic nowhere;\n  logic fixed;\n\n" + text.substr(head.size()));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("autowire: a type that the parameters of the module give", "[autowire]") {
+    const std::string child =
+        "module child #(parameter int W = 8, parameter type T = logic [W-1:0], int N = W + 1,\n"
+        "               localparam type L = logic signed [1:0][p::W:0], parameter type U)\n"
+        "  (output T t, output T [3:0] ts, output L l, output logic [N-1:0] n, output U u,\n"
+        "   output logic v [W], inout wire T io);\nendmodule\n";
+    const auto ports = [](const std::string& given, const std::string& suffix) {
+        std::string text = "  child " + given + "inst (";
+        for (const char* port : {"t", "ts", "l", "n", "u", "v", "io"})
+            text += std::string(port == std::string("t") ? "" : ", ") + "." + port + "(" + port +
+                    suffix + ")";
+        return text + ");\n";
+    };
+    const auto check = [&](const std::string& given, const std::string& declared) {
+        INFO(given);
+        const auto body = ports(given, "_s") + "endmodule\n";
+        CHECK(with_autowire("module m;\n" + body + child) ==
+              "module m;\n" + declared + "\n" + body + child);
+    };
+    check("", "  logic        [8-1:0]       t_s;\n"
+              "  logic        [3:0][8-1:0]  ts_s;\n"
+              "  logic signed [1:0][p::W:0] l_s;\n"
+              "  logic        [(8 + 1)-1:0] n_s;\n"
+              "  logic                      u_s;\n"
+              "  logic                      v_s [8];\n"
+              "  wire logic   [8-1:0]       io_s;\n");
+    check("#(.W(2*Q), .T(req_t), .U(logic [Q-1:0])) ",
+          "  req_t                          t_s;\n"
+          "  req_t        [3:0]             ts_s;\n"
+          "  logic signed [1:0][p::W:0]     l_s;\n"
+          "  logic        [((2*Q) + 1)-1:0] n_s;\n"
+          "  logic        [Q-1:0]           u_s;\n"
+          "  logic                          v_s [(2*Q)];\n"
+          "  wire req_t                     io_s;\n");
+    check("#(16, pkg::t, 3) ", "  pkg::t                     t_s;\n"
+                               "  pkg::t       [3:0]         ts_s;\n"
+                               "  logic signed [1:0][p::W:0] l_s;\n"
+                               "  logic        [3-1:0]       n_s;\n"
+                               "  logic                      u_s;\n"
+                               "  logic                      v_s [16];\n"
+                               "  wire pkg::t                io_s;\n");
+}
+
 TEST_CASE("autowire: a net for an `inout`", "[autowire]") {
     const std::string pads = "module pads(inout wire [1:0] a, b, inout logic c, inout pkg::t d,\n"
                              "            output wire e);\nendmodule\n";

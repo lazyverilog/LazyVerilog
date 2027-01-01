@@ -632,6 +632,10 @@ def replay(args) -> int:
         entries = [e for e in entries
                    if "compare" in e or e["send"].get("method") not in ("shutdown", "exit")]
         messages = [e["send"] for e in entries if "send" in e]
+        # A session that was cut off compares with a request it never sent, whose id is
+        # the shutdown's here.
+        sent = {m["id"] for m in messages if "id" in m and "method" in m}
+        entries = [e for e in entries if "compare" not in e or sent.issuperset(e["compare"][:2])]
         root = Path(header.get("root", ".")) if Path(header.get("root", ".")).is_dir() else Path.cwd()
         client = start(args.server, root)
         record: list[dict] = []

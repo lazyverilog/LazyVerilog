@@ -4338,6 +4338,19 @@ class d; item h; function void f(); h.| endfunction endclass endpackage)",
          R"(class act; int a_f; endclass class box #(type T=int); T v; endclass module m; box #(act) b; initial b.v.|; endmodule)",
          {"a_f"},
          {}},
+        {"a base that is a parameter, which the class gives itself",
+         {},
+         R"(class top_c; int t_f; endclass
+class seq_c #(type BASE = top_c) extends BASE; typedef seq_c #(BASE) this_t; int s_f;
+function void f(); | endfunction endclass)",
+         {"t_f", "s_f"},
+         {}},
+        {"type param given to a module by an instance",
+         {{"t.sv", "module t; typedef struct packed { logic r_ready; } req_t; req_t r;\n"
+                   "  fifo #(.axi_req_t(req_t)) u (.o(r)); endmodule\n"}},
+         R"(module fifo #(parameter type axi_req_t = logic) (output axi_req_t o); assign o.|; endmodule)",
+         {"r_ready"},
+         {}},
         {"static scope",
          {},
          R"(class c; static int s_f; static function c get(); return null; endfunction int i_f; endclass module m; initial c::get().|; endmodule)",
@@ -4784,4 +4797,56 @@ TEST_CASE("completion: what is declared outside of any unit follows $unit::", "[
     const auto result = complete_at(analyzer, uri, line, col);
     CHECK(has_label(result, "unit_v"));
     CHECK_FALSE(has_label(result, "own"));
+}
+
+TEST_CASE("completion: after a dot in text that the parse did not read", "[completion]") {
+    Analyzer analyzer;
+    analyzer.open("file:///tmp/unread_lib.sv", R"(package q; localparam int P_A = 1; endpackage
+interface i_f; logic v_i; endinterface
+module sub(input logic s_i); endmodule
+)");
+    const std::string uri = "file:///tmp/unread_top.sv";
+    const auto offers = [&](const std::string& text, const std::string& after) {
+        CAPTURE(text, after);
+        analyzer.open(uri, text);
+        const auto params = completion_params_after(uri, text, after);
+        const auto state = completion_document_state(analyzer, params);
+        std::set<std::string> labels;
+        for (const auto& item : complete(params, state, analyzer, DesignConfig{}).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    using Labels = std::set<std::string>;
+
+    SECTION("a branch that is off") {
+        for (const std::string open :
+             {"`ifdef NO\n", "`ifdef NO\n`elsif NOR\n", "`ifndef NO\n`else\n",
+              "`ifdef NO\n`ifdef NOR\n`endif\n"}) {
+            const auto text = "module t;\n  typedef struct {logic g1; logic g2;} g_t;\n"
+                              "  g_t g; i_f ii();\n" +
+                              open +
+                              "  assign a = q::P;\n  assign b = g. ;\n  assign c = ii.v_i;\n"
+                              "  sub u (.s_i(1));\n`endif\nendmodule\n";
+            CHECK(offers(text, "= q::P") == Labels{"P_A"});
+            CHECK(offers(text, "= g.") == Labels{"g1", "g2"});
+            CHECK(offers(text, "= ii.") == Labels{"v_i"});
+            CHECK(offers(text, "sub u (.") == Labels{".s_i"});
+        }
+    }
+    SECTION("with what the same configuration declares elsewhere") {
+        const std::string text = "module t(\n`ifdef NO\n  i_f ii,\n`endif\n  input c);\n"
+                                 "`ifndef NO\n  i_g ii();\n`else\n  assign a = ii.v_i;\n`endif\n"
+                                 "`ifndef NO\n  assign b = ii. ;\n`endif\nendmodule\n"
+                                 "interface i_g; logic v_g; endinterface\n";
+        CHECK(offers(text, "a = ii.") == Labels{"v_i"});
+        CHECK(offers(text, "b = ii.") == Labels{"v_g"});
+    }
+    SECTION("the text of a macro") {
+        const std::string text = "`define ONE(x) q:: + x\n"
+                                 "`define TWO(x) \\\n  case (x) \\\n    q::P_A: begin end \\\n"
+                                 "  endcase\n";
+        CHECK(offers(text, "ONE(x) q::") == Labels{"P_A"});
+        CHECK(offers(text, "    q::") == Labels{"P_A"});
+        CHECK(offers("`ifdef NO\n" + text + "`endif\n", "    q::") == Labels{"P_A"});
+    }
 }

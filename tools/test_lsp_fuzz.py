@@ -256,6 +256,21 @@ class Oracle(unittest.TestCase):
         self.assertIn('"compare"', session)
         self.assertEqual(code, 1)
 
+    def test_replay_skips_a_comparison_the_session_did_not_get_to(self):
+        """A session cut off between the two requests: the shutdown gets the second one's id."""
+        code, _ = self.fuzz("--corrupt-incremental", seconds="10")
+        self.assertEqual(code, 1)
+        lines = next(self.out.glob("fail-*.jsonl")).read_text(encoding="utf-8").splitlines()
+        second = next(json.loads(l)["compare"][1] for l in reversed(lines)
+                             if '"compare"' in l)
+        at = next(i for i, l in enumerate(lines)
+                  if json.loads(l).get("send", {}).get("id") == second)
+        cut = self.out / "cut.jsonl"
+        cut.write_text("\n".join(lines[:at]) + "\n", encoding="utf-8")
+        code, output = run_fuzz("--server", FAKE, "--replay", str(cut),
+                                "--out", str(self.out / "replay"))
+        self.assertEqual(code, 0, output)
+
     def test_incremental_match_passes(self):
         code, _ = self.fuzz("", seconds="10")
         self.assertEqual(code, 0)

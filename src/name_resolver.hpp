@@ -181,7 +181,8 @@ class Resolver {
         Rename, ///< a type parameter is each type the project gives it
         /// What shows one answer: a type parameter is its default, and see packaged().
         Display,
-        /// A place to go to, the likeliest of several: as for a rename, and see packaged().
+        /// Where a name leads, the likeliest of several, and the names that lead somewhere:
+        /// as for a rename, and see packaged().
         Definition,
     };
     explicit Resolver(const Project& project, For purpose = For::Rename)
@@ -193,6 +194,9 @@ class Resolver {
 
     /// The design unit that @p instance is one of.
     Meaning unit_of(DeclRef instance);
+
+    /// The type that `typedef class c;` announces.
+    std::optional<DeclRef> defined_by(DeclRef forward);
 
     /// What can be written after the `.` or `::` of @p use, whose own name does not
     /// matter: the declarations of the nearest class first, then of what it extends.
@@ -365,12 +369,18 @@ class Resolver {
         bool ends{false};          ///< whether that says there is nothing more
     };
     Lineage lineage(const Type& cls);
-    void add_members(Members& result, const Type& of, std::set<ScopeRef>& seen);
-    void add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen);
+    /// What is in a Members already, and what was looked into for it: a class can extend a
+    /// type parameter that is given the class itself.
+    struct Listed {
+        std::set<ScopeRef> scopes;
+        std::set<DeclRef> parameters;
+    };
+    void add_members(Members& result, const Type& of, Listed& listed);
+    void add_scope(Members& result, ScopeRef scope, Listed& listed);
     void add_package(Members& result, std::string_view package, const Context& at,
-                     std::set<ScopeRef>& seen);
-    void add_imports(Members& result, ScopeRef scope, const Context& at, std::set<ScopeRef>& seen);
-    void add_visible(Members& result, const Context& at, std::set<ScopeRef>& seen);
+                     Listed& listed);
+    void add_imports(Members& result, ScopeRef scope, const Context& at, Listed& listed);
+    void add_visible(Members& result, const Context& at, Listed& listed);
     Lineage find_lineage(const Type& cls);
     EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
     /// What is known of the specialization of @p cls, given @p env.

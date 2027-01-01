@@ -20,6 +20,8 @@ logic       s_valid;
 
 - The type is that of the port, `signed`, user-defined types and unpacked dimensions included. A signal
   on an `inout` is a `wire`, because a variable cannot be connected there.
+- Parameters in that type are replaced by what the instance gives them, or by their default:
+  `output T q` of `sub #(.T(req_t)) u_sub (.q(w))` declares `req_t w`.
 - `.o_data` counts as `.o_data(o_data)`. `.*` and positional connections are not read.
 - The declarations go below the ones the module has, but always above the first use.
 - Where that place is inside an `` `ifdef ``, nothing is changed.

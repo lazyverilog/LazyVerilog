@@ -1,6 +1,7 @@
 #include "analyzer.hpp"
 #include "features/document_symbols.hpp"
 #include "string_utils.hpp"
+#include "utf8.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <functional>

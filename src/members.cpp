@@ -5,6 +5,7 @@
 #include "project_filter.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
+#include "unread_names.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -70,9 +71,26 @@ Analyzer::Members Analyzer::visible_at(const std::shared_ptr<const DocumentState
     const std::lock_guard<std::mutex> one_at_a_time(around.names->mutex);
     Members result;
     for (const auto shard : project.shards_of(uri))
-        add_members(around, around.names->display.visible(shard, place, units).levels, wants,
+        add_members(around, around.names->definition.visible(shard, place, units).levels, wants,
                     result);
     return result;
+}
+
+std::shared_ptr<const DocumentState>
+Analyzer::read_at(const std::shared_ptr<const DocumentState>& state, size_t offset) const {
+    if (!state || !state->tree)
+        return state;
+    const auto names = names_around(state).names;
+    const auto shards = names->project.shards_of(uri_from_path(state->normalized_path));
+    const names::Graph nothing; // as of a file of `define`s
+    const auto line = std::count(state->text.begin(), state->text.begin() + offset, '\n');
+    const auto text = names::reading_at(
+        state->text, shards.empty() ? nothing : names->project.graph(shards.front()),
+        int(line) + 1, offset);
+    if (!text)
+        return state;
+    auto read = make_state(state->uri, *text);
+    return read && read->tree ? read : state;
 }
 
 Analyzer::NamesAround
@@ -113,7 +131,7 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
             continue;
         if (!result)
             result.emplace();
-        const auto found = names->display.members(shard, *use);
+        const auto found = names->definition.members(shard, *use);
         result->array |= found.array;
         result->scope = use->role == names::Role::Scoped ||
                         (use->role == names::Role::Unwritten &&
@@ -140,7 +158,7 @@ Analyzer::Fitting Analyzer::fitting(const std::shared_ptr<const DocumentState>& 
         for (const auto& use : names->project.graph(shard).uses) {
             if (std::pair{use.line, use.col} != name || use.macro != names::kNone)
                 continue;
-            const auto found = names->display.fitting(shard, use, selects, candidates);
+            const auto found = names->definition.fitting(shard, use, selects, candidates);
             if (found.literals.empty() && found.values.empty())
                 continue;
             result.literals.assign(found.literals.begin(), found.literals.end());

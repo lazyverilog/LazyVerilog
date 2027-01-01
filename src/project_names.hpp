@@ -15,6 +15,21 @@
 /// Of the text of @p state and of what it `include`s, as it reads them.
 std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state);
 
+/// What the names in the text of @p state mean as far as that text and what it `include`s
+/// declare them, for an edit that must not declare a name twice.
+class OwnNames {
+  public:
+    explicit OwnNames(const DocumentState& state);
+    /// Whether a signal, a type or the like called @p name is declared where @p at stands, in
+    /// the text of the state or of what it `include`s.
+    bool declares(std::string_view name, slang::SourceLocation at);
+
+  private:
+    const DocumentState& state_;
+    const names::Project project_;
+    names::Resolver resolver_{project_, names::Resolver::For::Display};
+};
+
 /// Where @p decl is written, in the buffer it is open in if it is one of @p states.
 Location location_of(const names::Project& project, names::DeclRef decl,
                      std::span<const std::shared_ptr<const DocumentState>> states);
@@ -37,19 +52,32 @@ inline constexpr std::string_view kUndeclaredReceiver =
 /// The name graphs of everything as it is open, and of the index for the rest,
 /// with what was found out about them.
 struct Analyzer::ProjectNames {
-    ProjectNames(std::vector<names::File> files,
-                 const std::vector<std::shared_ptr<const DocumentState>>& states,
-                 const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-                 std::shared_ptr<const ProjectParseInputs> inputs, MacroSources sources);
-    /// Of @p before with the buffers @p states, which are the same ones: @p files are its
-    /// files, those that were edited with another graph.
-    ProjectNames(std::vector<names::File> files,
-                 const std::vector<std::shared_ptr<const DocumentState>>& states,
-                 const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-                 const ProjectNames& before);
+    using Places = std::shared_ptr<const std::unordered_map<std::string, size_t>>;
+
+    ProjectNames(names::Project project, Places place,
+                 std::shared_ptr<const ProjectParseInputs> inputs)
+        : place(std::move(place)), inputs(std::move(inputs)), project(std::move(project)) {}
     /// The same with other files.
     ProjectNames(std::vector<names::File> files, const ProjectNames& other)
-        : inputs(other.inputs), project(std::move(files)) {}
+        : ProjectNames(names::Project(std::move(files)), other.place, other.inputs) {}
+
+    Places place; ///< of a file by its uri, in the index snapshot these were made from
+    std::shared_ptr<const ProjectParseInputs> inputs; ///< `File::projects` points into it
+    const names::Project project;
+    std::mutex mutex; ///< for what follows, which remembers
+    names::Resolver resolver{project};
+    /// For where a name leads and what can follow one; see declaration_of(), members_after().
+    names::Resolver definition{project, names::Resolver::For::Definition};
+    /// For what shows one answer; see callees().
+    names::Resolver display{project, names::Resolver::For::Display};
+};
+
+/// The names of the last request, with what they were made from: whether they still hold.
+struct Analyzer::KeptNames {
+    KeptNames(std::shared_ptr<ProjectNames> names,
+              const std::vector<std::shared_ptr<const DocumentState>>& states,
+              const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
+              MacroSources sources, bool lacks_macros);
 
     bool is_of(const std::vector<std::shared_ptr<const DocumentState>>& states,
                const std::shared_ptr<const std::vector<ExtraIndexInfo>>& snapshot,
@@ -65,6 +93,7 @@ struct Analyzer::ProjectNames {
     edited(const std::vector<std::shared_ptr<const DocumentState>>& states,
            const std::vector<ExtraIndexInfo>& snapshot, const MacroSources& now) const;
 
+    std::shared_ptr<ProjectNames> names;
     // Not kept alive: a text and its tree are large.
     std::vector<std::weak_ptr<const DocumentState>> open;
     /// Of each what its text says, before macros of other files are expanded.
@@ -73,17 +102,7 @@ struct Analyzer::ProjectNames {
     /// The indexes in `extra`.  Of a file that is open nothing is read there, and storing
     /// what the last edit made of it changes nothing here.
     std::vector<std::weak_ptr<const SyntaxIndex>> indexes;
-    /// Of a file by its uri, in `extra`.
-    std::shared_ptr<const std::unordered_map<std::string, size_t>> place;
-    std::shared_ptr<const ProjectParseInputs> inputs; ///< `File::projects` points into it
     MacroSources sources;
     /// Files that call macros another file defines were left as they are.
     bool lacks_macros{false};
-    const names::Project project;
-    std::mutex mutex; ///< for what follows, which remembers
-    names::Resolver resolver{project};
-    /// For what is shown at one place; see callees().
-    names::Resolver display{project, names::Resolver::For::Display};
-    /// For where a name leads; see declaration_of().
-    names::Resolver definition{project, names::Resolver::For::Definition};
 };
