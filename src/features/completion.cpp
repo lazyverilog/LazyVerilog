@@ -1,6 +1,7 @@
 #include "completion.hpp"
 #include "../design_units.hpp"
 #include "../name_resolver.hpp"
+#include "../module_facts.hpp"
 #include "../quiet_text.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../syntax_index.hpp"
@@ -176,29 +177,6 @@ struct DocumentPlaces {
         return *to - *from;
     }
 };
-
-static bool is_assignment_expression_kind(slang::syntax::SyntaxKind kind) {
-    using slang::syntax::SyntaxKind;
-    switch (kind) {
-    case SyntaxKind::AssignmentExpression:
-    case SyntaxKind::NonblockingAssignmentExpression:
-    case SyntaxKind::AddAssignmentExpression:
-    case SyntaxKind::SubtractAssignmentExpression:
-    case SyntaxKind::MultiplyAssignmentExpression:
-    case SyntaxKind::DivideAssignmentExpression:
-    case SyntaxKind::ModAssignmentExpression:
-    case SyntaxKind::AndAssignmentExpression:
-    case SyntaxKind::OrAssignmentExpression:
-    case SyntaxKind::XorAssignmentExpression:
-    case SyntaxKind::LogicalLeftShiftAssignmentExpression:
-    case SyntaxKind::LogicalRightShiftAssignmentExpression:
-    case SyntaxKind::ArithmeticLeftShiftAssignmentExpression:
-    case SyntaxKind::ArithmeticRightShiftAssignmentExpression:
-        return true;
-    default:
-        return false;
-    }
-}
 
 struct NamedArgumentSyntaxContext {
     CompletionContextKind kind{CompletionContextKind::Identifier};
@@ -1160,7 +1138,7 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
                               branch_starts_there(*choice->right));
         }
         void handle(const BinaryExpressionSyntax& node) {
-            if (is_assignment_expression_kind(node.kind) &&
+            if (is_assignment(node.kind) &&
                 (ends_there(node.operatorToken) || branch_starts_there(*node.right)))
                 target = node.left;
             visitDefault(node);

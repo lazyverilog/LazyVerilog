@@ -3,6 +3,7 @@
 #include "../lsp_position.hpp"
 #include "../design_units.hpp"
 #include "../dynamic_file_index.hpp"
+#include "../module_facts.hpp"
 #include "../port_order.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
@@ -123,25 +124,6 @@ static bool is_block_statement(const SyntaxNode* node) {
     return node && node->as_if<BlockStatementSyntax>() != nullptr;
 }
 
-static bool is_blocking_assignment(SyntaxKind kind) {
-    static const std::unordered_set<SyntaxKind> kinds = {
-        SyntaxKind::AssignmentExpression,
-        SyntaxKind::AddAssignmentExpression,
-        SyntaxKind::SubtractAssignmentExpression,
-        SyntaxKind::MultiplyAssignmentExpression,
-        SyntaxKind::DivideAssignmentExpression,
-        SyntaxKind::ModAssignmentExpression,
-        SyntaxKind::AndAssignmentExpression,
-        SyntaxKind::OrAssignmentExpression,
-        SyntaxKind::XorAssignmentExpression,
-        SyntaxKind::LogicalLeftShiftAssignmentExpression,
-        SyntaxKind::LogicalRightShiftAssignmentExpression,
-        SyntaxKind::ArithmeticLeftShiftAssignmentExpression,
-        SyntaxKind::ArithmeticRightShiftAssignmentExpression,
-    };
-    return kinds.count(kind) != 0;
-}
-
 static std::string file_stem_from_uri(const std::string& uri) {
     std::string path = path_from_file_uri(uri);
     return std::filesystem::path(path).stem().string();
@@ -157,62 +139,23 @@ struct Assigned {
     bool unknown{false}; // a target with no plain base name: assume uncovered
 };
 
-/// The leftmost plain name of a select / member / scoped target, or empty.
-static std::string_view base_name(const SyntaxNode& node) {
-    if (const auto* id = node.as_if<IdentifierNameSyntax>())
-        return id->identifier.valueText();
-    if (const auto* sel = node.as_if<IdentifierSelectNameSyntax>())
-        return sel->identifier.valueText();
-    if (const auto* elem = node.as_if<ElementSelectExpressionSyntax>())
-        return base_name(*elem->left);
-    if (const auto* member = node.as_if<MemberAccessExpressionSyntax>())
-        return base_name(*member->left);
-    if (const auto* scoped = node.as_if<ScopedNameSyntax>())
-        return base_name(*scoped->left);
-    return {};
-}
-
-static void collect_lhs_names(const SyntaxNode& lhs, Assigned& out) {
-    if (const auto* id = lhs.as_if<IdentifierNameSyntax>()) {
-        out.whole.insert(std::string(id->identifier.valueText()));
-    } else if (const auto* concat = lhs.as_if<ConcatenationExpressionSyntax>()) {
-        for (const auto* expr : concat->expressions)
-            if (expr)
-                collect_lhs_names(*expr, out);
-    } else if (const auto name = base_name(lhs); !name.empty()) {
-        out.partial.insert(std::string(name));
-    } else {
-        out.unknown = true;
-    }
-}
-
-static bool is_increment_or_decrement(SyntaxKind kind) {
-    return kind == SyntaxKind::UnaryPreincrementExpression ||
-           kind == SyntaxKind::UnaryPredecrementExpression ||
-           kind == SyntaxKind::PostincrementExpression ||
-           kind == SyntaxKind::PostdecrementExpression;
+/// Adds what @p target writes.  Under @p updates it is read too (`q++`), so
+/// that never covers it.
+static void collect_targets(const ExpressionSyntax& target, bool updates, Assigned& out) {
+    for_each_target(target, [&](const ExpressionSyntax& place) {
+        const auto name = root_name(place);
+        if (name.empty())
+            out.unknown = true;
+        else
+            (!updates && place.as_if<IdentifierNameSyntax>() ? out.whole : out.partial)
+                .insert(std::string(name));
+    });
 }
 
 /// Every signal assigned anywhere under `node`.
 static void collect_assigned(const SyntaxNode& node, Assigned& out) {
-    if (const auto* bin = node.as_if<BinaryExpressionSyntax>()) {
-        if (is_blocking_assignment(bin->kind) ||
-            bin->kind == SyntaxKind::NonblockingAssignmentExpression)
-            collect_lhs_names(*bin->left, out);
-    } else if (is_increment_or_decrement(node.kind)) {
-        // `q++` reads q, so it never covers it.
-        const SyntaxNode* operand = nullptr;
-        if (const auto* pre = node.as_if<PrefixUnaryExpressionSyntax>())
-            operand = pre->operand;
-        else if (const auto* post = node.as_if<PostfixUnaryExpressionSyntax>())
-            operand = post->operand;
-        Assigned target;
-        if (operand)
-            collect_lhs_names(*operand, target);
-        out.partial.insert(target.whole.begin(), target.whole.end());
-        out.partial.insert(target.partial.begin(), target.partial.end());
-        out.unknown = out.unknown || target.unknown || !operand;
-    }
+    if (const auto written = written_assignment(node))
+        collect_targets(*written->target, written->updates, out);
     for (uint32_t i = 0; i < node.getChildCount(); ++i)
         if (const SyntaxNode* child = node.childNode(i))
             collect_assigned(*child, out);
@@ -787,7 +730,8 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     // ── naming: register names (nonblocking assignment LHS in always_ff) ─────
     void handle(const BinaryExpressionSyntax& node) {
         if (statement_rules_on() && cfg.statement.blocking_nonblocking_assignments) {
-            if (in_always_ff_ && is_blocking_assignment(node.kind))
+            if (in_always_ff_ && is_assignment(node.kind) &&
+                node.kind != SyntaxKind::NonblockingAssignmentExpression)
                 push_diag(diags, sm, node.getFirstToken().location(), statement_sev(),
                     LintCode::StatementAssignmentKind,
                     "[statement] always_ff should use nonblocking assignments");

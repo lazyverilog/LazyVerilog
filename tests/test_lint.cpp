@@ -507,6 +507,14 @@ static bool latch_flagged(const std::string& body) {
     return has_message_containing(diags, "may infer a latch");
 }
 
+TEST_CASE("lint: latch_inference_detection reads every shape of a target", "[lint]") {
+    CHECK_FALSE(latch_flagged("(o) = '0; if (en) o = d;"));
+    CHECK_FALSE(latch_flagged("'{o, p} = '0; if (en) o = d;"));
+    CHECK_FALSE(latch_flagged("{>>{o}} = '0; if (en) o = d;"));
+    CHECK(latch_flagged("o[0] = '0; if (en) o = d;"));
+    CHECK(latch_flagged("o++; if (en) o = d;"));
+}
+
 TEST_CASE("lint: latch_inference_detection accepts a default assignment before the if",
           "[lint][statement][latch]") {
     // Assigned on every path before the if: no latch.

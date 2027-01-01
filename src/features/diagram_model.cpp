@@ -2036,33 +2036,19 @@ private:
             return true;
         }
 
-        void write(const ExpressionSyntax& expr) {
+        void write(const ExpressionSyntax& target) {
+            for_each_target(
+                target, [&](const ExpressionSyntax& place) { write_place(place); },
+                [&](const SyntaxNode& range) { range.visit(*this); });
+        }
+        void write_place(const ExpressionSyntax& expr) {
             if (const auto* name = expr.as_if<NameSyntax>()) {
                 use(*name, true);
-            } else if (const auto* paren = expr.as_if<ParenthesizedExpressionSyntax>()) {
-                write(*paren->expression);
             } else if (const auto* member = expr.as_if<MemberAccessExpressionSyntax>()) {
                 write(*member->left);
             } else if (const auto* element = expr.as_if<ElementSelectExpressionSyntax>()) {
                 write(*element->left);
                 element->select->visit(*this);
-            } else if (const auto* list = expr.as_if<ConcatenationExpressionSyntax>()) {
-                for (const auto* part : list->expressions)
-                    write(*part);
-            } else if (const auto* stream = expr.as_if<StreamingConcatenationExpressionSyntax>()) {
-                for (const auto* part : stream->expressions) {
-                    write(*part->expression);
-                    if (part->withRange)
-                        part->withRange->visit(*this);
-                }
-            } else if (const auto* pattern = expr.as_if<AssignmentPatternExpressionSyntax>()) {
-                if (const auto* items = pattern->pattern->as_if<SimpleAssignmentPatternSyntax>())
-                    for (const auto* part : items->items)
-                        write(*part);
-                else if (const auto* keyed =
-                             pattern->pattern->as_if<StructuredAssignmentPatternSyntax>())
-                    for (const auto* item : keyed->items)
-                        write(*item->expr);
             } else {
                 expr.visit(*this);
             }
@@ -2112,25 +2098,27 @@ private:
         void handle(const DisableStatementSyntax&) {}
 
         void handle(const BinaryExpressionSyntax& node) {
-            if (!is_assignment(node.kind)) {
+            if (!assign(node))
                 visit_operands(node, *this);
-                return;
-            }
-            write(*node.left);
-            if (node.kind != SyntaxKind::AssignmentExpression &&
-                node.kind != SyntaxKind::NonblockingAssignmentExpression)
-                node.left->visit(*this);
-            node.right->visit(*this);
         }
         void handle(const PrefixUnaryExpressionSyntax& node) {
-            if (node.kind == SyntaxKind::UnaryPreincrementExpression ||
-                node.kind == SyntaxKind::UnaryPredecrementExpression)
-                write(*node.operand);
-            node.operand->visit(*this);
+            if (!assign(node))
+                node.operand->visit(*this);
         }
         void handle(const PostfixUnaryExpressionSyntax& node) {
-            write(*node.operand);
-            node.operand->visit(*this);
+            if (!assign(node))
+                node.operand->visit(*this);
+        }
+        bool assign(const ExpressionSyntax& node) {
+            const auto written = written_assignment(node);
+            if (!written)
+                return false;
+            write(*written->target);
+            if (written->updates)
+                written->target->visit(*this);
+            if (written->value)
+                written->value->visit(*this);
+            return true;
         }
         void handle(const EventTriggerStatementSyntax& node) { use(*node.name, true); }
 
@@ -2216,10 +2204,7 @@ private:
             };
             if (const auto* system = node.left->as_if<SystemNameSyntax>()) {
                 const auto name = system->systemIdentifier.valueText();
-                static const std::set<std::string_view> constant{
-                    "$bits", "$size",       "$left",     "$right",    "$low",         "$high",
-                    "$typename", "$increment", "$dimensions", "$unpacked_dimensions", "$isunbounded"};
-                if (constant.contains(name))
+                if (asks_about_type(name))
                     return;
                 // The arguments a system task fills in: from .. to.
                 static const std::map<std::string_view, std::pair<size_t, size_t>> outputs{
@@ -2746,6 +2731,7 @@ private:
                              .dir = PinDir::In,
                              .text = plain_identifier(edge.expr).empty() ? compact_text(*edge.expr)
                                                                          : std::string{},
+                             .path = !root_name(*edge.expr).empty(),
                              .roles = role});
         }
         const int block = logic_block(BlockKind::Registers, "regs", key, line);
@@ -2823,7 +2809,8 @@ private:
     void connect(int block, const std::string& pin, PinDir dir, const PropertyExprSyntax& expr,
                  const Scope& scope, uint8_t roles) {
         const auto* value = connection_expression(&expr);
-        const auto text = compact_text(expr);
+        const bool path = value && !root_name(*strip_parens(value)).empty();
+        const auto text = path ? compact_text(*strip_parens(value)) : compact_text(expr);
         const bool whole = !plain_identifier(value).empty();
         const bool select = value && (value->as_if<IdentifierSelectNameSyntax>() ||
                                       value->as_if<ScopedNameSyntax>());
@@ -2857,6 +2844,7 @@ private:
                      .dir = dir,
                      .name = pin,
                      .text = whole ? std::string{} : text,
+                     .path = path,
                      .roles = whole || select ? roles : uint8_t{0}});
     }
 

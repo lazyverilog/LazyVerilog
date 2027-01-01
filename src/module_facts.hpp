@@ -93,6 +93,31 @@ ModuleFacts read_module_facts(const slang::syntax::ModuleDeclarationSyntax& modu
 
 bool is_assignment(slang::syntax::SyntaxKind kind);
 
+/// `a <= #1 b`, `a += b` or `a++`, as what it does.
+struct WrittenAssignment {
+    const slang::syntax::ExpressionSyntax* target;
+    const slang::syntax::ExpressionSyntax* value; ///< without the delay; null for `a++`
+    bool nonblocking{false};
+    bool updates{false}; ///< the target is read as well: `+=`, `++`
+    bool adds{false};    ///< `a += b`, `a++`
+    bool subtracts{false};
+};
+
+/// What @p node assigns, or none when it is no assignment.
+std::optional<WrittenAssignment> written_assignment(const slang::syntax::SyntaxNode& node);
+
+/// Calls @p write for each place @p target names: both of `{a, b[1]}`.  What a
+/// target reads to say where (`with [i +: 4]` of a stream) goes to @p read.
+void for_each_target(const slang::syntax::ExpressionSyntax& target,
+                     const std::function<void(const slang::syntax::ExpressionSyntax&)>& write,
+                     const std::function<void(const slang::syntax::SyntaxNode&)>& read = {});
+
+/// The `a` of `a`, `a[1]` and `a[1].b`; empty for what is no name.
+std::string_view root_name(const slang::syntax::ExpressionSyntax& place);
+
+/// `$bits(x)` and the like: they ask about the type of x and read no value.
+bool asks_about_type(std::string_view system_function);
+
 /// The operators of `a ^ b ^ c ..`, the last one first; none for an assignment.
 /// The parser limits every other nesting, but such a chain is as deep as it is
 /// long: walk it with this and never by recursion.

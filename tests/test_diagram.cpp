@@ -1406,6 +1406,68 @@ TEST_CASE("diagram: flops in a row are a fact, a synchronizer is a guess", "[dia
     CHECK(has(narrow, "(op to y)]"));
 }
 
+TEST_CASE("diagram: a delay or a member of the flop's name keeps the chain", "[diagram]") {
+    const auto of = [](const std::string& delay, const std::string& more) {
+        return draw("module m (input clk, d, output reg q, output o);\n  reg s1;\n"
+                    "  struct packed { logic s1; } cfg;\n"
+                    "  always @(posedge clk) begin s1 <= " + delay + "d; q <= " + delay +
+                    "s1; end\n" + more + "endmodule\n");
+    };
+    CHECK(has(of("", ""), "2 flops in a row"));
+    CHECK(has(of("#1 ", ""), "2 flops in a row"));
+    CHECK(has(of("", "  assign o = cfg.s1;\n"), "2 flops in a row"));
+    CHECK_FALSE(has(of("", "  assign o = s1;\n"), "2 flops in a row"));
+}
+
+TEST_CASE("diagram: a FIFO counts with ++ and += too", "[diagram]") {
+    const auto of = [](const std::string& w, const std::string& r, const std::string& n,
+                       const std::string& empty) {
+        return draw("module q1 (input clk, rst_n, push, pop, input [7:0] di,\n"
+                    "           output [7:0] dout, output empty);\n"
+                    "  reg [7:0] mem [0:3]; reg [1:0] w, r; reg [2:0] n;\n"
+                    "  always @(posedge clk or negedge rst_n)\n"
+                    "    if (!rst_n) begin w <= 0; r <= 0; end\n"
+                    "    else begin if (push) " + w + "; if (pop) " + r + "; " + n + " end\n"
+                    "  always @(posedge clk) if (push) mem[w] <= di;\n"
+                    "  assign dout = mem[r];\n  assign empty = " + empty + ";\nendmodule\n");
+    };
+    CHECK(has(of("w <= w + 1", "r <= r + 1", "", "w == r"), "[FIFO]"));
+    CHECK(has(of("w++", "r++", "", "w == r"), "[FIFO]"));
+    CHECK(has(of("w += 1", "r += 1'b1", "", "w == r"), "[FIFO]"));
+    CHECK_FALSE(has(of("w--", "r++", "", "w == r"), "FIFO]"));
+    // How full it is, in a counter of its own.
+    for (const std::string count : {"n <= n + 1; else if (pop && !push) n <= n - 1;",
+                                    "n++; else if (pop && !push) n--;",
+                                    "n += 1; else if (pop && !push) n -= 1;"})
+        CHECK(has(of("w++", "r++", "if (push && !pop) " + count, "n == 0"), "[has a FIFO]"));
+}
+
+TEST_CASE("diagram: only what names a net is labelled as a part of it", "[diagram]") {
+    const auto of = [](const std::string& actual) {
+        return draw("module c (input a, output y); assign y = a; endmodule\n"
+                    "module m (input [7:0] d, bus, input [2:0] i, output y);\n"
+                    "  c u (.a(" + actual + "), .y(y));\nendmodule\n");
+    };
+    CHECK(has(of("d[1]"), "d[1]"));
+    CHECK(has(of("d[i+1]"), "d[i+1]"));
+    CHECK(has(of("(d[i+1])"), "d[i+1]"));
+    const auto sum = of("d[1]-bus[2]");
+    INFO(joined(sum));
+    CHECK(has(sum, "d*"));
+    CHECK_FALSE(has(sum, "d[1]-bus[2]"));
+}
+
+TEST_CASE("diagram: a reset that asks only for a type's bounds loads nothing", "[diagram]") {
+    for (const std::string value : {"$bits(d)", "$high(d)", "$left(d)"}) {
+        const auto picture = draw("module m (input clk, rst_n, input [7:0] d, output reg [7:0] q);\n"
+                                  "  always @(posedge clk or negedge rst_n)\n    if (!rst_n) q <= " +
+                                  value + "; else q <= d;\nendmodule\n");
+        INFO(joined(picture));
+        CHECK(has(picture, "async reset, active low"));
+        CHECK_FALSE(has(picture, "or load"));
+    }
+}
+
 TEST_CASE("diagram: a flop that something else reads ends the chain", "[diagram]") {
     const auto of = [](const std::string& tap) {
         return draw("module m (input ca, cb, d, output reg s2, output leak);\n  reg r, s1;\n"
