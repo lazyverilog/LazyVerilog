@@ -22,23 +22,6 @@ struct SignalDecl {
 
 // ── The missing signals ──────────────────────────────────────────────────────
 
-/// The innermost module on @p line, the first one of the file when negative.
-static const ModuleDeclarationSyntax* module_at(const Document& doc, const SyntaxNode& root,
-                                                int line) {
-    const ByteRange lines{lsp_position_to_byte_offset(doc.text, std::max(line, 0), 0),
-                          lsp_position_to_byte_offset(doc.text, std::max(line, 0) + 1, 0)};
-    const ModuleDeclarationSyntax* found = nullptr;
-    auto visitor = makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
-        const auto range = line < 0 ? std::nullopt : doc.find(node);
-        if (line < 0 ? !found : range && range->overlaps(lines)) {
-            found = &node;
-            self.visitDefault(node);
-        }
-    });
-    root.visit(visitor);
-    return found;
-}
-
 /// The declaration of @p signal, connected to @p port_name of @p module_name.
 /// Nullopt when that port does not drive it.
 static std::optional<SignalDecl> driven_by_port(DesignUnits& units, const std::string& module_name,
@@ -165,7 +148,7 @@ static std::vector<std::string> format_declarations(std::vector<SignalDecl> sign
 std::optional<AutowireResult> autowire(const DocumentState& state, DesignUnits& units,
                                        const AutowireOptions& options, int target_line) {
     const auto doc = Document::of(state);
-    const auto* module = doc ? module_at(*doc, state.tree->root(), target_line) : nullptr;
+    const auto* module = doc ? syntax_edit::module_at(*doc, state.tree->root(), target_line) : nullptr;
     if (!module)
         return std::nullopt;
     auto signals = missing_signals(*module, units);

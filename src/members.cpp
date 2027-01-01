@@ -110,12 +110,9 @@ Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const Documen
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        for (const auto& [uri, each] : docs_)
-            if (each && each->tree && uri != state->uri)
-                states.push_back(each);
+        states = readable_buffers_locked(state);
         inputs = parse_inputs_;
     }
-    states.push_back(state);
     std::shared_ptr<ProjectNames> names;
     {
         std::lock_guard<std::mutex> lock(project_names_mutex_);
@@ -145,18 +142,16 @@ Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const Documen
 
 Analyzer::NamesAround
 Analyzer::names_around(const std::shared_ptr<const DocumentState>& state) const {
-    std::vector<std::shared_ptr<const DocumentState>> states{state};
+    std::vector<std::shared_ptr<const DocumentState>> states;
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        for (const auto& [uri, each] : docs_)
-            if (each && each->tree && uri != state->uri)
-                states.push_back(each);
+        states = readable_buffers_locked(state);
         inputs = parse_inputs_;
     }
-    const auto extra = extra_index_snapshot_ptr();
+    auto extra = extra_index_snapshot_ptr();
     auto names = project_names(states, extra, inputs, Expand::Known);
-    return {std::move(states), std::move(names)};
+    return {std::move(states), std::move(extra), std::move(names)};
 }
 
 std::optional<Analyzer::Members>
@@ -164,7 +159,7 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
                         std::pair<int, int> behind) const {
     if (!state || !state->tree)
         return std::nullopt;
-    const auto [states, names] = names_around(state);
+    const auto [states, extra, names] = names_around(state);
     const auto& project = names->project;
     ++behind.first; // the uses are 1-based in line
 

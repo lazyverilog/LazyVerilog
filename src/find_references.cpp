@@ -207,12 +207,12 @@ class NameWriters {
         std::string uri;
         const std::vector<size_t>* words;
     };
-    /// Of @p project, which has to outlive it, as have @p states, @p extra and the
-    /// words of @p outside.
-    NameWriters(const std::string& name, const names::Project& project,
+    /// Of @p project, which has to outlive it, as have @p search, @p states, @p extra
+    /// and the words of @p outside.
+    NameWriters(const std::string& name, const names::Project& project, IncludeSearch& search,
                 const std::vector<std::shared_ptr<const DocumentState>>& states,
                 const std::vector<ExtraIndexInfo>& extra, const std::vector<Outside>& outside = {})
-        : name_(name), project_(project) {
+        : name_(name), project_(project), search_(search) {
         std::unordered_set<std::string> open;
         for (const auto& state : states)
             if (auto uri = uri_from_path(state->normalized_path); open.insert(uri).second)
@@ -336,12 +336,9 @@ class NameWriters {
         std::vector<std::string> includes() {
             if (outside)
                 defines();
-            auto found = outside ? included
-                         : open  ? names::includes_in(open->text)
-                                 : index->includes_named;
-            for (auto& each : found)
-                each = names::included_path(each);
-            return found;
+            return outside ? included
+                   : open  ? names::includes_in(open->text)
+                           : index->includes_named;
         }
         std::span<const std::string> dependencies() const {
             if (outside)
@@ -411,16 +408,28 @@ class NameWriters {
                 read.push_back(uri);
                 add(uri);
             }
-            for (const auto& path : source.includes()) {
+            const auto spellings = source.includes();
+            for (const auto& spelling : spellings) {
+                const auto path = names::included_path(spelling);
+                const auto all = by_name_.find(file_name(path));
+                if (all == by_name_.end()) // it is none of these: the disk need not be asked
+                    continue;
+                if (const auto uri = search_.find(
+                        {source.uri, spelling.substr(1), spelling.front() == '<', {}});
+                    !uri.empty()) {
+                    add(uri);
+                    continue;
+                }
+                // The project does not say where it is; its name does, in part.
                 const auto is = [&](const std::string& uri) { return names::is_included_as(uri, path); };
                 // One that a parse found under this name, and not a longer one.
                 const auto is_read = [&](const std::string& uri) {
-                    return is(uri) && std::ranges::none_of(source.includes(), [&](const auto& other) {
+                    return is(uri) && std::ranges::none_of(spellings, [&](const auto& each) {
+                               const auto other = names::included_path(each);
                                return other.size() > path.size() && names::is_included_as(uri, other);
                            });
                 };
-                const auto all = by_name_.find(file_name(path));
-                if (all == by_name_.end() || std::ranges::any_of(read, is_read))
+                if (std::ranges::any_of(read, is_read))
                     continue;
                 std::vector<std::string> uris;
                 for (const auto i : all->second)
@@ -561,6 +570,7 @@ class NameWriters {
     };
     const std::string& name_;
     const names::Project& project_;
+    IncludeSearch& search_;
     std::vector<Source> sources_;
     std::unordered_map<std::string, size_t> by_uri_;
     std::unordered_map<std::string, std::vector<size_t>> by_name_; ///< without directory
@@ -1581,17 +1591,28 @@ void Analyzer::refresh_project_names() const {
     std::shared_ptr<const ProjectParseInputs> inputs;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        states = parsed_buffers_locked();
+        states = readable_buffers_locked();
         inputs = parse_inputs_;
     }
     project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
 }
 
-std::vector<std::shared_ptr<const DocumentState>> Analyzer::parsed_buffers_locked() const {
+std::vector<std::shared_ptr<const DocumentState>>
+Analyzer::readable_buffers_locked(const std::shared_ptr<const DocumentState>& asking,
+                                  Text text) const {
     std::vector<std::shared_ptr<const DocumentState>> states;
-    for (const auto& [uri, state] : docs_)
-        if (state && state->tree)
+    if (asking)
+        states.push_back(asking);
+    for (const auto& [uri, state] : docs_) {
+        if (!state || (asking && uri == asking->uri))
+            continue;
+        if (state->tree)
             states.push_back(state);
+        else if (const auto& parsed = state->previous_parsed;
+                 parsed && text == Text::LastParsed &&
+                 !(state->inputs_changed && (shards_.file(uri) || shards_.header(uri))))
+            states.push_back(parsed);
+    }
     return states;
 }
 
@@ -1633,18 +1654,17 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
     std::vector<std::shared_ptr<const DocumentState>> states;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
+        states = readable_buffers_locked({}, rename_refusal ? Text::Current : Text::LastParsed);
         for (const auto& [open_uri, state] : docs_)
-            if (state) {
+            if (state)
                 open.insert(uri_from_path(state->normalized_path));
-                if (!this_file_only || open_uri == uri)
-                    states.push_back(state);
-            }
     }
+    if (this_file_only)
+        std::erase_if(states, [&](const auto& state) { return state->uri != uri; });
     for (const auto& state : states)
-        if (state->tree)
-            add(get_dynamic_index(*state), state->uri, [&](const std::string& at) {
-                return at == state->uri || (!this_file_only && !open.contains(at));
-            });
+        add(get_dynamic_index(*state), state->uri, [&](const std::string& at) {
+            return at == state->uri || (!this_file_only && !open.contains(at));
+        });
     if (!this_file_only) {
         const auto extras = extra_index_snapshot_ptr(); // held: an edit drops the cached one
         for (const auto& extra : *extras)
@@ -1667,10 +1687,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     if (!target)
         return {};
     const auto& name = target->name;
-    if (is_macro_name(*state, *target))
-        return find_macro_references(uri, name, include_declaration, this_file_only,
-                                     rename_refusal);
-
     // A buffer being parsed again has no tree yet.  Without the name in it, it
     // still can tell what the others mean: what it `include`s, imports, inherits.
     if (rename_refusal) {
@@ -1693,15 +1709,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return {};
         }
     }
+    if (is_macro_name(*state, *target))
+        return find_macro_references(uri, name, include_declaration, this_file_only,
+                                     rename_refusal);
 
     std::shared_ptr<const ProjectParseInputs> inputs;
-    std::vector<std::shared_ptr<const DocumentState>> states{state};
+    std::vector<std::shared_ptr<const DocumentState>> states;
     const auto extra = extra_index_snapshot_ptr();
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        for (const auto& [open_uri, each] : docs_)
-            if (each && each->tree && open_uri != uri)
-                states.push_back(each);
+        states = readable_buffers_locked(state, rename_refusal ? Text::Current : Text::LastParsed);
         inputs = parse_inputs_;
     }
     std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
@@ -1723,11 +1740,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     std::vector<Unread> unread, too_many;
     AllNotFollowed lead_to_it;
     const auto names_at_first = names_of_all; // which `writers` is of
+    IncludeSearch search(inputs);
     std::optional<NameWriters> writers;
     const auto own_uri = uri_from_path(state->normalized_path);
     {
         if (rename_refusal && !this_file_only)
-            writers.emplace(name, names_of_all->project, states, *extra);
+            writers.emplace(name, names_of_all->project, search, states, *extra);
         std::unordered_map<const names::File*, names::Includes> includes;
         const auto add = [&](const names::File& file) {
             Unread each{file.uri, {}, {}, true, nullptr, file.graph, file.projects};
@@ -1751,7 +1769,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (const auto own = project.shards_of(own_uri); !own.empty())
                 add(project.file(own.front()));
         } else {
-            IncludeSearch search(inputs);
             lead_to_it = not_followed(
                 project, name, search,
                 [&, of_open = std::vector<std::string>{}](
@@ -2835,12 +2852,13 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     const auto& known = target->names->project;
     // A file that is indexed can have a macro from one that is not, in a branch that is
     // switched off.
+    IncludeSearch search(target->names->inputs);
     std::vector<NameWriters::Outside> outside_files;
     for (const auto& file : left.files)
         outside_files.push_back({file.uri, &file.words});
     if (std::ranges::any_of(left.files, [](const auto& file) { return !file.defines.empty(); }))
         for (const auto& [each, found] : changed) {
-            NameWriters writers(each, known, states, extra, outside_files);
+            NameWriters writers(each, known, search, states, extra, outside_files);
             Seen seen(known, found->family);
             seen.included = writers.included_by(seen.own_files);
             for (const auto& file : known.files()) {

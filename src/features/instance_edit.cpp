@@ -20,7 +20,7 @@ void append(std::vector<Comment>& to, std::vector<Comment> from) {
 }
 
 /// Reads @p node, whose text must fill @p range up to comments.
-static Connection read_connection(const Document& doc, const PortConnectionSyntax* node, ByteRange range) {
+static Connection read_connection(const Document& doc, const SyntaxNode* node, ByteRange range) {
     Connection out;
     const auto gap = [&](size_t begin, size_t end) { return syntax_edit::read_gap(doc.slice({begin, end})); };
     if (!node || node->kind == SyntaxKind::EmptyPortConnection) {
@@ -72,12 +72,31 @@ static Connection read_connection(const Document& doc, const PortConnectionSynta
     return out;
 }
 
-ConnectionList read_connections(const Document& doc, const HierarchicalInstanceSyntax& inst) {
+static Connection read_port_name(const Document& doc, const SyntaxNode* node, ByteRange range) {
+    Connection out;
+    const auto gap = [&](size_t begin, size_t end) { return syntax_edit::read_gap(doc.slice({begin, end})); };
+    if (!node || node->kind == SyntaxKind::EmptyNonAnsiPort) {
+        out.after = gap(range.begin, range.end);
+        return out;
+    }
+    const auto name = node->getFirstToken();
+    const auto at = doc.typed(name);
+    out.kind = Connection::Kind::Ordered;
+    out.name = name.valueText();
+    out.before = gap(range.begin, at.begin);
+    out.after = gap(at.end, range.end);
+    return out;
+}
+
+/// What stands between @p open and @p shut, each item as @p read reads it.
+template <typename Items, typename Read>
+static ConnectionList read_list(const Document& doc, const Token& open, const Items& items,
+                                const Token& shut, const Read& read) {
     ConnectionList out;
-    size_t begin = doc.typed(inst.openParen).end;
-    const PortConnectionSyntax* node = nullptr;
+    size_t begin = doc.typed(open).end;
+    const SyntaxNode* node = nullptr;
     const auto close = [&](size_t end) {
-        auto item = read_connection(doc, node, {begin, end});
+        auto item = read(doc, node, {begin, end});
         // `a, // about a`: the rest of the line a comma ends is about what is
         // before the comma, unless the next connection is on that line too.
         auto& first = item.kind == Connection::Kind::Blank ? item.after : item.before;
@@ -91,10 +110,10 @@ ConnectionList read_connections(const Document& doc, const HierarchicalInstanceS
         }
         out.items.push_back(std::move(item));
     };
-    for (size_t i = 0; i < inst.connections.getChildCount(); ++i) {
-        const auto child = inst.connections.getChild(i);
+    for (size_t i = 0; i < items.getChildCount(); ++i) {
+        const auto child = items.getChild(i);
         if (child.isNode()) {
-            node = &child.node()->as<PortConnectionSyntax>();
+            node = child.node();
             continue;
         }
         const auto comma = doc.typed(child.token());
@@ -102,12 +121,23 @@ ConnectionList read_connections(const Document& doc, const HierarchicalInstanceS
         begin = comma.end;
         node = nullptr;
     }
-    close(doc.typed(inst.closeParen).begin);
+    close(doc.typed(shut).begin);
     if (out.items.size() == 1 && out.items[0].kind == Connection::Kind::Blank) {
         append(out.head, std::move(out.items[0].after));
         out.items.clear();
     }
     return out;
+}
+
+ConnectionList read_connections(const Document& doc, const HierarchicalInstanceSyntax& inst) {
+    return read_list(doc, inst.openParen, inst.connections, inst.closeParen, read_connection);
+}
+
+ConnectionList read_port_names(const Document& doc, const PortListSyntax& ports) {
+    if (const auto* names = ports.as_if<NonAnsiPortListSyntax>())
+        return read_list(doc, names->openParen, names->ports, names->closeParen, read_port_name);
+    return read_list(doc, ports.getFirstToken(), SeparatedSyntaxList<MemberSyntax>(nullptr),
+                     ports.getLastToken(), read_port_name);
 }
 
 bool is_positional(const ConnectionList& list) {

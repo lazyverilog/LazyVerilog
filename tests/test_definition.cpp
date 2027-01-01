@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "features/hover.hpp"
+#include "formal_arguments.hpp"
 #include "scaling.hpp"
 #include "string_utils.hpp"
 #include <algorithm>
@@ -2890,4 +2891,44 @@ TEST_CASE("hover: what a tree declares without a name of its own has its type",
     CHECK(shown(5, 14) == std::pair<std::string, std::string>{"field", "logic [1:0]"});
     CHECK(shown(4, 29) == std::pair<std::string, std::string>{"variable", "int unsigned"});
     CHECK(shown(0, 26) == std::pair<std::string, std::string>{"parameter", "type = logic [7:0]"});
+}
+
+TEST_CASE("definition: what another buffer declares stays while that is read again", "[definition]") {
+    const std::string use = "file:///tmp/pending_use.sv", package = "file:///tmp/pending_pkg.sv";
+    const std::string declares = "package p;\n  function int f(int a, int b); return a; endfunction\n"
+                                 "endpackage\n";
+    Analyzer analyzer;
+    analyzer.open(package, declares);
+    analyzer.open(use, "module m;\n  int x;\n  initial x = p::f(1, 2);\nendmodule\n");
+    analyzer.set_parse_paused(true);
+    for (int edit = 0; edit < 3; ++edit) {
+        analyzer.enqueue_parse(package, declares + std::string(size_t(edit + 1), '\n'));
+        REQUIRE(analyzer.get_state(package)->tree == nullptr);
+        const auto found = analyzer.definition_of(use, 2, 17);
+        REQUIRE(found.has_value());
+        CHECK(found->uri == package);
+        CHECK(found->line == 1);
+        const auto callee = analyzer.callees(analyzer.get_state(use), {{2, 17}});
+        REQUIRE(callee.size() == 1);
+        REQUIRE(callee[0].formals);
+        CHECK(callee[0].formals->size() == 2);
+        const auto members = analyzer.members_after(analyzer.get_state(use), {2, 17});
+        REQUIRE(members.has_value());
+        CHECK(std::ranges::count(members->members, "f", &Analyzer::Members::Member::name) == 1);
+    }
+    analyzer.set_parse_paused(false);
+}
+
+TEST_CASE("definition: a localparam takes none of the types a class is given", "[definition]") {
+    for (const std::string between : {"", "localparam type L = A, ", "localparam int N = 1, "}) {
+        CAPTURE(between);
+        const std::string uri = "file:///tmp/localparam_type.sv";
+        Analyzer analyzer;
+        analyzer.open(uri, "class A1;\n  int fa;\nendclass\nclass B1;\n  int fb;\nendclass\n"
+                           "class C #(type A = int, " + between + "parameter type D = int);\n  D d;\n"
+                           "endclass\nmodule m;\n  C#(A1, B1) c;\n  initial c.d.fb = 1;\nendmodule\n");
+        const auto found = analyzer.definition_of(uri, 11, 14);
+        REQUIRE(found.has_value());
+        CHECK(found->line == 4);
+    }
 }

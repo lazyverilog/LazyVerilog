@@ -1,9 +1,11 @@
 #include "autofunc.hpp"
 #include "../syntax_index_shared.hpp"
 #include "../callee_name.hpp"
+#include "../formal_arguments.hpp"
 #include "../quiet_text.hpp"
 #include "../string_utils.hpp"
 #include "formatter_token.hpp"
+#include "syntax_edit.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -329,53 +331,7 @@ Arguments arguments_of(const Call& call, const std::vector<std::string>& formals
     return result;
 }
 
-/// @p name in the source, from what the parser calls it: with the `\` and the
-/// blank of an escaped one where it needs them.
-std::string spelled(const std::string& name) {
-    const bool simple = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
-                        std::ranges::all_of(name, [](unsigned char c) {
-                            return std::isalnum(c) || c == '_' || c == '$';
-                        });
-    return simple ? name : "\\" + name + " ";
-}
-
 } // namespace
-
-// ── Find function/task ports via AST walk ─────────────────────────────────────
-
-struct FuncPortFinder : public SyntaxVisitor<FuncPortFinder> {
-    std::string target_name;
-    std::optional<std::vector<std::string>> ports;
-
-    explicit FuncPortFinder(const std::string& name) : target_name(name) {}
-
-    void handle(const FunctionDeclarationSyntax& node) {
-        if (ports) { visitDefault(node); return; }
-        if (!node.prototype) { visitDefault(node); return; }
-        std::string name = std::string(node.prototype->name->getFirstToken().valueText());
-        if (name != target_name) { visitDefault(node); return; }
-
-        std::vector<std::string> port_names;
-        for (const auto& formal : subroutine_formals(*node.prototype))
-            port_names.emplace_back(formal.declarator->name.valueText());
-        ports = std::move(port_names);
-        visitDefault(node);
-    }
-};
-
-static std::optional<std::vector<std::string>> find_func_or_task_ports(
-    const Analyzer& analyzer, const std::string& symbol_name)
-{
-    std::optional<std::vector<std::string>> result;
-    analyzer.for_each_state([&](const std::string&, const std::shared_ptr<const DocumentState>& state) {
-        if (result || !state || !state->tree) return;
-        FuncPortFinder finder(symbol_name);
-        state->tree->root().visit(finder);
-        if (finder.ports)
-            result = std::move(finder.ports);
-    });
-    return result;
-}
 
 // ── Generate function call text ───────────────────────────────────────────────
 
@@ -389,7 +345,7 @@ static std::string generate_func_call(const std::string& name,
                                       const std::string& indent, size_t call_col,
                                       const std::map<std::string, Argument>& arguments,
                                       const AutoFuncOptions& options, const FunctionOptions& call) {
-    const std::string callee = name[0] == '\\' ? name + " " : name;
+    const std::string callee = syntax_edit::as_expression(name);
     const bool hanging = call.layout == "hanging";
     const size_t indent_size = std::max(1, options.indent_size);
     const std::string line_break =
@@ -402,7 +358,7 @@ static std::string generate_func_call(const std::string& name,
             out += line_break;
         const auto it = arguments.find(ports[i]);
         const Argument written = it != arguments.end() ? it->second : Argument{};
-        const auto formal = spelled(ports[i]);
+        const auto formal = syntax_edit::written_name(ports[i]);
         const auto& value = written.value.empty() ? formal : written.value;
         out += written.before;
         if (!written.before.empty())
@@ -422,15 +378,16 @@ static std::string generate_func_call(const std::string& name,
 
 // ── Main autofunc entry point ─────────────────────────────────────────────────
 
-std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentState& state, int line,
+std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer,
+                                     const std::shared_ptr<const DocumentState>& state, int line,
                                      int col, const AutoFuncOptions& options,
                                      const FunctionOptions& call_format) {
-    if (!state.tree)
+    if (!state || !state->tree)
         return std::nullopt;
-    const std::string& text = state.text;
-    const Written written(state);
+    const std::string& text = state->text;
+    const Written written(*state);
     CallFinder finder(written, lsp_position_to_byte_offset(text, line, col));
-    state.tree->root().visit(finder);
+    state->tree->root().visit(finder);
     const Call& call = finder.call;
     // A constructor is not found by its name.
     if (!call.node || call.name.kind == TokenKind::NewKeyword)
@@ -438,10 +395,14 @@ std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentSta
 
     AutoFuncCall result;
     result.name = call.name.valueText();
-    const auto formals = find_func_or_task_ports(analyzer, result.name);
-    if (!formals || formals->empty())
+    const auto called = lsp_position_of_byte_offset(text, written.begin(call.name));
+    const auto callee = std::move(analyzer.callees(state, {called}).front().formals);
+    if (!callee || callee->empty())
         return std::nullopt;
-    const auto arguments = arguments_of(call, *formals, written);
+    std::vector<std::string> formals;
+    for (const auto& formal : *callee)
+        formals.push_back(formal.name);
+    const auto arguments = arguments_of(call, formals, written);
     if (!arguments.refusal.empty()) {
         result.refusal = arguments.refusal;
         return result;
@@ -450,7 +411,7 @@ std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentSta
     result.end = arguments.end;
     const size_t bol = result.begin == 0 ? 0 : text.rfind('\n', result.begin - 1) + 1;
     const auto indent = text.substr(bol, text.find_first_not_of(" \t", bol) - bol);
-    result.text = generate_func_call(std::string(call.name.rawText()), *formals, indent,
+    result.text = generate_func_call(std::string(call.name.rawText()), formals, indent,
                                      svfmt::text_columns(written.between(bol, result.begin)),
                                      arguments.by_formal, options, call_format);
     if (lacks_semicolon(call.node))

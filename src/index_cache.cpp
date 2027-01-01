@@ -64,7 +64,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 51: where the text of a declaration is; the arguments of a subroutine as a list.
 // 53: types are spaced as they are written; no imports, which the name graph has.
 // 54: the type of a signal for a port in its parts.
-constexpr uint32_t kFormatVersion = 54;
+// 55: a localparam has no place among the parameters a `#(...)` gives.
+constexpr uint32_t kFormatVersion = 55;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -1371,7 +1372,7 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(d.keys);
         w.u8(uint8_t((d.is_virtual ? 1 : 0) | (d.is_static ? 2 : 0) |
                      (d.is_extern ? 4 : 0) | (d.has_default ? 8 : 0) | (d.made ? 16 : 0)));
-        w.u8(d.place);
+        w.u32(d.place);
         w.small(d.macro);
         w.small(d.file);
         w.small(uint32_t(d.line));
@@ -1492,7 +1493,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         d.is_extern = flags & 4;
         d.has_default = flags & 8;
         d.made = flags & 16;
-        d.place = r.u8();
+        d.place = uint16_t(r.u32());
         d.macro = text(true);
         d.file = file();
         d.line = int(r.small());

@@ -157,6 +157,56 @@ std::vector<SourceLocation> skipped_branches(const Token& token) {
     return out;
 }
 
+bool skips_port_declaration(const Token& token) {
+    bool found = false;
+    for_each_directive(token, [&](const SyntaxNode& directive) {
+        const auto* tokens = disabled_tokens(directive);
+        if (!tokens)
+            return;
+        // A direction also stands in parentheses, and in the body of a subroutine
+        // or clocking block.
+        int parentheses = 0;
+        bool inside = false, prototype = false;
+        for (const auto& skipped : *tokens) {
+            switch (skipped.kind) {
+                case TokenKind::OpenParenthesis:
+                    ++parentheses;
+                    break;
+                case TokenKind::CloseParenthesis:
+                    --parentheses;
+                    break;
+                case TokenKind::ImportKeyword:
+                case TokenKind::ExportKeyword:
+                case TokenKind::ExternKeyword:
+                    prototype = true;
+                    break;
+                case TokenKind::Semicolon:
+                    prototype = false;
+                    break;
+                case TokenKind::FunctionKeyword:
+                case TokenKind::TaskKeyword:
+                case TokenKind::ClockingKeyword:
+                    inside = !prototype;
+                    break;
+                case TokenKind::EndFunctionKeyword:
+                case TokenKind::EndTaskKeyword:
+                case TokenKind::EndClockingKeyword:
+                    inside = false;
+                    break;
+                case TokenKind::InputKeyword:
+                case TokenKind::OutputKeyword:
+                case TokenKind::InOutKeyword:
+                case TokenKind::RefKeyword:
+                    found = found || (parentheses <= 0 && !inside);
+                    break;
+                default:
+                    break;
+            }
+        }
+    });
+    return found;
+}
+
 bool module_name_is_conditional(const HierarchyInstantiationSyntax& statement, const Token& end) {
     int depth = 0; // of the chains opened after the name
     bool after_name = false;

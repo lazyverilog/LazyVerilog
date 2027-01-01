@@ -391,7 +391,7 @@ TEST_CASE("autoinst positional: macros in a connection are kept as written",
     expands(defines + kSub, "sub @@u (.d(`ID(dd)), .clk(`ONE), .rst_n(`ID(x) & `ONE));",
             "sub u(\n      `ONE,\n      `ID(x) & `ONE,\n      `ID(dd),\n      q\n    );");
     refuses(defines + kSub, "sub @@u (`PAIR);", "a macro or include file writes part");
-    refuses(defines + kSub, "sub @@u (x, `NONE y);", "macro or directive between");
+    refuses(defines + kSub, "sub @@u (x, `NONE y);", "macro or directive in the list");
     refuses("`define CONN .clk(x)\n" + kSub, "sub @@u (`CONN);", "a macro or include file");
     refuses("`define SUB sub u\n" + kSub, "`SUB @@();", "a macro or include file");
 }
@@ -582,7 +582,7 @@ TEST_CASE("autoinst positional: refuses connections it cannot place",
     refuses(kSub, "sub @@u (x, y, dd, qq, d);", "has 5 connections, the module has 4 ports");
     refuses(kSub, "sub @@u (x,\n`ifdef A\n y\n`else\n x\n`endif\n);", "`ifdef between the");
     refuses(kSub, "sub @@u (x\n`ifdef A\n , y\n`endif\n);", "`ifdef between the");
-    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "there is an attribute between the connections");
+    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "there is an attribute in the list");
     const std::string pragma = "translate_off or translate_on comment between the connections";
     refuses(kSub,
             "sub @@u (\n.clk(x),\n// synopsys translate_off\n.q(qq),\n"

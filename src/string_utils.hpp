@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // read_file_text_optional() opens and fstats one handle rather than resolving
@@ -408,6 +409,16 @@ inline int lsp_column_from_byte_offset(std::string_view text, size_t line_start,
     if (offset <= line_start)
         return 0;
     return lsp_column_width(text.substr(line_start, offset - line_start));
+}
+
+/// The 0-based line and LSP column of a byte offset: what
+/// lsp_position_to_byte_offset() reads.
+inline std::pair<int, int> lsp_position_of_byte_offset(std::string_view text, size_t offset) {
+    const auto before = text.substr(0, offset);
+    const auto newline = before.rfind('\n');
+    const size_t line_start = newline == std::string_view::npos ? 0 : newline + 1;
+    return {static_cast<int>(std::count(before.begin(), before.end(), '\n')),
+            lsp_column_from_byte_offset(text, line_start, before.size())};
 }
 
 

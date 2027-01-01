@@ -27,6 +27,7 @@ struct AutoFuncCall {
 /// when nobody knows the function.
 /// @p call: the `[format.function_call]` options of the file; the generated
 /// call breaks where its `layout` does.
-std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentState& state, int line,
+std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer,
+                                     const std::shared_ptr<const DocumentState>& state, int line,
                                      int col, const AutoFuncOptions& options,
                                      const FunctionOptions& call = {});

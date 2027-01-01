@@ -42,13 +42,9 @@ static size_t line_start_of(const std::string& text, size_t at) {
     return nl == std::string::npos ? 0 : nl + 1;
 }
 
-/// The LSP position of a byte offset into @p text.
 static lsPosition lsp_position_of(const std::string& text, size_t offset) {
-    offset = std::min(offset, text.size());
-    const size_t bol = line_start_of(text, offset);
-    return lsPosition(static_cast<int>(std::count(text.begin(),
-                                                  text.begin() + static_cast<std::ptrdiff_t>(bol), '\n')),
-                      lsp_column_from_byte_offset(text, bol, offset));
+    const auto [line, col] = lsp_position_of_byte_offset(text, offset);
+    return lsPosition(line, col);
 }
 
 /// The edit that writes @p call into @p text as the formatter writes it in the
@@ -85,38 +81,6 @@ static lsTextEdit autofunc_edit(const std::string& text, const AutoFuncCall& cal
     return edit;
 }
 
-/// Leading whitespace of a 0-based line, or "" when the line has none.
-static std::string leading_whitespace_of_line(const std::string& text, int line) {
-    size_t pos = 0;
-    for (int cur = 0; cur < line && pos < text.size(); ++pos)
-        if (text[pos] == '\n')
-            ++cur;
-    size_t end = pos;
-    while (end < text.size() && (text[end] == ' ' || text[end] == '\t'))
-        ++end;
-    return text.substr(pos, end - pos);
-}
-
-/// Prefix every line of @p text with @p indent.
-///
-/// The formatter re-indents an isolated snippet from column 0 because the
-/// snippet carries no enclosing module, so an emitted instance came out flush
-/// left no matter how the original was indented.  This edit replaces whole
-/// lines, so the first line needs the prefix too.
-static std::string indent_replacement_lines(const std::string& text, const std::string& indent) {
-    if (indent.empty() || text.empty())
-        return text;
-    std::string out;
-    out.reserve(text.size() + indent.size() * 4);
-    out += indent;
-    for (size_t i = 0; i < text.size(); ++i) {
-        out += text[i];
-        if (text[i] == '\n' && i + 1 < text.size())
-            out += indent;
-    }
-    return out;
-}
-
 /// An action that only says why there is none: @p reason, as its title and as a
 /// message when it is taken.  Not CodeAction.disabled: VS Code hides those from
 /// the quick fix menu, so nobody would read the reason.
@@ -135,24 +99,27 @@ static CodeAction refused_action(const std::string& reason) {
     return action;
 }
 
+/// An action that makes @p edit of @p text.
+static CodeAction edit_action(const std::string& title, const std::string& uri,
+                              const std::string& text, const syntax_edit::Edit& edit) {
+    const auto begin = lsp_position_of(text, edit.range.begin);
+    const auto end = lsp_position_of(text, edit.range.end);
+    CodeAction action;
+    action.title = title;
+    action.kind = optional<std::string>(std::string("refactor.rewrite"));
+    action.edit = optional<lsWorkspaceEdit>(
+        make_range_edit(uri, begin.line, begin.character, end.line, end.character, edit.text));
+    return action;
+}
+
 /// AutoInst: the edit, or why there is none.
 static CodeAction autoinst_action(const AutoinstEdit& result, const char* refused,
                                   const std::string& uri, const std::string& text,
                                   const FormatOptions& format) {
     if (!result.refusal.empty())
         return refused_action(refused + result.module_name + ": " + result.refusal);
-    CodeAction action;
-    action.kind = optional<std::string>(std::string("refactor.rewrite"));
-    action.title = "AutoInst: expand " + result.module_name;
-    const auto begin = lsp_position_of(text, result.edit.range.begin);
-    const auto end = lsp_position_of(text, result.edit.range.end);
-    const auto indent = leading_whitespace_of_line(text, begin.line);
-    // The first line goes where the statement already starts.
-    const auto formatted = indent_replacement_lines(format_emit_text(result.edit.text, format), indent)
-                               .substr(indent.size());
-    action.edit = optional<lsWorkspaceEdit>(
-        make_range_edit(uri, begin.line, begin.character, end.line, end.character, formatted));
-    return action;
+    return edit_action("AutoInst: expand " + result.module_name, uri, text,
+                       syntax_edit::formatted(text, result.edit, format));
 }
 
 // True when `line` falls inside a class body.  The RTL generators below emit
@@ -243,31 +210,13 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 2. AutoArg ───────────────────────────────────────────────────────────
     try {
-        if (state->tree) {
-            auto result = autoarg_impl(*state, line);
-            if (result) {
-                // AutoArg columns are LSP columns (UTF-16 by default), not bytes.
-                size_t line_start = lsp_position_to_byte_offset(state->text, result->open_line, 0);
-                size_t open =
-                    lsp_position_to_byte_offset(state->text, result->open_line, result->open_col);
-                std::string line_prefix = state->text.substr(line_start, open - line_start);
-                // AutoArg's generator knows which ports belong in the non-ANSI module header,
-                // but the project formatter owns final whitespace/layout decisions.  Format the
-                // complete replacement header fragment instead of returning the raw generated
-                // port list so AutoArg behaves like the other auto-code actions.
-                FormatOptions autoarg_format = config.format;
-                std::string formatted = format_emit_text(
-                    line_prefix + format_autoarg(*result, config.autoarg, autoarg_format),
-                    autoarg_format);
-                auto we = make_range_edit(uri, result->open_line, 0,
-                                          result->end_line, result->end_col, formatted);
-                CodeAction action;
-                action.title = "AutoArg: generate port list for " + result->module_name;
-                action.kind = optional<std::string>(std::string("refactor.rewrite"));
-                action.edit = optional<lsWorkspaceEdit>(we);
-                actions.push_back(std::move(action));
-            }
-        }
+        if (const auto result = autoarg_at(*state, line, col, config.format);
+            result && !result->refusal.empty())
+            actions.push_back(refused_action("AutoArg: cannot write the port list of " +
+                                             result->module_name + ": " + result->refusal));
+        else if (result)
+            actions.push_back(edit_action("AutoArg: generate port list for " + result->module_name,
+                                          uri, state->text, result->edit));
     } catch (const SafeModeError&) {
         throw;
     } catch (const std::exception& e) {
@@ -277,7 +226,7 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
     // ── 3. AutoFunc ──────────────────────────────────────────────────────────
     try {
         if (const auto call =
-                autofunc(analyzer, *state, line, col, config.autofunc, config.format.function_call);
+                autofunc(analyzer, state, line, col, config.autofunc, config.format.function_call);
             call && !call->refusal.empty()) {
             actions.push_back(refused_action("AutoFunc: cannot expand the call of " + call->name +
                                              ": " + call->refusal));

@@ -330,7 +330,8 @@ private:
     // exactly an OpenParenthesis whose Star follows with no gap, closed by a
     // Star whose CloseParenthesis follows with no gap.  Comparing byte offsets
     // makes any intervening trivia -- a space, a comment -- break the pairing,
-    // which is what separates `(* keep *)` from `(a * b)`.
+    // which is what separates `(* keep *)` from `(a * b)`.  An attribute is never
+    // empty: `(*)` is the event list of `@(*)`.
     void mark_attribute_instances() {
         using TKind = slang::parsing::TokenKind;
         auto adjacent = [&](size_t a, size_t b) {
@@ -339,7 +340,8 @@ private:
 
         for (size_t i = 0; i + 1 < tokens_.size(); ++i) {
             if (tokens_[i].lex.kind != TKind::OpenParenthesis ||
-                tokens_[i + 1].lex.kind != TKind::Star || !adjacent(i, i + 1))
+                tokens_[i + 1].lex.kind != TKind::Star || !adjacent(i, i + 1) ||
+                (i + 2 < tokens_.size() && tokens_[i + 2].lex.kind == TKind::CloseParenthesis))
                 continue;
 
             for (size_t j = i + 2; j + 1 < tokens_.size(); ++j) {

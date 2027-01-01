@@ -885,7 +885,8 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
         if (const auto of = env_of(scope, env)) {
             const auto& given = project_.graph(of->at.shard);
             size_t i = 0;
-            for (auto arg = of->args; arg != kNone; arg = given.exprs[arg].args, ++i) {
+            const auto args = decl.word == Word::Localparam ? kNone : of->args;
+            for (auto arg = args; arg != kNone; arg = given.exprs[arg].args, ++i) {
                 const auto by_name = given.text(given.exprs[arg].name);
                 if (by_name.empty() ? i == decl.place : by_name == graph.text(decl.name))
                     return type(of->at, given.exprs[arg].base);

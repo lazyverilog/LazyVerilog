@@ -591,11 +591,8 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     const auto ins = macro_role_toml_insertion(*toml_text, *role, name);
     if (!ins)
         return std::nullopt;
-    const std::string_view head = std::string_view(*toml_text).substr(0, ins->offset);
-    const size_t nl = head.rfind('\n');
-    const size_t line_start = nl == std::string_view::npos ? 0 : nl + 1;
-    const lsPosition pos((int)std::count(head.begin(), head.end(), '\n'),
-                         lsp_column_from_byte_offset(*toml_text, line_start, ins->offset));
+    const auto [row, column] = lsp_position_of_byte_offset(*toml_text, ins->offset);
+    const lsPosition pos(row, column);
 
     lsTextEdit edit;
     edit.range.start = pos;
