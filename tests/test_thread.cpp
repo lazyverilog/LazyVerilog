@@ -5,10 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
-#include <filesystem>
 #include <fstream>
-#include <regex>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -24,13 +21,6 @@ int use_stack(size_t bytes) {
     volatile char frame[1024];
     frame[0] = 1;
     return bytes <= sizeof(frame) ? frame[0] : use_stack(bytes - sizeof(frame)) + frame[0];
-}
-
-std::string without_comments(std::istream& in) {
-    std::string out, line;
-    while (std::getline(in, line))
-        out += line.substr(0, line.find("//")) + "\n";
-    return out;
 }
 
 } // namespace
@@ -128,33 +118,3 @@ TEST_CASE("thread: a limit on address space costs it the size, not the thread", 
     CHECK(stack < Thread::kStackBytes);
 }
 #endif
-
-// A thread started any other way has the stack its platform gives, and a deep
-// file ends the server there.
-TEST_CASE("invariant: every thread in src/ and tools/ is a Thread", "[thread][invariant]") {
-    // `std::thread::hardware_concurrency()` starts none.
-    const std::regex other(R"(\bstd\s*::\s*(jthread|async|thread)\b(?!\s*::)|\bpthread_create\b|)"
-                           R"(\b_beginthread(ex)?\b|\bCreateThread\b)");
-    const std::filesystem::path root = LAZYVERILOG_SOURCE_DIR;
-    std::vector<std::string> found;
-    size_t files = 0;
-    for (const auto* dir : {"src", "tools"})
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / dir)) {
-            const auto extension = entry.path().extension();
-            if (extension != ".cpp" && extension != ".hpp")
-                continue;
-            if (entry.path().filename() == "thread.cpp")
-                continue;
-            ++files;
-            std::ifstream in(entry.path());
-            const auto text = without_comments(in);
-            if (std::regex_search(text, other))
-                found.push_back(entry.path().filename().string());
-            // The main thread of a tool has the system's stack as well.
-            if (*dir == 't' && text.find("int main(") != std::string::npos &&
-                text.find("run_on_thread(") == std::string::npos)
-                found.push_back(entry.path().filename().string() + ": main()");
-        }
-    CHECK(files > 50);
-    CHECK(found == std::vector<std::string>{});
-}

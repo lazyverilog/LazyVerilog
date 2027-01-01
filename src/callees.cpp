@@ -20,7 +20,8 @@ using Formals = std::shared_ptr<const std::vector<FormalArgument>>;
 class OwnReading {
   public:
     explicit OwnReading(const DocumentState& state) {
-        for (const auto& file : *document_names(state))
+        const auto names = document_names(state);
+        for (const auto& file : *names)
             if (file.graph->unexpanded.empty()) // else it is no whole one
                 files_.emplace(file.uri, Reading{file.graph, {}});
     }

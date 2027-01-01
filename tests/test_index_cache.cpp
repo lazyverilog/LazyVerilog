@@ -1325,7 +1325,8 @@ TEST_CASE("index cache: a shard is keyed on the defines it was parsed with", "[i
         analyzer.wait_for_background_index_idle();
         analyzer.wait_for_index_cache_writes_idle();
         std::set<std::string> names;
-        for (const auto& [name, at] : analyzer.project_index_snapshot()->module_by_name)
+        const auto project = analyzer.project_index_snapshot();
+        for (const auto& [name, at] : project->module_by_name)
             names.insert(name);
         return names;
     };
@@ -2910,7 +2911,8 @@ TEST_CASE("index cache: an unsaved header is not read from the shards", "[index-
         REQUIRE(analyzer.wait_until_read());
         analyzer.wait_for_background_index_idle();
         std::set<std::string> classes;
-        for (const auto& shard : analyzer.project_index_snapshot()->shards)
+        const auto project = analyzer.project_index_snapshot();
+        for (const auto& shard : project->shards)
             for (const auto& each : shard.index->classes)
                 classes.insert(each.name);
         CHECK(classes == std::set<std::string>{"part", name});
@@ -2933,7 +2935,8 @@ TEST_CASE("index cache: a define typed in a header reaches the closed files that
         REQUIRE(analyzer.wait_until_read());
         analyzer.wait_for_background_index_idle();
         size_t classes = 0;
-        for (const auto& shard : analyzer.project_index_snapshot()->shards)
+        const auto project = analyzer.project_index_snapshot();
+        for (const auto& shard : project->shards)
             classes += shard.index->classes.size();
         return classes;
     };
