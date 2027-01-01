@@ -1284,8 +1284,18 @@ class Analyzer {
     /// Held for all of it: the one that starts last, with the newest files, is
     /// the one whose names stay.
     mutable std::mutex refreshing_names_mutex_;
+    enum class Text : uint8_t {
+        LastParsed, ///< else what a buffer declares is gone from its edit until its parse
+        Current,    ///< for what edits it: places in an older text are of no use
+    };
+    /// The open buffers that have a tree: @p asking as it is, and the others.  Not one
+    /// whose tree has other macros than it should, when its shard knows better.
+    std::vector<std::shared_ptr<const DocumentState>>
+    readable_buffers_locked(const std::shared_ptr<const DocumentState>& asking = {},
+                            Text text = Text::LastParsed) const;
     struct NamesAround {
         std::vector<std::shared_ptr<const DocumentState>> states;
+        std::shared_ptr<const std::vector<ExtraIndexInfo>> extra;
         std::shared_ptr<ProjectNames> names;
     };
     /// The names of the project, with @p state for what its file says.
@@ -1295,8 +1305,6 @@ class Analyzer {
                      std::span<const std::shared_ptr<const DocumentState>> states,
                      const std::vector<std::vector<names::DeclRef>>& levels,
                      Members& result) const;
-    /// The buffers that have a tree.
-    std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;
     /// A file's graph read again with definitions it did not see, by its uri.
     struct ExpandedNames {
         std::weak_ptr<const names::Graph> of;

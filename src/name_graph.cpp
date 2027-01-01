@@ -1153,25 +1153,33 @@ struct Builder : SyntaxVisitor<Builder> {
         declare(node.name, DeclKind::ForwardTypedef);
     }
     void handle(const ParameterDeclarationSyntax& node) {
-        if (node.keyword)
-            parameter_word = node.keyword.kind == TokenKind::LocalParamKeyword ? Word::Localparam
-                                                                               : Word::None;
+        says_parameter(node.keyword);
         declarators(node.declarators, node.type, DeclKind::Parameter, {.word = parameter_word});
-        parameters[scope] += uint8_t(node.declarators.size());
+        if (parameter_word != Word::Localparam)
+            parameters[scope] += uint16_t(node.declarators.size());
     }
     Word parameter_word{Word::None}; ///< `int B` of `#(localparam int A = 1, int B = 2)`
-    std::unordered_map<Id, uint8_t> parameters, formals_of;
+    void says_parameter(Token keyword) {
+        if (keyword)
+            parameter_word = keyword.kind == TokenKind::LocalParamKeyword ? Word::Localparam
+                                                                          : Word::None;
+    }
+    /// How many of a scope there have been; no `#(...)` counts a localparam.
+    std::unordered_map<Id, uint16_t> parameters, formals_of;
     void handle(const ParameterPortListSyntax& node) {
         parameter_word = Word::None;
         walk_all(node.declarations);
     }
     void handle(const TypeParameterDeclarationSyntax& node) {
+        says_parameter(node.keyword);
         for (const auto* each : node.declarators) {
             Id of = kNone;
             if (each->assignment)
                 of = typed(each->assignment->type);
             if (auto* decl = declare(each->name, DeclKind::TypeParameter, of)) {
-                decl->place = parameters[scope]++;
+                decl->word = parameter_word;
+                if (parameter_word != Word::Localparam)
+                    decl->place = parameters[scope]++;
                 if (each->assignment)
                     decl->value = text_of(each->name, {}, each->assignment->type);
             }

@@ -35,6 +35,9 @@ bool follows_conditional_directive(const slang::parsing::Token& token);
 /// The `ifdef family directives before @p token that skip code there.
 std::vector<slang::SourceLocation> skipped_branches(const slang::parsing::Token& token);
 
+/// Whether a branch skipped before @p token declares a port in a module's body.
+bool skips_port_declaration(const slang::parsing::Token& token);
+
 /// Whether an `ifdef picks the module @p statement instantiates: a branch that
 /// covers its name ends only after it.  Looks up to @p end, the `(` of an
 /// instance.  A chain around the parameters or the instance name is not one.

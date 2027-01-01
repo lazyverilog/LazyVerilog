@@ -1,6 +1,7 @@
 #include "design_units.hpp"
 #include "analyzer.hpp"
 #include "dynamic_file_index.hpp"
+#include "features/autoarg.hpp"
 #include "features/autofunc.hpp"
 #include "features/autoinst.hpp"
 #include "features/autowire.hpp"
@@ -13,6 +14,7 @@
 #include "features/workspace_symbols.hpp"
 #include "string_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -1468,7 +1470,7 @@ endmodule
     options.indent_size = 4;
     options.use_named_arguments = true;
 
-    const auto call = autofunc(analyzer, *analyzer.get_state(uri), 7, 9, options);
+    const auto call = autofunc(analyzer, analyzer.get_state(uri), 7, 9, options);
     REQUIRE(call.has_value());
     CHECK(call->text == "sum(\n            .i_a(1),\n            .i_b(2)\n        )");
 }
@@ -1500,7 +1502,7 @@ endmodule
 
     const auto state = analyzer.get_state(uri);
     for (int col : {4, 5, 13}) {
-        const auto call = autofunc(analyzer, *state, 6, col, options);
+        const auto call = autofunc(analyzer, state, 6, col, options);
         REQUIRE(call.has_value());
         CHECK(state->text.substr(call->begin, call->end - call->begin) == "add_number(");
         CHECK(call->text == expected);
@@ -1770,7 +1772,7 @@ static std::string autofunc_in_body(const std::string& body,
     analyzer.open(uri, text);
     const auto errors = [&] { return analyzer.get_state(uri)->parse_diagnostics.size(); };
     const auto errors_before = errors();
-    const auto call = autofunc(analyzer, *analyzer.get_state(uri), line, col, config.autofunc);
+    const auto call = autofunc(analyzer, analyzer.get_state(uri), line, col, config.autofunc);
     if (!call || !call->refusal.empty())
         return call ? call->refusal : std::string{};
     const std::string after = autofunc_applied(uri, text, line, col, config);
@@ -3369,8 +3371,106 @@ TEST_CASE("a subroutine that declares its arguments in the body has them", "[sig
           std::string::npos);
 
     const auto state = analyzer.get_state(uri);
-    const auto call = autofunc(analyzer, *state, 3, 15, AutoFuncOptions{}, FunctionOptions{});
+    const auto call = autofunc(analyzer, state, 3, 15, AutoFuncOptions{}, FunctionOptions{});
     REQUIRE(call);
     for (const std::string name : {".p(p)", ".q(q)", ".r(r)"})
         CHECK(call->text.find(name) != std::string::npos);
+}
+
+// ── AutoArg ──────────────────────────────────────────────────────────────────
+
+/// @p text after AutoArg at @p line and @p col, or why it has none; "" when it is not offered.
+static std::string autoarg_applied(const std::string& text, int line, int col) {
+    const std::string uri = "file:///tmp/autoarg_applied.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    Config config;
+    config.format.indent_size = 2;
+    const auto result = autoarg_at(*analyzer.get_state(uri), line, col, config.format);
+    if (!result)
+        return "";
+    return result->refusal.empty() ? syntax_edit::apply(text, {result->edit}) : result->refusal;
+}
+
+TEST_CASE("autoarg: only the header of the module at the cursor changes", "[autoarg]") {
+    const std::string one = "module a(); input x; endmodule ";
+    const std::string two = "module b(); input y; output z; endmodule\n";
+    CHECK(autoarg_applied(one + two, 0, 3) ==
+          "module a(\n  x\n); input x; endmodule " + two);
+    CHECK(autoarg_applied(one + two, 0, int(one.size()) + 3) ==
+          one + "module b(\n  y,\n  z\n); input y; output z; endmodule\n");
+
+    // The inner one, at its indent.
+    CHECK(autoarg_applied("module out();\n  input p;\n  module in();\n    input q;\n  endmodule\n"
+                          "endmodule\n", 3, 6) ==
+          "module out();\n  input p;\n  module in(\n    q\n  );\n    input q;\n  endmodule\n"
+          "endmodule\n");
+
+    const std::string uri = "file:///tmp/autoarg_all.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, one + two);
+    CHECK(syntax_edit::apply(one + two, autoarg_all_modules(*analyzer.get_state(uri), {})) ==
+          "module a(\n  x\n); input x; endmodule module b(\n  y,\n  z\n); "
+          "input y; output z; endmodule\n");
+}
+
+TEST_CASE("autoarg: the comments and the names stay as written", "[autoarg]") {
+    const std::string body = "  input clk;\n  input \\d[0] ;\n  output q;\nendmodule\n";
+    const auto after = autoarg_applied("module m ( // the ports\n  clk, // the clock\n"
+                                       "  gone, // no more\n  /* out */ q\n);\n" + body, 1, 2);
+    for (const std::string kept : {"// the ports", "clk, // the clock", "// no more", "/* out */ q",
+                                   "\\d[0] ,"})
+        CHECK(after.find(kept) != std::string::npos);
+    CHECK(after.ends_with(body));
+    CHECK(after.find("gone") == std::string::npos);
+    // It is as it should be: nothing to offer.
+    CHECK(autoarg_applied(after, 1, 2).empty());
+}
+
+TEST_CASE("autoarg: what it cannot write exactly it refuses", "[autoarg]") {
+    const std::string conditional = "an `ifdef selects some of its ports";
+    const auto with = [](const std::string& list, const std::string& body) {
+        return autoarg_applied("module m(" + list + ");\n" + body + "endmodule\n", 0, 3);
+    };
+    CHECK(with("a\n`ifdef X\n, b\n`endif\n", "input a;\ninput b;\n") == conditional);
+    CHECK(with("", "input a;\n`ifdef X\ninput b;\n`endif\n") == conditional);
+    CHECK(with("", "input a;\n`ifndef X\ninput b;\n`endif\n") == conditional);
+    CHECK(with("a, .b(c)", "input a;\ninput c;\ninput d;\n") == "its port list has more than names");
+    CHECK(with("a[1:0]", "input [3:0] a;\n") == "its port list has more than names");
+    CHECK(with("a, b", "input a;\ninput b c d;\n").find("syntax error") != std::string::npos);
+    // A subroutine's argument is no port.
+    CHECK(with("", "input a;\n`ifdef X\ntask t;\n input b;\nendtask\nfunction int f(input int c);\n"
+                   "endfunction\n`endif\n")
+              .starts_with("module m(\n  a\n);"));
+    // ANSI, and nothing to list.
+    CHECK(with("input a", "").empty());
+    CHECK(with("", "logic a;\n").empty());
+}
+
+TEST_CASE("autofunc: a call takes the arguments of the subroutine it calls", "[autofunc]") {
+    const std::string packages = "package p1;\n  function int f(int a, int b); return a + b; endfunction\n"
+                                 "endpackage\npackage p2;\n  function int f(int x); return x; endfunction\n"
+                                 "  function int \\begin (int y); return y; endfunction\nendpackage\n";
+    const std::string uses = "module m;\n  int r;\n  initial begin\n    r = p1::f();\n    r = p2::f();\n"
+                             "    r = p2::\\begin ();\n  end\nendmodule\n";
+    const auto at = [](const Analyzer& analyzer, const std::string& uri, int line, int col) {
+        AutoFuncOptions options;
+        options.use_named_arguments = true;
+        const auto call = autofunc(analyzer, analyzer.get_state(uri), line, col, options);
+        REQUIRE(call.has_value());
+        return call->text;
+    };
+    const bool one_file = GENERATE(true, false);
+    const std::string uri = "file:///tmp/autofunc_two.sv";
+    Analyzer analyzer;
+    if (!one_file)
+        analyzer.open("file:///tmp/autofunc_two_pkg.sv", packages);
+    analyzer.open(uri, one_file ? packages + uses : uses);
+    const int first = one_file ? 7 : 0;
+    const auto of_p1 = at(analyzer, uri, first + 3, 12), of_p2 = at(analyzer, uri, first + 4, 12);
+    CHECK(of_p1.find(".b(b)") != std::string::npos);
+    CHECK(of_p1.find(".x(") == std::string::npos);
+    CHECK(of_p2.find(".x(x)") != std::string::npos);
+    CHECK(of_p2.find(".b(") == std::string::npos);
+    CHECK(at(analyzer, uri, first + 5, 14).find(".y(y)") != std::string::npos);
 }

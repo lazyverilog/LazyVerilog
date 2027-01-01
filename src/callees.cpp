@@ -107,17 +107,9 @@ Analyzer::Calls Analyzer::calls_at(const std::shared_ptr<const DocumentState>& s
     result.calls.resize(positions.size());
     if (!state || !state->tree || positions.empty())
         return result;
-    result.states.push_back(state);
-    std::shared_ptr<const ProjectParseInputs> inputs;
-    {
-        std::lock_guard<std::mutex> lock(map_mutex_);
-        for (const auto& [uri, each] : docs_)
-            if (each && each->tree && uri != state->uri)
-                result.states.push_back(each);
-        inputs = parse_inputs_;
-    }
-    const auto names =
-        project_names(result.states, extra_index_snapshot_ptr(), inputs, Expand::Known);
+    auto around = names_around(state);
+    result.states = std::move(around.states);
+    const auto names = std::move(around.names);
     result.names = names;
     const auto own = uri_from_path(state->normalized_path);
     const auto& project = names->project;

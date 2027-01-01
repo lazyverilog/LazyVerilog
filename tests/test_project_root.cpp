@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -2006,7 +2007,8 @@ void load_projects(Analyzer& analyzer, const TempTree& tree,
 
 /// The files that renaming @p name at its first place in @p file changes, or why not.
 std::set<std::string> renamed_from(Analyzer& analyzer, const TempTree& tree,
-                                   const std::string& file, const std::string& name) {
+                                   const std::string& file, const std::string& name,
+                                   const Analyzer::NotIndexed& not_indexed = {}) {
     const auto path = tree.root / file;
     std::ifstream in(path, std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(in)), {});
@@ -2020,7 +2022,8 @@ std::set<std::string> renamed_from(Analyzer& analyzer, const TempTree& tree,
     try {
         const auto edit = provide_rename(
             analyzer, rename_run_at(uri_from_path(path), line,
-                                    int(at - (start == std::string::npos ? 0 : start + 1))));
+                                    int(at - (start == std::string::npos ? 0 : start + 1))),
+            false, &not_indexed);
         for (const auto& [uri, edits] : *edit.changes)
             files.insert(std::filesystem::path(path_from_file_uri(uri))
                              .lexically_relative(tree.root)
@@ -2817,4 +2820,60 @@ TEST_CASE("the module a name means is found at the cost of the files that have t
     };
     scaling::check("design unit after an edit, ten times the files", 3, 1,
                    [&] { return asked(60); }, [&] { return asked(600); });
+}
+
+TEST_CASE("rename: an `include` a parse did not follow is of the file the search finds",
+          "[rename][rename-complete]") {
+    // `inc` is searched, `b/sub` is not, though it is nearer and has a file of that name.
+    const auto macro = [](const std::string& name) {
+        return "`define S2(a) assign a = " + name + ";\n";
+    };
+    const bool listed = GENERATE(false, true); // by others that follow each
+    TempTree tree("include-search");
+    tree.write("lazyverilog.toml", "[design]\n");
+    const auto found = tree.write("inc/defs.svh", macro("sig"));
+    const auto nearer = tree.write("b/sub/defs.svh", macro("other"));
+    Analyzer::NotIndexed rest;
+    if (!listed)
+        rest.files = {found.string(), nearer.string()};
+    std::vector<std::string> files{
+        tree.write("b/x.sv", "module x(input logic sig, other, output logic q);\n`ifdef OFF\n"
+                             "`include \"defs.svh\"\n`S2(q)\n`endif\nendmodule\n").string()};
+    if (listed) {
+        files.push_back(tree.write("b/sub/y.sv", "`include \"defs.svh\"\n").string());
+        files.push_back(tree.write("inc/z.sv", "`include \"defs.svh\"\n").string());
+    }
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_parse_inputs_for_root(tree.root, {}, {(tree.root / "inc").string()});
+    analyzer.set_project_config({}, {}, files);
+    analyzer.wait_for_background_index_idle();
+    const auto sig = renamed_from(analyzer, tree, "b/x.sv", "sig", rest);
+    REQUIRE(sig.size() == 1);
+    CAPTURE(listed, *sig.begin());
+    CHECK(sig.begin()->find("S2") != std::string::npos); // refused: the macro says `sig`
+    CHECK(renamed_from(analyzer, tree, "b/x.sv", "other", rest) == std::set<std::string>{"b/x.sv"});
+}
+
+TEST_CASE("rename: a macro is renamed in a buffer whose edit is being read", "[rename]") {
+    TempTree tree("macro-pending");
+    const auto user = tree.write("a.sv", "`define WIDTH 8\nmodule a; int x = `WIDTH; endmodule\n");
+    const std::string text = "module b; int y = `WIDTH; endmodule\n";
+    const auto other = uri_from_path(tree.write("b.sv", text));
+    Analyzer analyzer;
+    analyzer.open(other, text);
+    std::ifstream in(user);
+    analyzer.open(uri_from_path(user), std::string((std::istreambuf_iterator<char>(in)), {}));
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(other, "\n" + text);
+    std::thread release([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        analyzer.set_parse_paused(false);
+    });
+    const auto edit = provide_rename(analyzer, rename_run_at(uri_from_path(user), 0, 9));
+    release.join();
+    const auto starts = edit_starts(edit, other);
+    REQUIRE(starts.size() == 1);
+    CHECK(starts.begin()->first == 1);
 }

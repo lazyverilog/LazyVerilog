@@ -121,17 +121,7 @@ struct Analyzer::Declared {
 std::optional<Analyzer::Declared>
 Analyzer::declared_by(const std::shared_ptr<const DocumentState>& state,
                       const IdentifierAtPosition& name) const {
-    std::vector<std::shared_ptr<const DocumentState>> states{state};
-    std::shared_ptr<const ProjectParseInputs> inputs;
-    {
-        std::lock_guard<std::mutex> lock(map_mutex_);
-        for (const auto& [uri, each] : docs_)
-            if (each && each->tree && uri != state->uri)
-                states.push_back(each);
-        inputs = parse_inputs_;
-    }
-    const auto extra = extra_index_snapshot_ptr();
-    auto names = project_names(states, extra, inputs, Expand::Known);
+    auto [states, extra, names] = names_around(state);
     const auto look = [&]() -> std::pair<bool, std::optional<names::DeclRef>> {
         const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
         const auto& project = names->project;

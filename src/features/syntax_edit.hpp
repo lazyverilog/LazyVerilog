@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+struct FormatOptions;
+
 namespace slang {
 class SourceManager;
 namespace parsing {
@@ -108,6 +110,9 @@ std::vector<Edit> append_to_list(const Document& doc, const List& list,
 Edit insert_lines_after(const Document& doc, size_t offset, const std::vector<std::string>& lines,
                         const std::string& indent);
 
+/// @p edit of @p text with what it writes formatted, at the indent of its line.
+Edit formatted(std::string_view text, Edit edit, const FormatOptions& format);
+
 /// @p edits, which do not overlap, applied to @p text.
 std::string apply(std::string_view text, std::vector<Edit> edits);
 
@@ -118,6 +123,11 @@ std::string written_name(std::string_view name);
 std::string as_expression(std::string_view name);
 
 // ── Declarations of a module ─────────────────────────────────────────────────
+
+/// The innermost module on @p line, the first one of the file when that is negative;
+/// of several there the one @p col is in, if it is given.
+const slang::syntax::ModuleDeclarationSyntax*
+module_at(const Document& doc, const slang::syntax::SyntaxNode& root, int line, int col = -1);
 
 /// Every name @p module declares, its ports and parameters included, at any
 /// depth but in no nested module.

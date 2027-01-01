@@ -2179,6 +2179,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
             // many keystrokes arrive before a parse commits.
             state->previous_parsed =
                 it->second->tree ? it->second : it->second->previous_parsed;
+            state->inputs_changed = expected || it->second->inputs_changed;
             // Likewise the clock: it starts at the oldest edit no parse has
             // caught up with, so a worker that keeps falling behind shows.
             if (!it->second->tree && it->second->enqueued_at != Clock::time_point{})
@@ -4774,13 +4775,9 @@ Analyzer::opened_file_index_shards(const std::string& current_uri) const {
     std::vector<std::shared_ptr<const DocumentState>> states;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        states.reserve(docs_.size());
-        for (const auto& [uri, state] : docs_) {
-            if (uri == current_uri || !state)
-                continue;
-            states.push_back(state);
-        }
+        states = readable_buffers_locked();
     }
+    std::erase_if(states, [&](const auto& state) { return state->uri == current_uri; });
 
     // Build the per-file dynamic indexes outside map_mutex_.  get_dynamic_index()
     // may lazily walk the immutable DocumentState AST the first time a shard is
@@ -5320,7 +5317,7 @@ void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
 }
 
 void Analyzer::expand_project_names(std::unique_lock<std::mutex>& lock) const {
-    auto states = parsed_buffers_locked();
+    auto states = readable_buffers_locked();
     const auto inputs = parse_inputs_;
     lock.unlock();
     project_names(states, extra_index_snapshot_ptr(), inputs, Expand::All);

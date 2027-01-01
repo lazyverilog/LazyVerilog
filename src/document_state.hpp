@@ -273,6 +273,9 @@ struct DocumentState {
     // exactly one extra snapshot per open buffer and only while a reparse is in
     // flight.  Null once the parse lands, since `tree` is then this snapshot's own.
     std::shared_ptr<const DocumentState> previous_parsed;
+    /// This text is being read because its inputs changed: `previous_parsed` was read
+    /// with other macros than it has now.
+    bool inputs_changed{false};
     // The macros the file that `include`s this one has defined where it does
     // (see find_includer_macros()).  Null: not looked for.  Empty: no includer
     // defines any, as of include graph generation includer_graph_generation.

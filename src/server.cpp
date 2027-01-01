@@ -2270,31 +2270,8 @@ void LazyVerilogServer::register_handlers() {
                 const DocumentState* ast =
                     parsed && parsed->tree && parsed->text == state->text ? parsed.get()
                                                                           : nullptr;
-                if (ast) {
-                    auto results = autoarg_all_modules(*ast);
-                    // apply back-to-front so earlier offsets stay valid
-                    std::sort(results.begin(), results.end(),
-                              [](const AutoargResult& a, const AutoargResult& b) {
-                                  return a.open_line > b.open_line;
-                              });
-                    for (const auto& result : results) {
-                        size_t line_start = lsp_offset(text, result.open_line, 0);
-                        size_t open = lsp_offset(text, result.open_line, result.open_col);
-                        std::string line_prefix = text.substr(line_start, open - line_start);
-                        // Generate the AutoArg port list.  If whole-document formatting is
-                        // enabled, leave the fragment unformatted here and let the single final
-                        // document pass normalize both the generated ports and the surrounding
-                        // source.  Formatting each fragment first is wasted work on save because
-                        // the full pass immediately reformats the same text again.
-                        std::string replacement =
-                            line_prefix +
-                            format_autoarg(result, file_config->autoarg, save_format);
-                        if (!save_format.enable_format_on_save)
-                            replacement = format_emit_text(replacement, save_format);
-                        size_t end = lsp_offset(text, result.end_line, result.end_col);
-                        text.replace(line_start, end - line_start, replacement);
-                    }
-                }
+                if (ast)
+                    text = syntax_edit::apply(text, autoarg_all_modules(*ast, save_format));
 
                 if (save_format.enable_format_on_save)
                     text = format_source(text, save_format);

@@ -144,13 +144,13 @@ struct Decl {
     Id inner{kNone}; ///< the scope it opens
     uint8_t dims{0}; ///< dimensions an index selects from
     bool made{false}; ///< put together by the macro call it is at, see Pasted
+    uint16_t place{0}; ///< of a type parameter or a formal, among those a call gives
     /// Chain of Arg, one for each of `dims`, when one of them is indexed by a
     /// type of the project: `int count[key_t]`.
     Id keys{kNone};
     bool is_virtual{false};
     bool is_static{false};
     bool is_extern{false}; ///< its body is elsewhere
-    uint8_t place{0};      ///< of a type parameter or a formal, among those of its scope
     Id macro{kNone};       ///< the macro whose own text writes the name
     uint32_t file{0};      ///< of the position; of the macro's text when `macro`
     int line{0};           ///< 1-based

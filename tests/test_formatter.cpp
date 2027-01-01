@@ -6399,3 +6399,20 @@ TEST_CASE("formatter: var section1_min_width = 0 means only no minimum width", "
     opts.var_declaration.section1_min_width = 1;
     CHECK(zero == format_source(src, opts));
 }
+
+TEST_CASE("formatter: the star of `@(*)` opens no attribute", "[formatter]") {
+    const FormatOptions opts;
+    const std::string body = "case (s)\n      1: x = 1;\n    endcase\n";
+    for (const std::string list : {"always @(*)", "always_comb"}) {
+        const auto out = format_source("module m;\n" + list +
+                                           " (* full_case, parallel_case *) case (s)\n1: x = 1;\nendcase\n"
+                                           "endmodule\n",
+                                       opts);
+        INFO(out);
+        CHECK(out.find("    (* full_case, parallel_case *) " + body) != std::string::npos);
+        CHECK(out.find("@ (") == std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    }
+    CHECK(format_source("module m;\nalways @(*) @(*) x = 1;\nendmodule\n", opts) ==
+          "module m;\n  always @(*)\n    @(*) x = 1;\nendmodule\n");
+}

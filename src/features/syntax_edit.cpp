@@ -2,6 +2,7 @@
 #include "../quiet_text.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
+#include "formatter.hpp"
 
 #include <algorithm>
 
@@ -92,12 +93,16 @@ bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\f' |
 
 } // namespace
 
-std::string Document::indent_at(size_t offset) const {
+static std::string_view indent_of_line(std::string_view text, size_t offset) {
     const size_t begin = line_begin(text, offset);
     size_t end = begin;
     while (end < text.size() && (text[end] == ' ' || text[end] == '\t'))
         ++end;
-    return slice({begin, end});
+    return text.substr(begin, end - begin);
+}
+
+std::string Document::indent_at(size_t offset) const {
+    return std::string(indent_of_line(text, offset));
 }
 
 bool Document::starts_line(size_t offset) const {
@@ -105,9 +110,7 @@ bool Document::starts_line(size_t offset) const {
 }
 
 std::pair<int, int> Document::position(size_t offset) const {
-    const size_t begin = line_begin(text, offset);
-    return {static_cast<int>(std::ranges::count(text.substr(0, begin), '\n')),
-            lsp_column_from_byte_offset(text, begin, offset)};
+    return lsp_position_of_byte_offset(text, offset);
 }
 
 // ── Lists ────────────────────────────────────────────────────────────────────
@@ -127,10 +130,10 @@ std::vector<Comment> read_gap(std::string_view gap) {
             continue;
         }
         if (gap.substr(i, 2) == "(*")
-            throw Refusal{"there is an attribute between the connections"};
+            throw Refusal{"there is an attribute in the list"};
         const size_t end = past_comment(gap, i);
         if (end == i)
-            throw Refusal{"there is a macro or directive between the connections"};
+            throw Refusal{"there is a macro or directive in the list"};
         auto text = gap.substr(i, end - i);
         while (text.ends_with('\r'))
             text.remove_suffix(1);
@@ -224,6 +227,18 @@ std::string apply(std::string_view text, std::vector<Edit> edits) {
     return out.append(text.substr(at));
 }
 
+Edit formatted(std::string_view text, Edit edit, const FormatOptions& format) {
+    const auto indent = indent_of_line(text, edit.range.begin);
+    std::string out;
+    for (const char c : format_emit_text(edit.text, format)) {
+        out += c;
+        if (c == '\n')
+            out += indent;
+    }
+    edit.text = std::move(out);
+    return edit;
+}
+
 std::string written_name(std::string_view name) {
     if (name.starts_with('\\') || is_free_identifier(name))
         return as_expression(name);
@@ -235,6 +250,31 @@ std::string as_expression(std::string_view name) {
 }
 
 // ── Declarations of a module ─────────────────────────────────────────────────
+
+const ModuleDeclarationSyntax* module_at(const Document& doc, const SyntaxNode& root, int line,
+                                         int col) {
+    const ByteRange lines{lsp_position_to_byte_offset(doc.text, std::max(line, 0), 0),
+                          lsp_position_to_byte_offset(doc.text, std::max(line, 0) + 1, 0)};
+    const auto cursor = col < 0 ? doc.text.npos : lsp_position_to_byte_offset(doc.text, line, col);
+    const ModuleDeclarationSyntax* found = nullptr;
+    bool around_cursor = false;
+    auto visitor = makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
+        if (line < 0) {
+            found = found ? found : &node;
+            return;
+        }
+        const auto range = doc.find(node);
+        if (!range || !range->overlaps(lines))
+            return;
+        if (const bool around = range->contains(cursor); around || !around_cursor) {
+            found = &node;
+            around_cursor = around;
+        }
+        self.visitDefault(node);
+    });
+    root.visit(visitor);
+    return found;
+}
 
 std::set<std::string> declared_names(const ModuleDeclarationSyntax& module) {
     std::set<std::string> names;

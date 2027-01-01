@@ -6,7 +6,8 @@
 #include <span>
 
 /// Reading and changing the connections of an instance in its source: AutoInst
-/// in both forms, Connect and Interface.
+/// in both forms, Connect and Interface.  A module's list of port names is read
+/// and written the same way, for AutoArg.
 namespace instance_edit {
 
 using syntax_edit::ByteRange;
@@ -40,6 +41,9 @@ void append(std::vector<Comment>& to, std::vector<Comment> from);
 
 ConnectionList read_connections(const Document& doc,
                                 const slang::syntax::HierarchicalInstanceSyntax& inst);
+
+/// The names of a module's `(a, b)`, each with its comments; of `()` only those.
+ConnectionList read_port_names(const Document& doc, const slang::syntax::PortListSyntax& ports);
 
 /// Whether every connection of @p list is one of a position.  Refuses a mix.
 bool is_positional(const ConnectionList& list);
