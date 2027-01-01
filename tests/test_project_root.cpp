@@ -954,9 +954,9 @@ TEST_CASE("every feature reads the ports of the module go-to-definition goes to"
     CHECK(inst->edit.text.find("." + p + "_clk") != std::string::npos);
     CHECK(inst->edit.text.find("." + p + "_out") != std::string::npos);
     CHECK(inst->edit.text.find("." + other + "_") == std::string::npos);
-    const auto wires = autowire_edit(*state, units, AutowireOptions{});
+    const auto wires = autowire(*state, units, AutowireOptions{});
     REQUIRE(wires);
-    CHECK(wires->text.find("logic [3:0] net;") != std::string::npos);
+    CHECK(wires->edit.text.find("logic [3:0] net;") != std::string::npos);
 
     LintConfig lint;
     lint.instance.enable = true;

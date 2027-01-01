@@ -5,6 +5,8 @@
 #include "features/autowire.hpp"
 #include "syntax_index.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <type_traits>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -98,9 +100,9 @@ TEST_CASE("autowire uses cached extra-file modules", "[autowire]") {
     REQUIRE(state);
     REQUIRE(state->tree);
     DesignUnits units(analyzer, state);
-    const auto edit = autowire_edit(*state, units, AutowireOptions{});
+    const auto edit = autowire(*state, units, AutowireOptions{});
     REQUIRE(edit);
-    CHECK(edit->text.find("logic [7:0] child_dout;") != std::string::npos);
+    CHECK(edit->edit.text.find("logic [7:0] child_dout;") != std::string::npos);
 
     std::filesystem::remove(extra_path);
 }
@@ -120,11 +122,11 @@ TEST_CASE("autowire ignores missing signals in later modules", "[autowire]") {
     REQUIRE(state->tree);
 
     DesignUnits units(analyzer, state);
-    CHECK_FALSE(autowire_edit(*state, units, AutowireOptions{}));
+    CHECK_FALSE(autowire(*state, units, AutowireOptions{}));
 
-    const auto edit = autowire_edit(*state, units, AutowireOptions{}, 4);
+    const auto edit = autowire(*state, units, AutowireOptions{}, 4);
     REQUIRE(edit);
-    const auto updated = syntax_edit::apply(state->text, {*edit});
+    const auto updated = syntax_edit::apply(state->text, {edit->edit});
     CHECK(updated.find("module inv(input logic i_a);\nlogic i_d;\n") != std::string::npos);
 }
 
@@ -266,8 +268,19 @@ static std::string with_autowire(const std::string& text) {
     const auto state = analyzer.get_state(uri);
     REQUIRE(state);
     DesignUnits units(analyzer, state);
-    const auto edit = autowire_edit(*state, units, AutowireOptions{});
-    return edit ? syntax_edit::apply(text, {*edit}) : text;
+    const auto edit = autowire(*state, units, AutowireOptions{});
+    return edit ? syntax_edit::apply(text, {edit->edit}) : text;
+}
+
+// The `;` of a header that is being typed is missing, and the declarations go behind it.
+// The refusal took the server down: nothing on the way caught it.
+TEST_CASE("autowire: refuses in a module whose header is not complete", "[autowire]") {
+    static_assert(std::is_base_of_v<std::exception, syntax_edit::Refusal>,
+                  "the handlers of the server catch what a feature does not");
+    CHECK_THROWS_WITH(with_autowire("module m(input logic a)\n"
+                                    "  sub u(.q(w));\n"
+                                    "endmodule\n"),
+                      "cannot declare signals in module 'm': it is not complete");
 }
 
 TEST_CASE("autowire: declares above the first use, below the declarations", "[autowire]") {

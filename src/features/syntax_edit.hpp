@@ -5,11 +5,13 @@
 #include <slang/syntax/SyntaxFwd.h>
 #include <slang/text/SourceLocation.h>
 
+#include <exception>
 #include <functional>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace slang {
@@ -27,7 +29,9 @@ namespace syntax_edit {
 
 /// Why something cannot be edited.  Thrown by whatever finds out, caught by the
 /// feature, which shows it: an edit is right or it is refused.
-struct Refusal {
+struct Refusal : std::exception {
+    explicit Refusal(std::string why) : reason(std::move(why)) {}
+    const char* what() const noexcept override { return reason.c_str(); }
     std::string reason;
 };
 
