@@ -2442,9 +2442,10 @@ void Analyzer::close(const std::string& uri) {
     // it cache-eligible again; drop the pre-session text rather than serve it.
     const auto path = normalize_filesystem_path(path_from_file_uri(uri)).string();
     open_parse_header_texts_.invalidate(path);
+    const auto on_disk = read_file_text_optional(path);
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        const bool edited = docs_.close(uri);
+        const bool differed = docs_.close(uri, on_disk);
         invalidate_open_file_snapshot_locked(uri);
         drop_announcement_locked(uri);
         // A closed document never gets its parse, so release anyone waiting on
@@ -2461,12 +2462,12 @@ void Analyzer::close(const std::string& uri) {
         // What includes it has read the buffer, saved or not; a file that is
         // being read now may have, too, and nothing says so yet.  What the
         // buffer gave goes even if no file is there to read again.
-        if (edited) {
+        if (differed) {
             read_as_header_again_locked(uri);
             indexer_.new_generation();
             indexer_.request_publish();
         }
-        if (listed || edited) {
+        if (listed || differed) {
             indexer_.wake();
         }
     }
