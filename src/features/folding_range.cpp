@@ -6,8 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <limits>
-#include <map>
+#include <iterator>
 #include <optional>
 #include <string_view>
 #include <tuple>
@@ -1080,17 +1079,8 @@ static void normalize_folds(std::vector<FoldingRange>& folds, const LineTable& l
                std::tie(b.startLine, b.endLine, b.kind, b.startCharacter, b.endCharacter);
     });
 
-    // If the token pass and AST pass both found the same line range, prefer the
-    // more precise AST delimiter columns over the token pass's line-indentation
-    // columns.  This matters for parameterized module headers where a coarse
-    // line-start range on the module line can compete with the enclosing module
-    // fold in clients that pick one fold marker per line.
-    //
-    // Grouping by (startLine, endLine, kind) also drops folds the two passes
-    // produced identically, so no separate unique() step is needed.  The group
-    // lookup goes through a hash map because the fold list runs to thousands of
-    // entries on a large file, and scanning the kept folds for each candidate
-    // made this pass quadratic in the file's fold count.
+    // Of the folds of one kind over the same lines, such as those of `((`, keep the
+    // innermost.  By a hash map: a scan of the kept folds for each is quadratic.
     {
         std::vector<FoldingRange> column_pruned;
         column_pruned.reserve(folds.size());
@@ -1156,39 +1146,6 @@ static void normalize_folds(std::vector<FoldingRange>& folds, const LineTable& l
             no_redundant_headers.push_back(outer);
     }
     folds.swap(no_redundant_headers);
-
-    // A parameterized instantiation ends up with two folds that start on the
-    // same line: the token scan sees "#(" and emits a paren region ending on
-    // the ")" line, while the AST pass emits the whole-statement instance fold.
-    //
-    //     memory #(          // token region [0,2]   AST instance [0,4]
-    //         .W (8)
-    //     ) u_mem (
-    //         .clk (clk)
-    //     );
-    //
-    // Vim's line-based fold model can only mark one fold start per line, so the
-    // shorter parameter-list region becomes the fold za/zc reach first and the
-    // instantiation itself never collapses as a whole -- which is the fold the
-    // instance pass exists to provide.  Drop the parameter-list region that a
-    // longer instance fold starts with.
-    std::map<int, int> instance_end_by_start;
-    for (const auto& r : folds) {
-        if (r.kind != "instance") continue;
-        auto [it, inserted] = instance_end_by_start.emplace(r.startLine, r.endLine);
-        if (!inserted)
-            it->second = std::max(it->second, r.endLine);
-    }
-    if (!instance_end_by_start.empty()) {
-        folds.erase(std::remove_if(folds.begin(), folds.end(),
-                                   [&](const FoldingRange& r) {
-                                       if (r.kind != "region") return false;
-                                       auto it = instance_end_by_start.find(r.startLine);
-                                       return it != instance_end_by_start.end() &&
-                                              it->second > r.endLine;
-                                   }),
-                    folds.end());
-    }
 
     // Neovim's built-in LSP fold expression currently projects LSP ranges onto
     // Vim's older line-based fold model.  That model cannot keep adjacent ranges
@@ -1308,51 +1265,6 @@ static void normalize_folds(std::vector<FoldingRange>& folds, const LineTable& l
                                           r.startLine >= r.endLine;
                                }),
                 folds.end());
-
-    // Declaration folds can be produced by two complementary sources:
-    //   - token scan: works in inactive preprocessor branches, but only for
-    //     keyword-led declarations;
-    //   - AST scan: works for active code and understands user-defined types.
-    //
-    // When active code contains only keyword-led declarations, both paths can
-    // produce the same or overlapping declaration range.  Keep the widest range
-    // for each overlap group so clients do not show redundant nested folds like
-    // [1,2] inside [1,3] for one consecutive declaration section.
-    //
-    // Ordering the declaration folds by start ascending, end descending makes
-    // "is any other declaration fold wide enough to contain this one" a running
-    // maximum over the ones already seen: every earlier entry starts no later,
-    // so it contains this one exactly when its end reaches at least as far.
-    // Comparing every declaration fold against every other one was the third
-    // quadratic pass here.  Exact duplicates cannot reach this point -- the
-    // grouping at the top of this function collapsed them -- so an equal end
-    // from an equal start is always a genuinely wider fold.
-    std::vector<size_t> declarations;
-    for (size_t i = 0; i < folds.size(); ++i)
-        if (folds[i].kind == "declarations")
-            declarations.push_back(i);
-
-    std::vector<char> contained_in_declaration(folds.size(), 0);
-    if (declarations.size() > 1) {
-        std::sort(declarations.begin(), declarations.end(), [&](size_t a, size_t b) {
-            if (folds[a].startLine != folds[b].startLine)
-                return folds[a].startLine < folds[b].startLine;
-            return folds[a].endLine > folds[b].endLine;
-        });
-        int widest_end = std::numeric_limits<int>::min();
-        for (size_t i : declarations) {
-            if (widest_end >= folds[i].endLine)
-                contained_in_declaration[i] = 1;
-            widest_end = std::max(widest_end, folds[i].endLine);
-        }
-    }
-
-    std::vector<FoldingRange> pruned;
-    pruned.reserve(folds.size());
-    for (size_t i = 0; i < folds.size(); ++i)
-        if (!contained_in_declaration[i])
-            pruned.push_back(folds[i]);
-    folds.swap(pruned);
 }
 
 } // namespace

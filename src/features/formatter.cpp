@@ -118,8 +118,6 @@ inline void verify_token_stream_safety_unchanged(const TokenStream& before, cons
 } // namespace svfmt
 
 std::string format_source(const std::string& source, const FormatOptions& opts) {
-    svfmt::write_log(opts, "format_source_input.sv", source);
-
     svfmt::TokenStream tokens = svfmt::TokenCollector(source, opts).collect();
     const svfmt::TokenStream before_tokens = tokens;
     svfmt::write_log(opts, "00_input.sv", source);

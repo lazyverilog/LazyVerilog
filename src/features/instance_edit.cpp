@@ -3,6 +3,7 @@
 #include "../string_utils.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>

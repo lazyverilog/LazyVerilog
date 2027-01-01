@@ -6,14 +6,12 @@
 #include "lsp_position.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
-#include "formal_arguments.hpp"
 #include "syntax_index_shared.hpp"
 #include "quiet_text.hpp"
 #include "string_utils.hpp"
 #include "diagnostic_code.hpp"
 #include "features/fix_slang.hpp"
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -30,7 +28,6 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
-#include <slang/text/Glob.h>
 #include <slang/text/SourceManager.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -708,6 +705,25 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
                     DocumentState* parsed_digest_sink = nullptr,
                     const std::unordered_map<std::string, ListedHeader>* listed = nullptr);
 
+/// The text @p tree was parsed from.  Its own buffer, not the one its root node starts in: a
+/// file whose first line is an `include has its first token in the header.
+/// SyntaxIndex::build() scopes on the same identity.
+static std::string_view parsed_source(const slang::syntax::SyntaxTree& tree,
+                                      const slang::SourceManager& sm) {
+    const auto own_buffers = tree.getSourceBufferIds();
+    return own_buffers.empty() ? std::string_view{} : sm.getSourceText(own_buffers.front());
+}
+
+/// The shard of the file @p state was parsed from: what that declares itself.  What it
+/// `include`s has one shard per header, see build_claimed_headers().
+static SyntaxIndex own_shard(const DocumentState& state) {
+    auto index = SyntaxIndex::build(*state.tree, state.uri);
+    index.include_dependencies = state.include_dependencies;
+    index.names = names::build(*state.tree, std::span(&state.uri, 1)).front().graph;
+    list_unlisted_names(index, parsed_source(*state.tree, *state.source_manager));
+    return index;
+}
+
 static std::shared_ptr<DocumentState>
 make_file_state_with_options(const std::filesystem::path& path,
                              const std::vector<std::string>& defines,
@@ -717,7 +733,6 @@ make_file_state_with_options(const std::filesystem::path& path,
                              HeaderTextCache* header_texts = nullptr,
                              uint64_t generation = 0,
                              bool collect_diagnostics = true,
-                             bool restrict_index_to_own_file = false,
                              bool count_as_burst_parse = true) {
     const auto start = Clock::now();
     const auto norm = normalize_filesystem_path(path);
@@ -753,15 +768,8 @@ make_file_state_with_options(const std::filesystem::path& path,
     // fromFile already loaded source into SourceManager; read text from there
     // instead of opening the file a second time.  On NFS this avoids an extra
     // open + stat + read per indexed file.
-    // The buffer the tree was parsed from, not the one its root node starts in:
-    // a file whose first line is an `include has its first token in the header,
-    // so the root-node spelling hands back the *header's* text as if it were
-    // this file's.  See SyntaxIndex::build(), which scopes on the same identity.
-    std::string_view sm_source;
-    if (const auto& t = *tree_or_error; t) {
-        if (const auto own_buffers = t->getSourceBufferIds(); !own_buffers.empty())
-            sm_source = sm->getSourceText(own_buffers.front());
-    }
+    const auto& tree = *tree_or_error;
+    const auto sm_source = tree ? parsed_source(*tree, *sm) : std::string_view{};
 
     auto state = std::make_shared<DocumentState>(uri, retain_text ? std::string(sm_source)
                                                                   : std::string{},
@@ -781,17 +789,6 @@ make_file_state_with_options(const std::filesystem::path& path,
     if (header_texts)
         store_header_texts(*state->source_manager, *state, *header_texts, generation,
                            header_cache_excluded, count_as_burst_parse);
-    if (state->tree) {
-        // A restricted build indexes only this file's own declarations;
-        // whatever it `include`s becomes one shard per header,
-        // built once per indexing burst by build_claimed_headers().
-        state->index = SyntaxIndex::build(
-            *state->tree,
-            restrict_index_to_own_file ? std::string_view(uri) : std::string_view{});
-        state->index.include_dependencies = state->include_dependencies;
-        state->index.names = names::build(*state->tree, std::span(&uri, 1)).front().graph;
-        list_unlisted_names(state->index, sm_source);
-    }
     // Formatting a diagnostic renders its message and resolves its line, and the
     // background index path throws the result away: only the shard is committed.
     // A project that parses with errors would pay that per file for nothing.
@@ -853,13 +850,9 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
             }
         }
         if (open_header) {
-            // The same build the disk path does, over the buffer's own tree:
-            // make_state() parsed it as a whole file, which is what "the header
-            // on its own" means here too.
-            auto index = SyntaxIndex::build(*open_header->tree, header_uri);
-            index.include_dependencies = open_header->include_dependencies;
-            index.names = names::build(*open_header->tree, std::span(&header_uri, 1)).front().graph;
-            list_unlisted_names(index, open_header->text);
+            // make_state() parsed the buffer as a whole file, which is what "the header on its
+            // own" means here too.
+            auto index = own_shard(*open_header);
             if (reads_alone(*open_header->tree, index)) {
                 built.push_back(BuiltHeaderShard{
                     .uri = header_uri,
@@ -900,7 +893,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
         auto header_state = make_file_state_with_options(
             path_from_file_uri(header_uri), defines, include_dirs, open_overlays,
             /*retain_text=*/false, &header_texts, generation,
-            /*collect_diagnostics=*/true, /*restrict_index_to_own_file=*/true,
+            /*collect_diagnostics=*/true,
             // Burst bookkeeping, not a file of the project: counting it would
             // make the header look less shared than every file that includes it
             // proves it is.  See HeaderTextCache::record_parse().
@@ -924,13 +917,17 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
                                                                               digest.hi));
             }
         }
-        const bool stands_alone = header_state && header_state->tree &&
-                                  reads_alone(*header_state->tree, header_state->index);
         std::shared_ptr<const SyntaxIndex> own_index;
-        if (adopted && header_state && header_state->tree && !stands_alone)
-            own_index = std::make_shared<const SyntaxIndex>(std::move(header_state->index));
+        bool stands_alone = false;
+        if (header_state && header_state->tree) {
+            auto index = std::make_shared<SyntaxIndex>(own_shard(*header_state));
+            stands_alone = reads_alone(*header_state->tree, *index);
+            if (stands_alone)
+                header_index = std::move(index);
+            else if (adopted)
+                own_index = std::move(index);
+        }
         if (stands_alone) {
-            header_index = std::make_shared<SyntaxIndex>(std::move(header_state->index));
             if (adopted)
                 own_index = header_index;
 
@@ -2695,40 +2692,21 @@ static bool is_define_identifier(std::string_view src, int line, int ident_start
 
 static int to_lsp_line(int one_based_line) { return one_based_line > 0 ? one_based_line - 1 : 0; }
 
-static Location location_from_token_actual_uri(const slang::SourceManager& sm,
-                                               const std::string& fallback_uri,
-                                               const slang::parsing::Token& token);
-
-static Location location_from_token(const slang::SourceManager& sm, const std::string& uri,
+/// Where the user typed @p token, and in which file.
+static Location location_from_token(const slang::SourceManager& sm,
+                                    const std::string& fallback_uri,
                                     const slang::parsing::Token& token) {
     // A macro argument -- or a literal written inside the macro body itself,
     // e.g. `type_id` in `uvm_object_utils_begin` -- has its own location point
     // into the expansion buffer, which has no lines for getColumnNumber() to
     // walk back through -- it answers 0, and the column comes out negative.
-    // Report where the user actually typed it.
     const auto location = sm.isMacroLoc(token.location())
                               ? sm.getFullyOriginalLoc(token.location())
                               : token.location();
     const int line = to_lsp_line((int)sm.getFileLineNumber(location));
     const int col = lsp_column(sm, location);
-    return Location{uri, line, col, line,
+    return Location{location_to_uri(sm, location, fallback_uri), line, col, line,
                     col + lsp_column_width(token.valueText())};
-}
-
-static Location location_from_token_actual_uri(const slang::SourceManager& sm,
-                                               const std::string& fallback_uri,
-                                               const slang::parsing::Token& token) {
-    // The URI must come from the same resolved location that
-    // location_from_token() uses for line/col below -- deriving it from the
-    // raw (unresolved) token location instead mixes getFullyExpandedLoc()'s
-    // buffer with getFullyOriginalLoc()'s line/col, which point at different
-    // files for a token written inside a macro body (e.g. `type_id` in
-    // `uvm_object_utils_begin`).
-    const auto location = sm.isMacroLoc(token.location())
-                              ? sm.getFullyOriginalLoc(token.location())
-                              : token.location();
-    auto loc = location_from_token(sm, location_to_uri(sm, location, fallback_uri), token);
-    return loc;
 }
 
 static bool macro_has_user_source_location(const slang::SourceManager& sm,
@@ -2768,7 +2746,7 @@ struct MacroDefinition {
 
 static MacroDefinition macro_definition_of(const slang::SourceManager& sm, const std::string& uri,
                                            const slang::syntax::DefineDirectiveSyntax& macro) {
-    return {location_from_token_actual_uri(sm, uri, macro.name), macro_body_text(macro)};
+    return {location_from_token(sm, uri, macro.name), macro_body_text(macro)};
 }
 
 /// The `define of @p name in effect at @p at, from what slang recorded: the
@@ -2891,87 +2869,52 @@ static bool range_starts_in_uri(const slang::SourceManager& sm, slang::SourceRan
     return location_to_uri(sm, range.start(), uri) == uri;
 }
 
-/// Indices [first, last) of the @p cursors (sorted (line, col) pairs) that
-/// @p range contains, or none when the range does not start in @p uri.
-static std::pair<size_t, size_t> cursor_span(const slang::SourceManager& sm,
-                                             const std::vector<std::pair<int, int>>& cursors,
-                                             slang::SourceRange range, const std::string& uri) {
-    if (cursors.empty() || !range.start().valid() || !range.end().valid())
-        return {0, 0};
-    const std::pair<int, int> start{to_lsp_line((int)sm.getFileLineNumber(range.start())),
-                                    lsp_column(sm, range.start())};
-    const std::pair<int, int> end{to_lsp_line((int)sm.getFileLineNumber(range.end())),
-                                  lsp_column(sm, range.end())};
-    const auto first = std::lower_bound(cursors.begin(), cursors.end(), start);
-    const auto last = std::lower_bound(first, cursors.end(), end);
-    // Position first: deriving a URI converts the buffer's path.
-    if (first == last || !range_starts_in_uri(sm, range, uri))
-        return {0, 0};
-    return {size_t(first - cursors.begin()), size_t(last - cursors.begin())};
+/// A (line, col) of a document.
+using Place = std::pair<int, int>;
+
+static Place place_of(const slang::SourceManager& sm, slang::SourceLocation at) {
+    return {to_lsp_line((int)sm.getFileLineNumber(at)), lsp_column(sm, at)};
 }
 
-/// Which subtrees a walk for the tokens at some cursors has to enter.
+/// Whether @p range, which @p uri is the file of, contains @p cursor.
+static bool range_holds(const slang::SourceManager& sm, slang::SourceRange range, Place cursor,
+                        const std::string& uri) {
+    // Position first: deriving a URI converts the buffer's path.
+    return range.start().valid() && range.end().valid() && place_of(sm, range.start()) <= cursor &&
+           cursor < place_of(sm, range.end()) && range_starts_in_uri(sm, range, uri);
+}
+
+/// Whether a token under @p node may be visible at @p cursor of @p uri.
 ///
-/// A cursor walk used to visit every node of the file to classify one token,
-/// so hover and go-to-definition cost grew with the file: 40-120 ms on a
-/// 42k-line register block.  Every token whose visible range
-/// (visible_range_for_token()) can contain a cursor in @p uri lies, in source
-/// order, between its subtree's first and last token -- a macro argument or
-/// body maps into the invocation the subtree spells, and an `include`d file's
-/// tokens sit in a buffer of their own.  So a subtree whose two ends are
-/// ordinary tokens of one buffer can be skipped when that span holds no cursor.
-/// Ends that are macro tokens, or in different buffers, prove nothing: such a
+/// A walk of every node of the file to classify one token made hover and go-to-definition
+/// grow with the file: 40-120 ms on a 42k-line register block.  Every token whose visible range
+/// (visible_range_for_token()) can contain the cursor lies, in source order, between its
+/// subtree's first and last token -- a macro argument or body maps into the invocation the
+/// subtree spells, and an `include`d file's tokens sit in a buffer of their own.  So a subtree
+/// whose two ends are ordinary tokens of one buffer can be skipped when that span does not hold
+/// the cursor.  Ends that are macro tokens, or in different buffers, prove nothing: such a
 /// subtree is entered, and its children are asked again.
 ///
-/// The exception is a cursor inside a `define of this file: a literal argument
-/// to a nested macro, or a default argument value, is visible at its spelling
-/// in the `define text, outside the subtree that expands it.  Such walks set
-/// @c enabled to false (see cursors_in_define()) and visit everything.
-class CursorSubtreeFilter {
-public:
-    CursorSubtreeFilter(const slang::SourceManager& sm, const std::string& uri)
-        : sm(sm), uri(uri) {}
-
-    bool enabled = true;
-
-    /// Whether some cursor of the sorted @p cursors for which @p wanted(index)
-    /// holds may be visible at a token under @p node.
-    template <typename Wanted>
-    bool may_hold(const slang::syntax::SyntaxNode& node,
-                  const std::vector<std::pair<int, int>>& cursors, Wanted&& wanted) {
-        if (!enabled)
-            return true;
-        const auto first = node.getFirstToken();
-        const auto last = node.getLastToken();
-        if (!first || !last)
-            return false; // no tokens, nothing to find
-        // What `coverpoint item.data` starts with: the type it omits, placed
-        // after the expression.
-        if (first.kind == slang::parsing::TokenKind::Placeholder)
-            return true;
-        const auto start = first.location();
-        const auto end = last.range().end();
-        if (!start.valid() || !end.valid() || sm.isMacroLoc(start) || sm.isMacroLoc(end) ||
-            start.buffer() != end.buffer())
-            return true;
-        // The containment cursor_span() tests: start <= cursor < end.
-        const std::pair<int, int> from{to_lsp_line((int)sm.getFileLineNumber(start)),
-                                       lsp_column(sm, start)};
-        const std::pair<int, int> to{to_lsp_line((int)sm.getFileLineNumber(end)), lsp_column(sm, end)};
-        const auto first_cursor = std::lower_bound(cursors.begin(), cursors.end(), from);
-        const auto last_cursor = std::lower_bound(first_cursor, cursors.end(), to);
-        bool any = false;
-        for (auto it = first_cursor; it != last_cursor && !any; ++it)
-            any = wanted(size_t(it - cursors.begin()));
-        // Position first, as cursor_span() does: deriving a URI converts a
-        // path.  A subtree of another file's buffer cannot hold a match.
-        return any && range_starts_in_uri(sm, slang::SourceRange(start, end), uri);
-    }
-
-private:
-    const slang::SourceManager& sm;
-    const std::string& uri;
-};
+/// The exception is a cursor inside a `define of this file: a literal argument to a nested
+/// macro, or a default argument value, is visible at its spelling in the `define text, outside
+/// the subtree that expands it.  Such a walk visits everything.
+static bool may_hold(const slang::SourceManager& sm, const slang::syntax::SyntaxNode& node,
+                     Place cursor, const std::string& uri) {
+    const auto first = node.getFirstToken();
+    const auto last = node.getLastToken();
+    if (!first || !last)
+        return false; // no tokens, nothing to find
+    // What `coverpoint item.data` starts with: the type it omits, placed
+    // after the expression.
+    if (first.kind == slang::parsing::TokenKind::Placeholder)
+        return true;
+    const auto start = first.location();
+    const auto end = last.range().end();
+    if (!start.valid() || !end.valid() || sm.isMacroLoc(start) || sm.isMacroLoc(end) ||
+        start.buffer() != end.buffer())
+        return true;
+    return range_holds(sm, slang::SourceRange(start, end), cursor, uri);
+}
 
 /// The logical line of @p tree's own text that @p line is on -- with those it
 /// continues, or that continue it, with a trailing `\` -- from its `define on;
@@ -3012,13 +2955,6 @@ static std::string_view define_text_at(const slang::syntax::SyntaxTree& tree, in
     const auto here = text.substr(start, end - start);
     const auto at = here.find("`define");
     return at == here.npos ? std::string_view{} : here.substr(at);
-}
-
-/// Whether one of @p cursors is in a `define, which costs the full walk.
-static bool cursors_in_define(const slang::syntax::SyntaxTree& tree,
-                              const std::vector<std::pair<int, int>>& cursors) {
-    return std::ranges::any_of(
-        cursors, [&](const auto& cursor) { return !define_text_at(tree, cursor.first).empty(); });
 }
 
 std::string_view define_around(const DocumentState& state, int line) {
@@ -3169,24 +3105,22 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
     return SymbolInfo{.name = ident, .kind = "unknown", .line = line, .col = col};
 }
 
-/// The Identifier token under each of a set of cursors; see identifier_tokens_at().
+/// The Identifier token at a place; see identifier_token_at().
 struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTokenVisitor> {
     const slang::syntax::SyntaxTree& tree;
     const slang::SourceManager& sm;
     const std::string& uri;
-    const std::vector<std::pair<int, int>>& cursors;
-    std::vector<std::optional<IdentifierAtPosition>> results;
-    /// Names a macro makes of what is typed there (`E``_q`), for want of a use of it.
-    std::vector<std::optional<IdentifierAtPosition>> made;
+    const Place cursor;
+    const bool everywhere; ///< the cursor is in a `define, see may_hold()
+    std::optional<IdentifierAtPosition> result;
+    /// A name a macro makes of what is typed there (`E``_q`), for want of a use of it.
+    std::optional<IdentifierAtPosition> made;
     std::optional<std::set<slang::SourceLocation>> wholes;
-    size_t unanswered;
-    CursorSubtreeFilter filter;
 
     IdentifierTokenVisitor(const slang::syntax::SyntaxTree& tree, const std::string& uri,
-                           const std::vector<std::pair<int, int>>& cursors)
-        : tree(tree), sm(tree.sourceManager()), uri(uri), cursors(cursors),
-          results(cursors.size()), made(cursors.size()),
-          unanswered(cursors.size()), filter(sm, uri) {}
+                           Place cursor)
+        : tree(tree), sm(tree.sourceManager()), uri(uri), cursor(cursor),
+          everywhere(!define_text_at(tree, cursor.first).empty()) {}
 
     /// Whether a macro put @p token together, which has the place of its first part.
     bool is_made(const slang::parsing::Token& token) {
@@ -3207,14 +3141,12 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
 
     template <typename T>
     void visit(const T& node) {
-        if (unanswered == 0 ||
-            !filter.may_hold(node, cursors, [this](size_t i) { return !results[i]; }))
-            return;
-        SyntaxVisitor<IdentifierTokenVisitor>::visit(node);
+        if (!result && (everywhere || may_hold(sm, node, cursor, uri)))
+            SyntaxVisitor<IdentifierTokenVisitor>::visit(node);
     }
 
     void visitToken(slang::parsing::Token token) {
-        if (unanswered == 0 || !token || token.kind != slang::parsing::TokenKind::Identifier)
+        if (result || !token || token.kind != slang::parsing::TokenKind::Identifier)
             return;
         // A macro body token is preprocessor output with no position of its
         // own in the file, so the cursor can never really be on it.  Its
@@ -3225,37 +3157,20 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
         if (sm.isMacroLoc(token.location()) && !sm.isMacroArgLoc(token.location()))
             return;
         const auto range = visible_range_for_token(sm, token);
-        const auto [first, last] = cursor_span(sm, cursors, range, uri);
-        for (size_t i = first; i < last; ++i) {
-            if (results[i])
-                continue;
-            const int token_line = to_lsp_line((int)sm.getFileLineNumber(range.start()));
-            const int token_col = lsp_column(sm, range.start());
-            const std::string name(token.valueText());
-            const bool put_together = is_made(token);
-            (put_together ? made : results)[i] = IdentifierAtPosition{
-                .name = name,
-                .line = token_line,
-                .col = token_col,
-                .end_col = token_col + lsp_column_width(name),
-            };
-            unanswered -= !put_together;
-        }
+        if (!range_holds(sm, range, cursor, uri))
+            return;
+        const auto [line, col] = place_of(sm, range.start());
+        const std::string name(token.valueText());
+        (is_made(token) ? made : result) = IdentifierAtPosition{
+            .name = name, .line = line, .col = col, .end_col = col + lsp_column_width(name)};
     }
 };
 
-/// The Identifier token under each of @p cursors (sorted and unique), in one
-/// walk.
-static std::vector<std::optional<IdentifierAtPosition>>
-identifier_tokens_at(const slang::syntax::SyntaxTree& tree, const std::string& uri,
-                     const std::vector<std::pair<int, int>>& cursors) {
-    IdentifierTokenVisitor visitor(tree, uri, cursors);
-    visitor.filter.enabled = !cursors_in_define(tree, cursors);
+static std::optional<IdentifierAtPosition>
+identifier_token_at(const slang::syntax::SyntaxTree& tree, const std::string& uri, Place cursor) {
+    IdentifierTokenVisitor visitor(tree, uri, cursor);
     tree.root().visit(visitor);
-    for (size_t i = 0; i < cursors.size(); ++i)
-        if (!visitor.results[i])
-            visitor.results[i] = std::move(visitor.made[i]);
-    return std::move(visitor.results);
+    return visitor.result ? std::move(visitor.result) : std::move(visitor.made);
 }
 
 /// A macro invocation leaves no Identifier token at the user's position -- the
@@ -3303,7 +3218,7 @@ std::optional<IdentifierAtPosition>
 identifier_in_state(const DocumentState& state, const std::string& uri, int line, int col) {
     if (!state.tree)
         return std::nullopt;
-    if (auto found = identifier_tokens_at(*state.tree, uri, {{line, col}}).front())
+    if (auto found = identifier_token_at(*state.tree, uri, {line, col}))
         return found;
     return macro_identifier_at(state.text, line, col);
 }
@@ -5088,11 +5003,8 @@ void Analyzer::schedule_background_reindex_locked() const {
     // them all is what guarantees a header is re-indexed rather than served
     // from the previous configuration.
     shards_.clear_headers();
-    // Largest first; see extra_files_by_size_.  Falls back to filelist order for
-    // a caller that set extra_files_ without it.
-    const auto& queue_order =
-        extra_files_by_size_.size() == extra_files_.size() ? extra_files_by_size_ : extra_files_;
-    for (const auto& path : queue_order)
+    // Largest first.
+    for (const auto& path : extra_files_by_size_)
         indexer_.queue(path, /*front=*/false);
     indexer_.wake();
 }
@@ -5439,8 +5351,7 @@ bool Analyzer::parse_project_file(IndexJob& job, ParsedProjectFile& file) const 
                                               inputs.include_dir_paths,
                                               job.open_overlays, false,
                                               &background_header_texts_, job.generation,
-                                              /*collect_diagnostics=*/false,
-                                              /*restrict_index_to_own_file=*/true);
+                                              /*collect_diagnostics=*/false);
     if (indexer_.stopping() || !file.state || !file.state->tree) {
         std::lock_guard<std::mutex> lock(map_mutex_);
         indexer_.finish(job);
@@ -5452,14 +5363,10 @@ bool Analyzer::parse_project_file(IndexJob& job, ParsedProjectFile& file) const 
     // their digests already there and can key its own shard on them.
     remember_parsed_digests(*file.state, job.generation);
 
+    file.index = std::make_shared<SyntaxIndex>(own_shard(*file.state));
     // As build_header_shards() asks of a header it parses: this parse is
     // exactly that one when another file `include`s this one.
-    file.stands_alone = reads_alone(*file.state->tree, file.state->index);
-
-    // Take the shard out of the dying DocumentState and wrap it before
-    // locking.  Copying it under map_mutex_ deep-copied every vector and
-    // map in the index while all workers and request handlers waited.
-    file.index = std::make_shared<SyntaxIndex>(std::move(file.state->index));
+    file.stands_alone = reads_alone(*file.state->tree, *file.index);
 
     if (background_index_hook_)
         background_index_hook_(job.path, /*headers_built=*/false);

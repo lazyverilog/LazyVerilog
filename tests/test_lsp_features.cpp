@@ -1623,7 +1623,7 @@ TEST_CASE("autofunc code action under a column limit is formatted at its column"
         const std::string after = autofunc_applied("file:///tmp/autofunc_code_action_deep.sv",
                                                    kAutofuncDeep, 13, 30,
                                                    autofunc_config(layout, 80));
-        for (const auto& l : split_lines_owned(after))
+        for (const auto& l : split_lines_view(after))
             CHECK(l.size() <= 80);
         // At 60 the long formal cannot fit at all; the text is still a fixed point.
         autofunc_applied("file:///tmp/autofunc_code_action_deep.sv", kAutofuncDeep, 13, 30,
@@ -1688,7 +1688,7 @@ TEST_CASE("autofunc code action on an assignment under a column limit is formatt
             CHECK(after.find(".second_operand(second_operand)") != std::string::npos);
             CHECK(after.find(lhs + " =") != std::string::npos);
             if (limit == 80)
-                for (const auto& l : split_lines_owned(after))
+                for (const auto& l : split_lines_view(after))
                     CHECK(l.size() <= 80);
         }
     }

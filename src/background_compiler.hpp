@@ -14,7 +14,6 @@
 #include <vector>
 
 struct BackgroundCompileResult {
-    uint64_t generation{0};
     std::unordered_map<std::string, std::vector<ParseDiagInfo>> diagnostics_by_uri;
     std::vector<std::string> open_uris;
     std::unordered_map<std::string, uint64_t> uri_versions;
@@ -82,7 +81,7 @@ class BackgroundCompiler {
   private:
     void worker_loop();
     void schedule_in(std::chrono::milliseconds delay);
-    BackgroundCompileResult compile(uint64_t generation, CompilationSnapshot snapshot) const;
+    BackgroundCompileResult compile(CompilationSnapshot snapshot) const;
     void compile_group(const CompilationSnapshot& snapshot, const CompilationGroup& group,
                        BackgroundCompileResult& result) const;
 

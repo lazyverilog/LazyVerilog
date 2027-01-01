@@ -8,12 +8,9 @@
 // to the header's size on top of that: at 60 includers, an O(header) step run
 // once per file is a 60x tax on the largest thing in the project.
 //
-// Two such steps regressed and are pinned here:
-//
-//   * building the object-like-macro alias table from every `define the tree
-//     knows, whether or not any indexed type spells a macro;
-//   * keying every module-scoped typedef into package_type_by_scoped_name,
-//     which only `pkg::t` / `cls::t` lookups ever read.
+// One such step regressed and is pinned here: building the object-like-macro
+// alias table from every `define the tree knows, whether or not any indexed
+// type spells a macro.
 //
 // The timing check compares two headers that differ only in the *shape* of
 // their macro bodies — same file size, same macro count, same declarations —
@@ -142,39 +139,6 @@ struct ParsedModule {
 
 } // namespace
 
-TEST_CASE("shared header: a module-scoped typedef adds no scoped-lookup key", "[index][scaling]") {
-    // package_type_by_scoped_name answers `owner::name`, and nothing can name a
-    // module's typedef that way.  Keying them anyway costs one key per typedef
-    // per including file — the whole header duplicated across the project index
-    // for entries no lookup can reach.
-    const std::string module_text =
-        "module blk (input logic clk_i);\n" + typedef_body(8) + "endmodule\n";
-    auto module_tree = slang::syntax::SyntaxTree::fromText(module_text);
-    REQUIRE(module_tree != nullptr);
-    const auto module_index = SyntaxIndex::build(*module_tree);
-    CHECK(module_index.typedefs.size() == 8);
-    CHECK(module_index.package_type_by_scoped_name.empty());
-
-    // The two owners that *are* addressable keep their keys: without them every
-    // class's `type_id` collapses onto whichever one was indexed first.
-    const std::string scoped_text = R"(
-package cfg_pkg;
-    typedef logic [7:0] byte_t;
-endpackage
-
-class my_item;
-    typedef my_item type_id;
-endclass
-)";
-    auto scoped_tree = slang::syntax::SyntaxTree::fromText(scoped_text);
-    REQUIRE(scoped_tree != nullptr);
-    const auto scoped_index = SyntaxIndex::build(*scoped_tree);
-    CHECK(scoped_index.package_type_by_scoped_name.contains(
-        package_scoped_key("cfg_pkg", "byte_t")));
-    CHECK(scoped_index.package_type_by_scoped_name.contains(
-        package_scoped_key("my_item", "type_id")));
-}
-
 TEST_CASE("shared header: a macro-spelled type still resolves to its alias", "[index][scaling]") {
     // The alias table is now built only when some indexed type spells a macro.
     // This is the case that has to keep finding it.
@@ -192,8 +156,9 @@ endclass
     REQUIRE(tree != nullptr);
     const auto index = SyntaxIndex::build(*tree);
 
-    REQUIRE(index.class_by_name.contains("holder"));
-    const auto& holder = index.classes[index.class_by_name.at("holder")];
+    const auto found = std::ranges::find(index.classes, "holder", &ClassEntry::name);
+    REQUIRE(found != index.classes.end());
+    const auto& holder = *found;
     REQUIRE(holder.fields.size() == 1);
     CHECK(holder.fields[0].type == "my_item");
 }
@@ -710,10 +675,11 @@ TEST_CASE("package fragment shard: a class in a fragment stays addressable as pk
         if (entry.uri != design.header_uri(0))
             continue;
         const auto& index = entry.index_ref();
-        const auto it = index.class_by_name.find(PackageFragmentDesign::class_name(0, 0));
-        if (it == index.class_by_name.end())
+        const auto it = std::ranges::find(index.classes, PackageFragmentDesign::class_name(0, 0),
+                                          &ClassEntry::name);
+        if (it == index.classes.end())
             continue;
-        CHECK(index.classes[it->second].parent_scope == "frag_pkg");
+        CHECK(it->parent_scope == "frag_pkg");
         found = true;
     }
     CHECK(found);

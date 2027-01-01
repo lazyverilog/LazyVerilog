@@ -155,8 +155,6 @@ struct DocumentState {
     // memo exists to remove.  Analyzer::remember_parsed_digests() hashes only
     // what its memo does not already hold.
     std::unordered_map<std::string, std::string_view> parsed_texts;
-    // Derived syntax index built once per immutable document snapshot.
-    SyntaxIndex index;
     // Lazy structural index cache — populated on first call to get_structural_index().
     // mutable so const DocumentState& callers can warm it without a full index rebuild.
     mutable std::once_flag structural_index_once_;
@@ -179,20 +177,12 @@ struct DocumentState {
     // gets a new DocumentState and therefore a fresh once_flag/cache pair.
     mutable std::once_flag dynamic_index_once_;
     mutable SyntaxIndex dynamic_index_cache_;
-    // Every typedef the tree declares (class bodies and macro expansions
-    // included), name -> {first target, first target that is a named type},
-    // as completion's member access and `::` resolution read them.  Filled on
-    // first use, so a member-access request walks the tree for typedefs once
-    // per snapshot rather than once per lookup.
     // The name graphs of this text and of the files it `include`s, for
     // find-references; built on first use.  See document_names() in
     // find_references.cpp.
     mutable std::once_flag names_once_;
     mutable std::shared_ptr<const std::vector<names::File>> names_cache_;
 
-    mutable std::once_flag typedef_targets_once_;
-    mutable std::unordered_map<std::string, std::pair<std::string, std::string>>
-        typedef_targets_cache_;
     // How long this snapshot's tree took to land: from the oldest edit it
     // answers to the commit for a reparse, make_state() alone for didOpen.
     // A request that would wait for the next reparse uses its predecessor's

@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
+#include <map>
 #include <ranges>
+#include <set>
 #include <unordered_set>
 
 #include <slang/diagnostics/PreprocessorDiags.h>

@@ -133,10 +133,6 @@ public:
     /// for_root() instead.
     const ParseInputs& defaults() const { return defaults_; }
 
-    /// Every registered root's inputs plus the defaults, for callers that need
-    /// the union rather than one file's answer.
-    std::vector<const ParseInputs*> all() const;
-
 private:
     std::shared_ptr<const ProjectRootResolver> resolver_;
     ParseInputs defaults_;

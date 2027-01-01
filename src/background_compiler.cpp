@@ -217,7 +217,7 @@ void BackgroundCompiler::worker_loop() {
                 continue;
         }
 
-        auto result = compile(generation, std::move(snapshot));
+        auto result = compile(std::move(snapshot));
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -419,10 +419,8 @@ void BackgroundCompiler::compile_group(const CompilationSnapshot& snapshot,
     }
 }
 
-BackgroundCompileResult BackgroundCompiler::compile(uint64_t generation,
-                                                    CompilationSnapshot snapshot) const {
+BackgroundCompileResult BackgroundCompiler::compile(CompilationSnapshot snapshot) const {
     BackgroundCompileResult result;
-    result.generation = generation;
     result.open_uris = std::move(snapshot.open_uris);
 
     // One slang Compilation per project, run one at a time.

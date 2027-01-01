@@ -41,43 +41,6 @@ interface ConnectPreview {
   error?: string;
 }
 
-function connectLog(message: string, data?: unknown): void {
-  // Intentionally disabled for release builds.
-  //
-  // The connect flow may handle workspace paths, hierarchy names, generated
-  // edits, and signal names.  Those details are useful during local crash
-  // debugging, but a Marketplace VSIX should not write them to a fixed file in
-  // /tmp without an explicit user opt-in.  Preserve the hook as a no-op so the
-  // surrounding control-flow logging can be temporarily restored when needed.
-  void message;
-  void data;
-}
-
-function summarizeWorkspaceEditChanges(changes: unknown): unknown {
-  // Log enough to diagnose invalid/huge/overlapping edits without dumping full
-  // source files.  Include a short escaped text prefix so line-ending and
-  // comma/port-list issues are visible in the crash log.
-  if (!changes || typeof changes !== "object") return changes;
-  const summary: Record<string, unknown[]> = {};
-  for (const [uriText, rawTextEdits] of Object.entries(changes as Record<string, unknown>)) {
-    if (!Array.isArray(rawTextEdits)) {
-      summary[uriText] = [{ invalid: "edits is not an array", type: typeof rawTextEdits }];
-      continue;
-    }
-    summary[uriText] = rawTextEdits.map((raw, index) => {
-      const edit = raw as LspTextEditLike;
-      const newText = typeof edit.newText === "string" ? edit.newText : "";
-      return {
-        index,
-        range: edit.range,
-        newTextLength: newText.length,
-        newTextPreview: newText.slice(0, 160),
-      };
-    });
-  }
-  return summary;
-}
-
 
 interface LspTextEditLike {
   range?: {
@@ -389,7 +352,6 @@ async function connectFlow(
   module1: string,
   module2: string,
 ): Promise<void> {
-  connectLog("connectFlow start", { uri, module1, module2 });
 
   // Step 1: fetch connect info
   let info: ConnectInfoResult | null;
@@ -444,10 +406,8 @@ async function connectFlow(
   // Step 2: pick inst1
   const inst1 = await selectInstance(client, uri, roots, module1, pathToModule);
   if (!inst1) {
-    connectLog("connectFlow cancelled at source instance");
     return;
   }
-  connectLog("source instance selected", inst1);
 
   // Step 3: pick output port of module1
   const outPorts1 = (modules[module1].ports ?? [])
@@ -459,18 +419,14 @@ async function connectFlow(
     outPorts1,
   );
   if (!port1Name) {
-    connectLog("connectFlow cancelled at source port");
     return;
   }
-  connectLog("source port selected", { port1Name });
 
   // Step 4: pick inst2
   const inst2 = await selectInstance(client, uri, roots, module2, pathToModule);
   if (!inst2) {
-    connectLog("connectFlow cancelled at destination instance");
     return;
   }
-  connectLog("destination instance selected", inst2);
 
   // Step 5: pick input port of module2
   const inPorts2 = (modules[module2].ports ?? [])
@@ -482,10 +438,8 @@ async function connectFlow(
     inPorts2,
   );
   if (!port2Name) {
-    connectLog("connectFlow cancelled at destination port");
     return;
   }
-  connectLog("destination port selected", { port2Name });
 
   // Step 6: wire name
   const connectRoute = `${inst1.hierarchical_path}.${port1Name} -> ${inst2.hierarchical_path}.${port2Name}`;
@@ -493,10 +447,8 @@ async function connectFlow(
     prompt: `Wire name at common root  [${connectRoute}]`,
   });
   if (!wireName) {
-    connectLog("connectFlow cancelled at wire name");
     return;
   }
-  connectLog("wire name entered", { wireName });
 
   // Step 7: boundary port prompts
   const [sourceUp, destDown] = boundaryPaths(
@@ -544,15 +496,6 @@ async function connectFlow(
     destPortsLeafUp.join("\n"),
   ];
 
-  connectLog("connect apply args prepared", {
-    sourcePath: applyArgs[1],
-    sourcePort: applyArgs[2],
-    destPath: applyArgs[3],
-    destPort: applyArgs[4],
-    wireName: applyArgs[5],
-    sourceBoundaryPorts: sourcePorts,
-    destBoundaryPortsLeafUp: destPortsLeafUp,
-  });
 
   let preview: ConnectPreview | null;
   try {
@@ -593,15 +536,6 @@ async function connectFlow(
     ...shownDetailLines,
   ];
 
-  connectLog("connect preview received", {
-    wireName: preview.wire_name,
-    wireType: preview.wire_type,
-    lcaModule: preview.lca_module,
-    editCount: preview.edits?.length ?? 0,
-    warningCount: preview.warnings?.length ?? 0,
-    edits: preview.edits,
-    warnings: preview.warnings,
-  });
 
   let vsEdit: vscode.WorkspaceEdit | undefined;
 
@@ -613,33 +547,25 @@ async function connectFlow(
   // edit.  Prefetching and validating the edit first gives us useful diagnostics
   // in /tmp/lazyverilog-vscode-connect.log even if the UI crashes later.
   try {
-    connectLog("requesting connectApply before confirmation");
     const result = (await client.sendRequest("workspace/executeCommand", {
       command: "lazyverilog.connectApply",
       arguments: applyArgs,
     })) as (LspWorkspaceEdit & { error?: string; changes?: unknown }) | null;
     if (result?.error) {
-      connectLog("connectApply returned error before confirmation", { error: result.error });
       void vscode.window.showErrorMessage(`[LazyVerilog] Connect: ${result.error}`);
       return;
     }
     if (!result) {
-      connectLog("connectApply returned null before confirmation");
       void vscode.window.showErrorMessage("[LazyVerilog] Connect apply: server returned no edit");
       return;
     }
 
-    connectLog("connectApply result received before confirmation", {
-      hasChanges: Boolean(result.changes),
-      changes: summarizeWorkspaceEditChanges(result.changes),
-    });
 
     // Connect's server response is a simple WorkspaceEdit.changes map. Apply it
     // directly instead of routing through vscode-languageclient's generic
     // protocol converter; this keeps the Connect path small and lets us validate
     // ranges before they reach VS Code's native bulk-edit code.
     vsEdit = await connectWorkspaceEditFromChanges(result);
-    connectLog("connectApply result converted to VS Code WorkspaceEdit before confirmation");
     if (!vsEdit) {
       void vscode.window.showErrorMessage(
         "[LazyVerilog] Connect apply: server returned unsupported edit shape",
@@ -647,10 +573,6 @@ async function connectFlow(
       return;
     }
   } catch (e) {
-    connectLog("connect prepare-apply exception", {
-      message: (e as Error).message,
-      stack: (e as Error).stack,
-    });
     void vscode.window.showErrorMessage(
       `[LazyVerilog] Connect apply: ${(e as Error).message}`,
     );
@@ -675,7 +597,6 @@ async function connectFlow(
     },
   ];
 
-  connectLog("showing non-modal connect confirmation QuickPick");
   const answer = await vscode.window.showQuickPick(confirmItems, {
     placeHolder: `Connect ${inst1.hierarchical_path}.${port1Name} -> ${inst2.hierarchical_path}.${port2Name}`,
     matchOnDescription: true,
@@ -683,28 +604,18 @@ async function connectFlow(
     ignoreFocusOut: true,
   });
   if (answer?.action !== "apply") {
-    connectLog("connectFlow cancelled at non-modal confirmation", {
-      answer: answer?.label,
-    });
     return;
   }
-  connectLog("connect confirmation accepted");
 
   // Step 9c: apply the already validated edit.
   try {
-    connectLog("calling vscode.workspace.applyEdit");
     const applied = await vscode.workspace.applyEdit(vsEdit);
-    connectLog("vscode.workspace.applyEdit returned", { applied });
     if (!applied) {
       void vscode.window.showErrorMessage(
         "[LazyVerilog] Connect apply: VS Code rejected the workspace edit",
       );
     }
   } catch (e) {
-    connectLog("connect apply exception", {
-      message: (e as Error).message,
-      stack: (e as Error).stack,
-    });
     void vscode.window.showErrorMessage(
       `[LazyVerilog] Connect apply: ${(e as Error).message}`,
     );
@@ -721,7 +632,6 @@ export function registerConnect(
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("lazyverilog.connect", async () => {
-      connectLog("lazyverilog.connect command invoked");
       const editor = vscode.window.activeTextEditor;
       if (!editor) {
         void vscode.window.showErrorMessage("[LazyVerilog] Connect: no active file");

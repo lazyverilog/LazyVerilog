@@ -66,7 +66,9 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 54: the type of a signal for a port in its parts.
 // 55: a localparam has no place among the parameters a `#(...)` gives.
 // 56: where each scope of a name graph starts and ends.
-constexpr uint32_t kFormatVersion = 56;
+// 57: only what is read: no ports, nets, genvars or clocking blocks among the values, no
+//     labels of their generate blocks, no base of a class, no types by `pkg::name`.
+constexpr uint32_t kFormatVersion = 57;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -620,7 +622,6 @@ MethodEntry read_method(Reader& r) {
 void write_class(Writer& w, const ClassEntry& c) {
     w.str(c.name);
     w.u32(c.file_id);
-    w.str(c.base_class);
     w.str(c.parent_scope);
     w.seq(c.fields, [&](const FieldEntry& f) { write_field(w, f); });
     w.seq(c.methods, [&](const MethodEntry& m) { write_method(w, m); });
@@ -632,7 +633,6 @@ ClassEntry read_class(Reader& r) {
     ClassEntry c;
     c.name = r.str();
     c.file_id = r.file_id();
-    c.base_class = r.str();
     c.parent_scope = r.str();
     c.fields = r.seq<FieldEntry>([&] { return read_field(r); });
     c.methods = r.seq<MethodEntry>([&] { return read_method(r); });
@@ -712,7 +712,6 @@ void write_value(Writer& w, const ValueEntry& v) {
     w.str(v.type);
     w.str(v.kind);
     w.str(v.parent_scope);
-    w.str(v.generate_label);
     w.str(v.default_value);
     w.u32(v.file_id);
     w.i32(v.line);
@@ -729,7 +728,6 @@ ValueEntry read_value(Reader& r) {
     v.type = r.str();
     v.kind = r.str();
     v.parent_scope = r.str();
-    v.generate_label = r.str();
     v.default_value = r.str();
     v.file_id = r.file_id();
     v.line = r.i32();
@@ -772,7 +770,7 @@ void write_scoped_map(Writer& w, const std::unordered_map<std::string, size_t>& 
 }
 
 /// Read a scoped-name map, dropping any entry whose index does not address
-/// @p bound.  These map into `typedefs` / `values`, and an entry
+/// @p bound.  These map into `values`, and an entry
 /// pointing past the end of its table would be read as a symbol on the request
 /// path.  A shard that disagrees with itself this way is rejected outright by
 /// the caller; the bound check here is what makes that detectable.
@@ -824,11 +822,11 @@ static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec 
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MethodEntry) == 80, "MethodEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ClassEntry) == 160, "ClassEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ClassEntry) == 128, "ClassEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ValueEntry) == 232, "ValueEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ValueEntry) == 200, "ValueEntry changed: update codec + kFormatVersion");
 // A field added into existing padding leaves sizeof() unchanged: the asserts
 // catch a layout change, not every field change.
 static_assert(sizeof(MacroReference) == 56, "MacroReference changed: update codec + kFormatVersion");
@@ -840,7 +838,7 @@ static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFor
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 800, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 688, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1655,7 +1653,6 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     // See SyntaxIndex::split_by_source_file(), which carries them for the same
     // reason.
     write_scoped_map(w, index.package_value_by_scoped_name);
-    write_scoped_map(w, index.package_type_by_scoped_name);
 
     return w.finish(header);
 }
@@ -1751,8 +1748,7 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     if (r.boolean())
         index.names = read_names(r);
 
-    if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name) ||
-        !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name))
+    if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name))
         return std::nullopt;
 
     if (r.failed())
@@ -1766,8 +1762,6 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
         index.source_file_ids.emplace(index.source_files[i], static_cast<SourceFileID>(i));
     for (size_t i = 0; i < index.modules.size(); ++i)
         index.module_by_name.try_emplace(index.modules[i].name, i);
-    for (size_t i = 0; i < index.classes.size(); ++i)
-        index.class_by_name.try_emplace(index.classes[i].name, i);
 
     return loaded;
 }

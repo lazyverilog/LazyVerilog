@@ -200,33 +200,6 @@ TEST_CASE("invalidate picks up a config created after a miss was cached",
     CHECK(info->source_root == tree.root);
 }
 
-TEST_CASE("a forced root bypasses the walk", "[project-root]") {
-    // clangd's --compile-commands-dir: the answer is that directory or nothing,
-    // whatever the file's ancestors hold.
-    TempTree tree("forced");
-    tree.write("lazyverilog.toml", "[design]\n");
-    tree.write("elsewhere/lazyverilog.toml", "[design]\n");
-    auto source = tree.write("rtl/alu.sv", "module alu; endmodule\n");
-
-    ProjectRootResolver resolver;
-    resolver.set_forced_root(tree.root / "elsewhere");
-
-    auto info = resolver.project_info(source);
-    REQUIRE(info.has_value());
-    CHECK(info->source_root == tree.root / "elsewhere");
-}
-
-TEST_CASE("a forced root without a config resolves to nothing", "[project-root]") {
-    TempTree tree("forced-empty");
-    tree.write("lazyverilog.toml", "[design]\n");
-    auto source = tree.write("rtl/alu.sv", "module alu; endmodule\n");
-
-    ProjectRootResolver resolver;
-    resolver.set_forced_root(tree.dir("empty"));
-
-    CHECK_FALSE(resolver.project_info(source).has_value());
-}
-
 TEST_CASE("an empty path resolves to nothing", "[project-root]") {
     ProjectRootResolver resolver;
     CHECK_FALSE(resolver.project_info({}).has_value());

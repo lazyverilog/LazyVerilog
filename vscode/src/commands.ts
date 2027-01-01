@@ -39,47 +39,6 @@ interface LintViolation {
 // Shared output channel
 // ---------------------------------------------------------------------------
 
-function commandLog(message: string, data?: unknown): void {
-  // Intentionally disabled for release builds.
-  //
-  // This hook is kept as a no-op so diagnostic call sites can be re-enabled
-  // locally while debugging tricky UI / native Electron issues, but published
-  // VSIX files must not write command telemetry or workspace-derived data to a
-  // fixed path such as /tmp.  Keeping the function also avoids touching the
-  // feature logic below; all existing calls remain harmless and side-effect
-  // free.
-  void message;
-  void data;
-}
-
-function summarizeLintViolations(violations: unknown): unknown {
-  // This is diagnostics-only logging, so it must be more permissive than the
-  // actual UI rendering path.  Some server/client failure modes can return a
-  // partial or differently-shaped item; logging should capture that shape, not
-  // throw `Cannot read properties of undefined`.
-  if (!Array.isArray(violations)) {
-    return { count: 0, invalid: "lint response is not an array", type: typeof violations };
-  }
-  return {
-    count: violations.length,
-    first: violations.slice(0, 20).map((raw) => {
-      const v = raw as Partial<LintViolation>;
-      return {
-        file: typeof v.file === "string" ? v.file : "",
-        line: typeof v.line === "number" ? v.line : 0,
-        col: typeof v.col === "number" ? v.col : 0,
-        severity:
-          typeof v.severity === "number" || typeof v.severity === "string"
-            ? v.severity
-            : "Warning",
-        class: typeof v.class === "string" ? v.class : "",
-        message: lintMessage(v).slice(0, 200),
-        rawKeys: raw && typeof raw === "object" ? Object.keys(raw) : [],
-      };
-    }),
-  };
-}
-
 async function confirmApplyQuickPick(
   title: string,
   detail: string,
@@ -89,7 +48,6 @@ async function confirmApplyQuickPick(
   // reporter's Code OSS/Electron/Wayland setup, native modal confirmations can
   // SIGSEGV the whole application.  QuickPick remains in the regular workbench
   // UI while still requiring an explicit user choice.
-  commandLog(`${logPrefix}: showing non-modal Apply confirmation`);
   type ConfirmItem = vscode.QuickPickItem & { action: "apply" | "cancel" };
   const picked = await vscode.window.showQuickPick<ConfirmItem>(
     [
@@ -112,7 +70,6 @@ async function confirmApplyQuickPick(
       matchOnDetail: true,
     },
   );
-  commandLog(`${logPrefix}: Apply confirmation returned`, { picked: picked?.label });
   return picked?.action === "apply";
 }
 
@@ -241,25 +198,15 @@ async function runLint(
   label: string,
   progress = false,
 ): Promise<void> {
-  commandLog(`${label}: runLint start`, { uri, progress });
 
   const run = async () => {
     let violations: LintViolation[];
     try {
-      commandLog(`${label}: sending lint request`, {
-        command: uri ? "lazyverilog.lint" : "lazyverilog.lintAll",
-        arguments: uri ? [uri] : [],
-      });
       violations = (await client.sendRequest("workspace/executeCommand", {
         command: uri ? "lazyverilog.lint" : "lazyverilog.lintAll",
         arguments: uri ? [uri] : [],
       })) as LintViolation[];
-      commandLog(`${label}: lint response received`, summarizeLintViolations(violations));
     } catch (e) {
-      commandLog(`${label}: lint request exception`, {
-        message: (e as Error).message,
-        stack: (e as Error).stack,
-      });
       void vscode.window.showErrorMessage(
         `[LazyVerilog] ${label}: ${(e as Error).message}`,
       );
@@ -267,14 +214,12 @@ async function runLint(
     }
 
     if (!violations || violations.length === 0) {
-      commandLog(`${label}: no violations, showing information message`);
       void vscode.window.showInformationMessage(
         `[LazyVerilog] ${label}: no violations found`,
       );
       return;
     }
 
-    commandLog(`${label}: writing violations to output channel`, { count: violations.length });
     const ch = getOutputChannel();
     ch.clear();
     ch.appendLine(`[LazyVerilog] ${label}: ${violations.length} violation(s)\n`);
@@ -291,16 +236,13 @@ async function runLint(
       const suffix = klass ? ` [${klass}]` : "";
       ch.appendLine(`${file}:${line}:${col}: ${sev}: ${text}${suffix}`);
     }
-    commandLog(`${label}: showing output channel`);
     ch.show(true);
-    commandLog(`${label}: showing completion information message`);
     void vscode.window.showInformationMessage(
       `[LazyVerilog] ${label}: ${violations.length} violation(s) — see Output panel`,
     );
   };
 
   if (progress) {
-    commandLog(`${label}: starting progress notification`);
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -309,7 +251,6 @@ async function runLint(
       },
       run,
     );
-    commandLog(`${label}: progress notification completed`);
   } else {
     await run();
   }
@@ -319,7 +260,6 @@ async function confirmLintAll(): Promise<boolean> {
   // Avoid modal showWarningMessage here.  On the same Code OSS/Electron/Wayland
   // setup, Connect crashed when closing a native modal confirmation.  QuickPick
   // stays in the normal workbench UI and gives us a safer explicit confirmation.
-  commandLog("LintAll: showing non-modal confirmation QuickPick");
   type ConfirmItem = vscode.QuickPickItem & { action: "continue" | "cancel" };
   const picked = await vscode.window.showQuickPick<ConfirmItem>(
     [
@@ -342,7 +282,6 @@ async function confirmLintAll(): Promise<boolean> {
       matchOnDetail: true,
     },
   );
-  commandLog("LintAll: confirmation QuickPick returned", { picked: picked?.label });
   return picked?.action === "continue";
 }
 
@@ -358,17 +297,6 @@ export function registerCommands(
   // These are intercepted client-side: show preview, let user confirm, then apply.
   context.subscriptions.push(
     vscode.commands.registerCommand(
-      "lazyverilog.autoff",
-      async (uri: string, line: number) => {
-        await autoffFlow(
-          client,
-          "lazyverilog.autoffPreview",
-          "lazyverilog.autoffApply",
-          [uri, line],
-        );
-      },
-    ),
-    vscode.commands.registerCommand(
       "lazyverilog.autoffPreview",
       async (uri: string, line: number) => {
         await autoffFlow(
@@ -376,17 +304,6 @@ export function registerCommands(
           "lazyverilog.autoffPreview",
           "lazyverilog.autoffApply",
           [uri, line],
-        );
-      },
-    ),
-    vscode.commands.registerCommand(
-      "lazyverilog.autoffAll",
-      async (uri: string) => {
-        await autoffFlow(
-          client,
-          "lazyverilog.autoffAllPreview",
-          "lazyverilog.autoffAllApply",
-          [uri],
         );
       },
     ),
@@ -517,13 +434,10 @@ export function registerCommands(
 
     // --- LintAll command (palette) ---
     vscode.commands.registerCommand("lazyverilog.lintAllCommand", async () => {
-      commandLog("lazyverilog.lintAllCommand invoked");
       const confirmed = await confirmLintAll();
       if (!confirmed) {
-        commandLog("LintAll: cancelled before run");
         return;
       }
-      commandLog("LintAll: confirmed, starting runLint");
       await runLint(client, undefined, "LintAll", true);
     }),
 
@@ -553,25 +467,5 @@ export function registerCommands(
         );
       }
     }),
-  );
-
-  // --- renameUnresolved server→client notification ---
-  client.onNotification(
-    "lazyverilog/renameUnresolved",
-    (params: { locations: string[] }) => {
-      if (!params?.locations?.length) return;
-      const ch = getOutputChannel();
-      ch.clear();
-      ch.appendLine(
-        "[LazyVerilog] Rename applied. Unresolved locations (manual update needed):\n",
-      );
-      for (const loc of params.locations) {
-        ch.appendLine(`  ${loc}`);
-      }
-      ch.show(true);
-      void vscode.window.showWarningMessage(
-        `[LazyVerilog] Rename: ${params.locations.length} unresolved location(s) — see Output panel`,
-      );
-    },
   );
 }

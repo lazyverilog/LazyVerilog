@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -839,16 +840,5 @@ inline std::vector<std::string_view> split_lines_view(std::string_view text) {
     }
     if (lines.empty())
         lines.push_back({});
-    return lines;
-}
-
-/// Owning-string convenience wrapper for callers that edit lines in place or
-/// store them independently of the original source buffer.
-inline std::vector<std::string> split_lines_owned(std::string_view text) {
-    const auto views = split_lines_view(text);
-    std::vector<std::string> lines;
-    lines.reserve(views.size());
-    for (std::string_view line : views)
-        lines.emplace_back(line);
     return lines;
 }

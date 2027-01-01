@@ -5,12 +5,6 @@
 #include <cctype>
 #include <string>
 #include <unordered_set>
-#include <slang/syntax/AllSyntax.h>
-#include <slang/syntax/SyntaxTree.h>
-#include <slang/syntax/SyntaxVisitor.h>
-
-using namespace slang;
-using namespace slang::syntax;
 
 namespace {
 
@@ -201,7 +195,7 @@ std::vector<lsSymbolInformation> provide_workspace_symbols(const Analyzer& analy
             append_index_symbols(get_structural_index(*state), uri, query, scored, seen);
     });
 
-    // Held in a local so the snapshot outlives the loop; see collect_files() in connect.cpp.
+    // Held in a local so the snapshot outlives the loop.
     const auto extra_indexes = analyzer.extra_index_snapshot_ptr();
     for (const auto& extra : *extra_indexes)
         append_index_symbols(extra.index_ref(), extra.uri, query, scored, seen);

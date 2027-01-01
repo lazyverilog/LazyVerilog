@@ -219,7 +219,6 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         INFO("class " << x.name);
         CHECK(x.name == y.name);
         CHECK(x.file_id == y.file_id);
-        CHECK(x.base_class == y.base_class);
         CHECK(x.parent_scope == y.parent_scope);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
@@ -293,7 +292,6 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.type == y.type);
         CHECK(x.kind == y.kind);
         CHECK(x.parent_scope == y.parent_scope);
-        CHECK(x.generate_label == y.generate_label);
         CHECK(x.default_value == y.default_value);
         CHECK(x.file_id == y.file_id);
         CHECK(x.line == y.line);
@@ -319,10 +317,8 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK((*a.names == *b.names));
 
     CHECK(a.module_by_name == b.module_by_name);
-    CHECK(a.class_by_name == b.class_by_name);
     CHECK(a.source_file_ids == b.source_file_ids);
     CHECK(a.package_value_by_scoped_name == b.package_value_by_scoped_name);
-    CHECK(a.package_type_by_scoped_name == b.package_type_by_scoped_name);
 }
 
 IndexCache::Key some_key() {
@@ -344,7 +340,7 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     // The corpus has to actually populate what is being compared, or the
     // comparison passes by describing two empty indexes.
     REQUIRE(original.modules.size() >= 3);
-    REQUIRE(original.class_by_name.contains("request_queue"));
+    REQUIRE(std::ranges::count(original.classes, "request_queue", &ClassEntry::name) == 1);
     REQUIRE(!original.typedefs.empty());
     REQUIRE(!original.values.empty());
     REQUIRE(!original.instances.empty());
@@ -1281,8 +1277,6 @@ TEST_CASE("index cache: macros, clocking blocks and DPI imports are served from 
             kinds.insert(value.name + ":" + value.kind + ":" + value.parent_scope);
     }
     CHECK(kinds.count("c_model:function:defs_pkg") == 1);
-    CHECK(kinds.count("cb:clocking:cb_if") == 1);
-    CHECK(kinds.count("ready:clockvar:cb_if.cb") == 1);
 
     // `LOG_MSG` is defined only in the closed file; this buffer's own parse
     // never sees the define.
@@ -1297,6 +1291,18 @@ TEST_CASE("index cache: macros, clocking blocks and DPI imports are served from 
     CHECK(def->uri == uri_from_path(project.root() / "defs.sv"));
     CHECK(def->line == 0);
     CHECK(def->col == 8);
+
+    // `vif.cb.ready`: the clocking block and its clockvar.
+    const std::string bench = uri_from_path(project.root() / "bench.sv");
+    analyzer.open(bench, "module bench(cb_if vif);\n  initial vif.cb.ready <= 1;\nendmodule\n");
+    const auto block = analyzer.definition_of(bench, 1, 14);
+    REQUIRE(block.has_value());
+    CHECK(block->uri == uri_from_path(project.root() / "defs.sv"));
+    CHECK(block->line == 6);
+    const auto clockvar = analyzer.definition_of(bench, 1, 17);
+    REQUIRE(clockvar.has_value());
+    CHECK(clockvar->uri == uri_from_path(project.root() / "defs.sv"));
+    CHECK(clockvar->line == 7);
 }
 
 TEST_CASE("index cache: a shard is keyed on the defines it was parsed with", "[index-cache]") {
@@ -2134,7 +2140,7 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
                 members += " f:" + f.name + ":" + f.type + "@" + std::to_string(f.line);
             for (const auto& m : c.methods)
                 members += " m:" + m.name + "@" + std::to_string(m.line);
-            add("class " + c.name + " in " + c.parent_scope + " extends " + c.base_class + " " +
+            add("class " + c.name + " in " + c.parent_scope + " " +
                 file(c.file_id) + ":" + std::to_string(c.line) + ":" + std::to_string(c.col) +
                 members);
         }
@@ -2156,16 +2162,12 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
             std::string formals;
             for (const auto& f : v.formals)
                 formals += " " + f.direction + " " + f.name;
-            add("value " + v.kind + " " + v.name + " in " + v.parent_scope + "." +
-                v.generate_label + " : " + v.type + " " + file(v.file_id) + ":" +
+            add("value " + v.kind + " " + v.name + " in " + v.parent_scope + " : " + v.type + " " + file(v.file_id) + ":" +
                 std::to_string(v.line) + ":" + std::to_string(v.col) + formals);
         }
         for (const auto& r : x.macro_references)
             add("macro use " + r.name + " " + file(r.file_id) + ":" +
                 std::to_string(r.line) + ":" + std::to_string(r.col));
-        for (const auto& [key, at] : x.package_type_by_scoped_name)
-            add("scoped-type " + key + " -> " +
-                (at < x.typedefs.size() ? x.typedefs[at].name : std::string("?")));
         for (const auto& [key, at] : x.package_value_by_scoped_name)
             add("scoped-value " + key + " -> " +
                 (at < x.values.size() ? x.values[at].name : std::string("?")));

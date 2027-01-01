@@ -13,6 +13,7 @@
 #include "macro_role.hpp"
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <set>
 #include <span>
 #include <slang/syntax/AllSyntax.h>

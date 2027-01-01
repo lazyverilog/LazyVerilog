@@ -48,13 +48,6 @@ bool path_is_within(const fs::path& path, const fs::path& root) {
     return std::mismatch(root.begin(), root.end(), path.begin(), path.end()).first == root.end();
 }
 
-void ProjectRootResolver::set_forced_root(fs::path directory) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    forced_root_ = directory.empty() ? fs::path{} : normalize_filesystem_path(directory);
-    directories_.clear();
-    ++generation_;
-}
-
 void ProjectRootResolver::set_implicit_roots(std::vector<fs::path> roots) {
     for (auto& root : roots)
         root = normalize_filesystem_path(root);
@@ -105,23 +98,6 @@ bool ProjectRootResolver::directory_has_marker(const fs::path& directory) const 
 
 std::optional<ProjectInfo> ProjectRootResolver::project_info(const fs::path& file,
                                                              PathKind kind) const {
-    fs::path forced;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        forced = forced_root_;
-    }
-
-    // An explicit root bypasses the walk entirely, the way clangd's
-    // CompileCommandsDir replaces SearchDirs with a single entry.  It is still
-    // a root only if it actually holds a config: a path that names nothing is
-    // a misconfiguration, and inventing a project there would write shards into
-    // a directory the user never pointed at.
-    if (!forced.empty()) {
-        if (directory_has_marker(forced))
-            return ProjectInfo{forced};
-        return std::nullopt;
-    }
-
     if (file.empty())
         return std::nullopt;
 

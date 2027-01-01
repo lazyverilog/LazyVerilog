@@ -108,15 +108,10 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
           {TK::IfKeyword, TK::ForKeyword, TK::ForeachKeyword, TK::WhileKeyword, TK::RepeatKeyword,
            TK::ForeverKeyword, TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword, TK::WaitKeyword, TK::WaitOrderKeyword, TK::At,
            TK::Hash});
-    check(GenerateControl, "GenerateControl", {TK::IfKeyword, TK::ForKeyword});
     check(LoopWithHeader, "LoopWithHeader",
           {TK::ForKeyword, TK::ForeachKeyword, TK::WhileKeyword, TK::RepeatKeyword});
-    check(OpensCase, "OpensCase",
-          {TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword, TK::RandCaseKeyword});
     check(CaseHeaderBreak, "CaseHeaderBreak",
           {TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword, TK::RandSequenceKeyword});
-    check(QualifiedStatement, "QualifiedStatement",
-          {TK::IfKeyword, TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword});
     check(ConstraintControl, "ConstraintControl", {TK::ForeachKeyword, TK::IfKeyword});
     check(Assertion, "Assertion",
           {TK::AssertKeyword, TK::AssumeKeyword, TK::CoverKeyword, TK::RestrictKeyword, TK::ExpectKeyword});
@@ -130,12 +125,6 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
           {TK::AssignKeyword, TK::BeginKeyword, TK::EndKeyword, TK::GenerateKeyword, TK::EndGenerateKeyword});
     check(ModuleLikeHeader, "ModuleLikeHeader",
           {TK::ModuleKeyword, TK::InterfaceKeyword, TK::MacromoduleKeyword, TK::ProgramKeyword});
-    check(ItemBoundary, "ItemBoundary",
-          {TK::BeginKeyword, TK::EndKeyword, TK::GenerateKeyword, TK::EndGenerateKeyword, TK::EndTaskKeyword,
-           TK::EndFunctionKeyword, TK::EndClockingKeyword, TK::EndGroupKeyword, TK::EndPropertyKeyword,
-           TK::EndSequenceKeyword, TK::EndCheckerKeyword, TK::EndSpecifyKeyword, TK::EndClassKeyword,
-           TK::EndCaseKeyword, TK::JoinKeyword, TK::JoinAnyKeyword, TK::JoinNoneKeyword,
-           TK::EndModuleKeyword, TK::EndInterfaceKeyword, TK::EndProgramKeyword});
     check(GenericCloser, "GenericCloser",
           {TK::EndKeyword, TK::JoinKeyword, TK::JoinAnyKeyword, TK::JoinNoneKeyword, TK::CloseBrace,
            TK::EndCaseKeyword});
