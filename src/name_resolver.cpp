@@ -1560,12 +1560,19 @@ void Resolver::add_members(Members& result, const Type& of, Listed& listed) {
         for (const auto& each : of.types)
             add_members(result, each, listed);
         return;
-    case Type::Open:
+    case Type::Open: {
         if (!listed.parameters.insert(of.parameter).second)
             return;
-        for (const auto& each : possible(of.parameter))
+        const auto before = result.levels.size();
+        const auto types = possible(of.parameter);
+        for (const auto& each : types)
             add_members(result, each, listed);
+        const bool given = types.size() > (project_.decl(of.parameter).type != kNone);
+        if (!given && result.levels.size() == before)
+            if (const auto likely = namesake(of.parameter))
+                add_members(result, named_type(*likely, {}), listed);
         return;
+    }
     case Type::Space:
         add_scope(result, of.scope, listed);
         if (project_.scope(of.scope).kind == ScopeKind::Modport) // see member()
@@ -1968,6 +1975,23 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
         }
     }
     return family;
+}
+
+std::optional<DeclRef> Resolver::namesake(DeclRef parameter) {
+    const auto& here = project_.file(parameter.shard);
+    std::optional<DeclRef> found;
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        if (found && !here.is_nearer(project_.file(i), project_.file(found->shard)))
+            continue;
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.declared(graph.find(project_.name(parameter)));
+        const auto* decl = std::find_if(first, last, [](const Decl& each) {
+            return each.kind == DeclKind::Typedef || each.kind == DeclKind::Class;
+        });
+        if (decl != last)
+            found = DeclRef{i, uint32_t(decl - graph.decls.data())};
+    }
+    return found;
 }
 
 /// The types @p parameter is given anywhere in the project, and its default.

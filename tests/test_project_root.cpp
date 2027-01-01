@@ -2217,6 +2217,115 @@ TEST_CASE("rename: what two projects list is renamed in both", "[rename][rename-
 
 namespace {
 
+/// Projects that each have a user of `` `CHK `` and a filelist, indexed.
+struct MacroProjects {
+    TempTree tree;
+    Analyzer analyzer;
+    std::vector<ProjectCompilationInputs> projects;
+    std::vector<std::string> all;
+
+    explicit MacroProjects(const std::string& name) : tree(name) {}
+
+    static std::string use(const std::string& header) {
+        return "`include \"" + header + "\"\nmodule m;\n  `CHK(1)\nendmodule\n";
+    }
+    /// Adds the project @p name, whose filelist names @p files of it.
+    void add(const std::string& name, const std::map<std::string, std::string>& files) {
+        const auto root = tree.write(name + "/lazyverilog.toml", "[design]\n").parent_path();
+        ProjectCompilationInputs project{root, {}, false};
+        for (const auto& [file, text] : files) {
+            const auto path = tree.write(name + "/" + file, text).string();
+            if (!file.ends_with(".svh"))
+                project.files.push_back(path);
+            all.push_back(path);
+        }
+        projects.push_back(std::move(project));
+    }
+    void index() {
+        analyzer.set_project_index_publish_debounce_ms(0);
+        analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+        analyzer.set_project_compilation_inputs(projects);
+        analyzer.set_extra_files(all);
+        analyzer.wait_for_background_index_idle();
+    }
+    std::string open(const std::string& file) {
+        const auto path = tree.root / file;
+        std::ifstream in(path, std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        analyzer.open(uri_from_path(path), text.str());
+        return uri_from_path(path);
+    }
+    /// The files, by the root of the tree, that references and a rename from the use
+    /// of `` `CHK `` in @p file are in.
+    void check(const std::string& file, const std::set<std::string>& want) {
+        CAPTURE(file);
+        const auto uri = open(file);
+        std::set<std::string> uris, referred, changed;
+        for (const auto& each : want)
+            uris.insert(uri_from_path(tree.root / each));
+        for (const auto& ref : analyzer.find_references(uri, 2, 4, true))
+            referred.insert(ref.uri);
+        CHECK(referred == uris);
+        const auto edit = provide_rename(analyzer, rename_run_at(uri, 2, 4));
+        for (const auto& [at, edits] : *edit.changes)
+            changed.insert(at);
+        CHECK(changed == uris);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a macro each project defines for itself is one of each",
+          "[project-root][module-proximity][rename-complete]") {
+    MacroProjects two("macro-of-each");
+    for (const std::string name : {"a", "b"})
+        two.add(name, {{"chk.svh", "`define CHK(x) assert final (x);\n"},
+                       {"m.sv", MacroProjects::use("chk.svh")}});
+    two.index();
+    // The other project closed, then open.
+    two.check("a/m.sv", {"a/chk.svh", "a/m.sv"});
+    two.check("b/m.sv", {"b/chk.svh", "b/m.sv"});
+    two.check("a/m.sv", {"a/chk.svh", "a/m.sv"});
+}
+
+TEST_CASE("a macro of a header two projects share is one of both",
+          "[project-root][module-proximity][rename-complete]") {
+    // The header is in no project; `c` has one of its own.
+    MacroProjects three("macro-of-both");
+    const auto shared =
+        three.tree.write("shared/chk.svh", "`define CHK(x) assert final (x);\n").string();
+    for (const std::string name : {"a", "b"})
+        three.add(name, {{"m.sv", MacroProjects::use("../shared/chk.svh")}});
+    three.add("c", {{"chk.svh", "`define CHK(x) assert final (x);\n"},
+                    {"m.sv", MacroProjects::use("chk.svh")}});
+    three.index();
+    const std::set<std::string> both{"shared/chk.svh", "a/m.sv", "b/m.sv"};
+    three.check("a/m.sv", both);
+    three.check("b/m.sv", both);
+    three.check("c/m.sv", {"c/chk.svh", "c/m.sv"});
+}
+
+TEST_CASE("rename: a macro another project uses without a definition is refused",
+          "[project-root][rename-complete]") {
+    // `b` defines no CHK: what it has can only be the one of `a`.
+    MacroProjects two("macro-borrowed");
+    two.add("a", {{"chk.svh", "`define CHK(x) assert final (x);\n"},
+                  {"m.sv", MacroProjects::use("chk.svh")}});
+    two.add("b", {{"m.sv", "module m;\n\n  `CHK(1)\nendmodule\n"}});
+    two.index();
+    try {
+        provide_rename(two.analyzer, rename_run_at(two.open("a/m.sv"), 2, 4));
+        FAIL("a macro was renamed under another project that uses it");
+    } catch (const RenameRefused& e) {
+        CHECK(std::string(e.what()).find("another project") != std::string::npos);
+    }
+    // Asked from `b`, it is the one go-to-definition finds, wherever it is used.
+    two.check("b/m.sv", {"a/chk.svh", "a/m.sv", "b/m.sv"});
+}
+
+namespace {
+
 /// One indexed file under proj/ (with a lazyverilog.toml), opened.
 std::string open_one_project_file(Analyzer& analyzer, const TempTree& tree,
                                   const std::string& relative, const std::string& text) {

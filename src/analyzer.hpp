@@ -674,8 +674,9 @@ class Analyzer {
                                           std::string* rename_refusal = nullptr,
                                           std::shared_ptr<RenameTarget>* renamed = nullptr) const;
 
-    /// The uses of macro @p name, and its definitions when @p include_declaration.
-    std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
+    /// The uses of macro @p name, asked from @p state, and its definitions when
+    /// @p include_declaration.
+    std::vector<Location> find_macro_references(const DocumentState& state, const std::string& name,
                                                 bool include_declaration, bool this_file_only,
                                                 std::string* rename_refusal = nullptr) const;
 
@@ -1243,19 +1244,20 @@ class Analyzer {
     static std::string clash(const RenameTarget* target, const std::string& name,
                              const std::string& new_name);
     class LeftOut;
+    class MacroScope;
     /// Why the macro @p name cannot be called @p new_name, or nothing.
     static std::string macro_clash(const std::string& name, const std::string& new_name,
                                    const std::vector<std::shared_ptr<const DocumentState>>& states,
-                                   const std::vector<ExtraIndexInfo>& extra);
+                                   const std::vector<ExtraIndexInfo>& extra, MacroScope& scope);
     /// Why the macro @p name cannot be renamed: another one puts its call together.
     static std::string made_call(const std::string& name,
                                  const std::vector<std::shared_ptr<const DocumentState>>& states,
-                                 const std::vector<ExtraIndexInfo>& extra, const LeftOut& left);
+                                 const std::vector<ExtraIndexInfo>& extra, const LeftOut& left,
+                                 MacroScope& scope);
     /// Why a rename of @p name would leave something behind in @p where, or
-    /// nothing.  @p target: what is renamed, or null for a macro.  @p states: the
+    /// nothing.  @p target: what is renamed, or null for a macro, of @p macro.  @p states: the
     /// buffers that have a tree.
-    std::string left_behind(const std::string& name, const DocumentState& asking,
-                            const RenameTarget* target,
+    std::string left_behind(const std::string& name, const RenameTarget* target, MacroScope* macro,
                             const std::vector<std::shared_ptr<const DocumentState>>& states,
                             const std::vector<ExtraIndexInfo>& extra,
                             const NotIndexed& where) const;
