@@ -8158,6 +8158,147 @@ TEST_CASE("formatter regression: a define body in a format-off region opens no s
     }
 }
 
+// Formats `text` and wants it back unchanged.
+#define CHECK_STANDS(text) CHECK(format_stable(text) == (text))
+
+TEST_CASE("formatter regression: the body of a format-off region is read as any other code", "[formatter][regression]") {
+    // `sequence` in a bin, `function` and `task` in a modport and a prototype
+    CHECK_STANDS("module m;\n"
+                        "  covergroup cg;\n"
+                        "// verilog_format: off\n"
+                        "cp: coverpoint a { bins b = default sequence; }\n"
+                        "// verilog_format: on\n"
+                        "    cq: coverpoint c;\n"
+                        "  endgroup\n"
+                        "  logic a;\n"
+                        "endmodule\n");
+    // open nothing.
+    CHECK_STANDS("interface i;\n"
+                        "// verilog_format: off\n"
+                        "modport mp (import function f(int a), task g(), input b);\n"
+                        "// verilog_format: on\n"
+                        "  logic a;\n"
+                        "endinterface\n");
+    // Nor does an `extern` unit,
+    CHECK_STANDS("// verilog_format: off\n"
+                        "extern program p (input a);\n"
+                        "extern module m2 (input a);\n"
+                        "// verilog_format: on\n"
+                        "module q;\n"
+                        "  logic a;\n"
+                        "endmodule\n");
+    // or the `config` of a cell clause.
+    CHECK_STANDS("config c;\n"
+                        "// verilog_format: off\n"
+                        "cell x use lib.k:config;\n"
+                        "// verilog_format: on\n"
+                        "  default liblist a;\n"
+                        "endconfig\n"
+                        "module q;\n"
+                        "  logic a;\n"
+                        "endmodule\n");
+    // Of a conditional the first branch counts.
+    CHECK_STANDS("// verilog_format: off\n"
+                        "`ifdef A\n"
+                        "module m(input a);\n"
+                        "`else\n"
+                        "module m(input b);\n"
+                        "`endif\n"
+                        "// verilog_format: on\n"
+                        "  logic a;\n"
+                        "endmodule\n");
+}
+
+TEST_CASE("formatter regression: what holds a quote does not hide the end of a format-off region", "[formatter][regression]") {
+    // In a branch no one compiles,
+    CHECK_STANDS("module m;\n"
+                        "// verilog_format: off\n"
+                        "`ifdef NOTDEF\n"
+                        "  don\"t touch\n"
+                        "`endif\n"
+                        "// verilog_format: on\n"
+                        "  assign b = c;\n"
+                        "endmodule\n");
+    // a macro body,
+    CHECK_STANDS("module m;\n"
+                        "// verilog_format: off\n"
+                        "`define X don\"t\n"
+                        "logic   q;\n"
+                        "// verilog_format: on\n"
+                        "  assign b = c;\n"
+                        "endmodule\n");
+    // an escaped name,
+    CHECK_STANDS("module m;\n"
+                        "// verilog_format: off\n"
+                        "wire \\a\"b ;\n"
+                        "// verilog_format: on\n"
+                        "  assign b = c;\n"
+                        "endmodule\n");
+    // and a triple-quoted string.
+    CHECK_STANDS("module m;\n"
+                        "// verilog_format: off\n"
+                        "string s = \"\"\" a \" b \"\"\";\n"
+                        "// verilog_format: on\n"
+                        "  assign b = c;\n"
+                        "endmodule\n");
+}
+
+TEST_CASE("formatter regression: a format-off region that turns formatting off again costs what it holds",
+          "[formatter][regression][scaling]") {
+    const auto region = [](size_t n) {
+        std::string text = "module m;\n// verilog_format: off\n";
+        for (size_t i = 0; i < n; ++i)
+            text += "// verilog_format: off\nlogic a;\n";
+        text += "// verilog_format: on\nendmodule\n";
+        return [text] { return scaling::cost([&] { format_source(text, FormatOptions{}); }); };
+    };
+    scaling::check("format-off markers in a region", 2.5, 8, region(500), region(4000));
+}
+
+TEST_CASE("formatter regression: a block macro in a format-off region opens and closes its block", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"MY_BEGIN"};
+    opts.macros.block_end_like = {"MY_END"};
+    const std::string opens = "class c;\n// verilog_format: off\n`MY_BEGIN(c)\n// verilog_format: on\n"
+                              "    int a;\n  `MY_END\n  int b;\nendclass\n";
+    CHECK(format_source(opens, opts) == opens);
+    const std::string closes = "class c;\n  `MY_BEGIN(c)\n    int a;\n// verilog_format: off\n`MY_END\n"
+                               "// verilog_format: on\n  int b;\nendclass\n";
+    CHECK(format_source(closes, opts) == closes);
+}
+
+TEST_CASE("formatter regression: a port of any type declares", "[formatter][regression]") {
+    // With non-ANSI ports packed on a line, an ANSI header keeps one a line.
+    FormatOptions opts;
+    opts.module.non_ansi_port_per_line_enabled = true;
+    opts.module.non_ansi_port_per_line = 4;
+    for (const char* ports : {"  C #(8) a,\n  C #(8) b\n", "  event a,\n  chandle b\n", "  wand a,\n  tri0 b\n",
+                              "  interface.mp a,\n  C #(8) b\n", "  `T(3) a,\n  `T(4) b\n", "  a, b, c, d\n"}) {
+        const std::string module = std::string("module m(\n") + ports + ");\nendmodule\n";
+        CHECK(format_source(module, opts) == module);
+    }
+}
+
+TEST_CASE("formatter regression: every net type starts a declaration after a macro", "[formatter][regression]") {
+    for (const char* net : {"wire", "uwire", "wand", "wor", "tri", "tri0", "tri1", "triand", "trior", "trireg",
+                            "supply0", "supply1", "interconnect"})
+        CHECK_STANDS("module m;\n  `M(x)\n  " + std::string(net) + " w;\nendmodule\n");
+}
+
+TEST_CASE("formatter regression: a comment before else keeps it on the line of its end", "[formatter][regression]") {
+    FormatOptions opts;
+    const std::string split = "module m;\n  initial begin\n    if (a) begin\n      x = 1;\n    end /* c */\n"
+                              "    else begin\n      x = 2;\n    end\n  end\nendmodule\n";
+    CHECK(format_source(split, opts) == split);
+    opts.statement.wrap_end_else_clauses = false;
+    const std::string joined = "module m;\n  initial begin\n    if (a) begin\n      x = 1;\n    end /* c */ else begin\n"
+                               "      x = 2;\n    end\n  end\nendmodule\n";
+    CHECK(format_source(joined, opts) == joined);
+    const std::string line = "module m;\n  initial begin\n    if (a) begin\n      x = 1;\n    end // c\n"
+                             "    else begin\n      x = 2;\n    end\n  end\nendmodule\n";
+    CHECK(format_source(line, opts) == line);
+}
+
 TEST_CASE("formatter regression: a format-off region that opens or closes a unit keeps later indent", "[formatter][regression]") {
     // W-4 for every scope pair, not only `begin`/`end`: a `module`,
     // `function` or `class` the region opens indents what follows it, and an

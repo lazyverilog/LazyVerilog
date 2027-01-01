@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../quiet_text.hpp"
 #include "../slang_source_manager.hpp"
 #include "../user_pattern.hpp"
 #include "formatter_token.hpp"
@@ -34,8 +35,10 @@ inline bool is_format_marker(std::string_view comment, const FormatMarkerRegex& 
 
 class TokenCollector {
 public:
-    TokenCollector(const std::string& source, const FormatOptions& opts)
-        : source_(source), opts_(opts),
+    // `Read`: the format-off regions are code like any other.
+    enum class Regions { Keep, Read };
+    TokenCollector(const std::string& source, const FormatOptions& opts, Regions regions = Regions::Keep)
+        : source_(source), opts_(opts), regions_(regions),
           format_off_re_(format_marker_regex(opts.format_off_comment_pattern)),
           format_on_re_(format_marker_regex(opts.format_on_comment_pattern)) {}
 
@@ -360,6 +363,7 @@ private:
 
     const std::string& source_;
     const FormatOptions& opts_;
+    Regions regions_;
     FormatMarkerRegex format_off_re_;
     FormatMarkerRegex format_on_re_;
     TokenStream tokens_;
@@ -455,7 +459,8 @@ private:
         consume_gap_to(pos);
 
         if (trivia.kind == TV::LineComment || trivia.kind == TV::BlockComment) {
-            bool format_off = is_format_marker(raw, format_off_re_, opts_.format_off_comment_pattern);
+            bool format_off = regions_ == Regions::Keep &&
+                              is_format_marker(raw, format_off_re_, opts_.format_off_comment_pattern);
             const CommentLexemeKind comment_kind =
                 trivia.kind == TV::LineComment ? CommentLexemeKind::Line : CommentLexemeKind::Block;
             // A format-off marker keeps its original column, like the region
@@ -532,21 +537,12 @@ private:
             return std::string::npos;
         int depth = 0;
         for (; p < n; ++p) {
+            if (const size_t past = past_quiet(source_, p); past != p) {
+                p = past - 1;
+                continue;
+            }
             const char c = source_[p];
-            if (c == '"') {
-                for (++p; p < n && source_[p] != '"' && source_[p] != '\n'; ++p)
-                    if (source_[p] == '\\')
-                        ++p;
-            } else if (c == '/' && p + 1 < n && source_[p + 1] == '/') {
-                p = source_.find('\n', p);
-                if (p == std::string::npos)
-                    return std::string::npos;
-            } else if (c == '/' && p + 1 < n && source_[p + 1] == '*') {
-                p = source_.find("*/", p + 2);
-                if (p == std::string::npos)
-                    return std::string::npos;
-                ++p;
-            } else if (c == ';') {
+            if (c == ';') {
                 return std::string::npos;
             } else if (c == '(') {
                 ++depth;
@@ -761,7 +757,7 @@ private:
             return false;
         size_t end = pos; // past the last symbol
         for (size_t p = pos; p < source_.size() && source_[p] != ';' && source_[p] != '\n' &&
-                             comment_end_at(p) == npos; ++p)
+                             past_comment(source_, p) == p; ++p)
             if (!std::isspace(static_cast<unsigned char>(source_[p])))
                 end = p + 1;
         consume_gap_to(pos);
@@ -780,87 +776,30 @@ private:
             return table_scan_row_;
         size_t p = pos;
         while (p < source_.size() && source_[p] != ';' && source_.compare(p, 8, "endtable") != 0) {
-            const size_t comment = comment_end_at(p);
-            p = comment == npos ? p + 1 : comment;
+            p = std::max(p + 1, past_comment(source_, p));
         }
         table_scan_end_ = p;
         table_scan_row_ = p < source_.size() && source_[p] == ';';
         return table_scan_row_;
     }
-    // The end of the comment that starts at `p`, or npos when none does.
-    size_t comment_end_at(size_t p) const {
-        if (source_.compare(p, 2, "//") == 0)
-            return line_end_after(p);
-        return source_.compare(p, 2, "/*") == 0 ? block_comment_end_after(p + 2) : npos;
-    }
-
-    bool is_escaped_in_string(size_t pos) const {
-        size_t slash_count = 0;
-        while (pos > 0 && source_[pos - 1] == '\\') {
-            --pos;
-            ++slash_count;
-        }
-        return (slash_count % 2) != 0;
-    }
-
-    size_t line_end_after(size_t pos) const {
-        while (pos < source_.size() && source_[pos] != '\n')
-            ++pos;
-        if (pos < source_.size())
-            ++pos;
-        return pos;
-    }
-
-    size_t block_comment_end_after(size_t pos) const {
-        // pos points just after the opening "/*".
-        while (pos + 1 < source_.size()) {
-            if (source_[pos] == '*' && source_[pos + 1] == '/')
-                return pos + 2;
-            ++pos;
-        }
-        return source_.size();
-    }
-
+    // Past the line of the comment that turns formatting on again.
     size_t find_format_on_region_end(size_t start) const {
-        bool in_string = false;
-        for (size_t pos = start; pos < source_.size(); ++pos) {
-            const char c = source_[pos];
-            if (in_string) {
-                if (c == '"' && !is_escaped_in_string(pos))
-                    in_string = false;
+        for (size_t pos = start; pos < source_.size();) {
+            if (source_[pos] == '\\') { // the quote or slash of an escaped name is its own
+                pos += 2;
                 continue;
             }
-            if (c == '"') {
-                in_string = true;
+            const size_t past = past_quiet(source_, pos);
+            if (past == pos) {
+                ++pos;
                 continue;
             }
-            if (c != '/' || pos + 1 >= source_.size())
-                continue;
-
-            if (source_[pos + 1] == '/') {
-                const size_t end = line_end_after(pos + 2);
-                const size_t comment_end = (end > pos && source_[end - 1] == '\n') ? end - 1 : end;
-                std::string_view comment(source_.data() + pos, comment_end - pos);
-                if (is_format_marker(comment, format_on_re_, opts_.format_on_comment_pattern))
-                    return end;
-                pos = end == 0 ? pos : end - 1;
-                continue;
+            if (source_[pos] == '/' && is_format_marker(std::string_view(source_).substr(pos, past - pos),
+                                                        format_on_re_, opts_.format_on_comment_pattern)) {
+                const auto rest = std::string_view(source_).substr(past);
+                return past + (rest.starts_with("\r\n") ? 2 : rest.starts_with('\n') ? 1 : 0);
             }
-
-            if (source_[pos + 1] == '*') {
-                const size_t comment_end = block_comment_end_after(pos + 2);
-                std::string_view comment(source_.data() + pos, comment_end - pos);
-                if (is_format_marker(comment, format_on_re_, opts_.format_on_comment_pattern)) {
-                    size_t end = comment_end;
-                    if (end < source_.size() && source_[end] == '\r' &&
-                        end + 1 < source_.size() && source_[end + 1] == '\n')
-                        end += 2;
-                    else if (end < source_.size() && source_[end] == '\n')
-                        ++end;
-                    return end;
-                }
-                pos = comment_end == 0 ? pos : comment_end - 1;
-            }
+            pos = past;
         }
         return source_.size();
     }
@@ -898,169 +837,6 @@ private:
         return hidden;
     }
 
-    // See LexemeFacts::disabled_region_scope_keywords.  Lexed, so a `begin`
-    // in a comment or a string is no keyword.
-    static std::vector<slang::parsing::TokenKind> unmatched_block_keywords(std::string_view body) {
-        using TKind = slang::parsing::TokenKind;
-        // The body's code tokens; a directive line, a macro body included,
-        // opens nothing where it is written (`` `define START begin ``).
-        // Of a conditional only the first branch counts: `` `ifdef A
-        // module top(input a); `else module top(input b); `endif `` opens
-        // one module, as the code after it is written for.
-        std::vector<TKind> ks;
-        {
-            using SK = slang::syntax::SyntaxKind;
-            SourceTextLexer lexer(body);
-            TKind prev = TKind::Unknown;
-            bool in_directive = false;
-            std::vector<bool> later_branch;  // per open conditional
-            size_t skipping = 0;             // open conditionals in a later branch
-            for (auto token = lexer.lex(); token.kind != TKind::EndOfFile; prev = token.kind, token = lexer.lex()) {
-                bool new_line = false;
-                for (const auto& trivia : token.trivia())
-                    new_line = new_line || trivia.kind == slang::parsing::TriviaKind::EndOfLine;
-                if (new_line && prev != TKind::LineContinuation)
-                    in_directive = false;
-                if (token.kind == TKind::Directive && token.directiveKind() != SK::MacroUsage) {
-                    in_directive = true;
-                    const SK dk = token.directiveKind();
-                    if (dk == SK::IfDefDirective || dk == SK::IfNDefDirective) {
-                        later_branch.push_back(false);
-                    } else if ((dk == SK::ElsIfDirective || dk == SK::ElseDirective) && !later_branch.empty() &&
-                               !later_branch.back()) {
-                        later_branch.back() = true;
-                        ++skipping;
-                    } else if (dk == SK::EndIfDirective && !later_branch.empty()) {
-                        if (later_branch.back())
-                            --skipping;
-                        later_branch.pop_back();
-                    }
-                }
-                if (!in_directive && skipping == 0)
-                    ks.push_back(token.kind);
-            }
-        }
-        auto at = [&](size_t i) { return i < ks.size() ? ks[i] : TKind::Unknown; };
-        // Which closer ends which opener, as the item parser pairs them.
-        auto pairs = [](TKind closer, TKind opener) {
-            switch (closer) {
-            case TKind::EndKeyword: return opener == TKind::BeginKeyword;
-            case TKind::JoinKeyword: case TKind::JoinAnyKeyword: case TKind::JoinNoneKeyword:
-                return opener == TKind::ForkKeyword;
-            case TKind::EndCaseKeyword:
-                return opener == TKind::CaseKeyword || opener == TKind::CaseXKeyword ||
-                       opener == TKind::CaseZKeyword || opener == TKind::RandCaseKeyword;
-            case TKind::EndFunctionKeyword: return opener == TKind::FunctionKeyword;
-            case TKind::EndTaskKeyword: return opener == TKind::TaskKeyword;
-            case TKind::EndClassKeyword: return opener == TKind::ClassKeyword;
-            case TKind::EndGenerateKeyword: return opener == TKind::GenerateKeyword;
-            case TKind::EndGroupKeyword: return opener == TKind::CoverGroupKeyword;
-            case TKind::EndPropertyKeyword: return opener == TKind::PropertyKeyword;
-            case TKind::EndSequenceKeyword:
-                return opener == TKind::SequenceKeyword || opener == TKind::RandSequenceKeyword;
-            case TKind::EndClockingKeyword: return opener == TKind::ClockingKeyword;
-            case TKind::EndSpecifyKeyword: return opener == TKind::SpecifyKeyword;
-            case TKind::EndTableKeyword: return opener == TKind::TableKeyword;
-            case TKind::EndCheckerKeyword: return opener == TKind::CheckerKeyword;
-            case TKind::EndConfigKeyword: return opener == TKind::ConfigKeyword;
-            case TKind::EndPrimitiveKeyword: return opener == TKind::PrimitiveKeyword;
-            case TKind::EndModuleKeyword:
-                return opener == TKind::ModuleKeyword || opener == TKind::MacromoduleKeyword;
-            case TKind::EndInterfaceKeyword: return opener == TKind::InterfaceKeyword;
-            case TKind::EndPackageKeyword: return opener == TKind::PackageKeyword;
-            case TKind::EndProgramKeyword: return opener == TKind::ProgramKeyword;
-            default: return false;
-            }
-        };
-        static constexpr TKind kOpeners[] = {
-            TKind::BeginKeyword, TKind::ForkKeyword, TKind::CaseKeyword, TKind::FunctionKeyword,
-            TKind::TaskKeyword, TKind::ClassKeyword, TKind::GenerateKeyword, TKind::CoverGroupKeyword,
-            TKind::PropertyKeyword, TKind::SequenceKeyword, TKind::ClockingKeyword, TKind::SpecifyKeyword,
-            TKind::TableKeyword, TKind::CheckerKeyword, TKind::ConfigKeyword, TKind::PrimitiveKeyword,
-            TKind::ModuleKeyword, TKind::InterfaceKeyword, TKind::PackageKeyword, TKind::ProgramKeyword};
-        auto is_closer = [&](TKind k) {
-            return std::any_of(std::begin(kOpeners), std::end(kOpeners), [&](TKind o) { return pairs(k, o); });
-        };
-        // The keywords that open a scope where they stand, read from their
-        // neighbours as SyntaxPass reads them (is_prototype_at(),
-        // opens_design_unit_at(), SyntaxPass::keyword_role()).  `prototype`
-        // says the keyword follows `extern`, `pure`, `import` or `export`
-        // and only qualifiers since.
-        auto opens = [&](size_t i, bool prototype) {
-            const TKind p = i > 0 ? ks[i - 1] : TKind::Unknown;
-            switch (ks[i]) {
-            // `disable fork;` / `wait fork;` name the forks.
-            case TKind::ForkKeyword: return p != TKind::DisableKeyword && p != TKind::WaitKeyword;
-            // `covergroup cg with function sample(...)` has no body.
-            case TKind::FunctionKeyword: case TKind::TaskKeyword: return !prototype && p != TKind::WithKeyword;
-            case TKind::ClassKeyword:
-                return p != TKind::TypedefKeyword &&
-                       !(p == TKind::InterfaceKeyword && i > 1 && ks[i - 2] == TKind::TypedefKeyword);
-            case TKind::PropertyKeyword: case TKind::SequenceKeyword:
-                return !has_trait(p, Assertion);
-            case TKind::ClockingKeyword:
-                return at(i + 1) == TKind::At || (at(i + 1) == TKind::Identifier && at(i + 2) == TKind::At);
-            case TKind::ModuleKeyword: case TKind::MacromoduleKeyword: return p != TKind::ExternKeyword;
-            case TKind::InterfaceKeyword:
-                return p != TKind::ExternKeyword && p != TKind::VirtualKeyword &&
-                       p != TKind::OpenParenthesis && p != TKind::Comma && at(i + 1) != TKind::ClassKeyword &&
-                       at(i + 1) != TKind::Dot;
-            default: return has_trait(ks[i], OpensUnconditionally);
-            }
-        };
-        // A plain `end` never reaches past one of these to find its `begin`
-        // (DeclarationScope), nor past a design unit.
-        auto walls_generic_closer = [](TKind opener) {
-            return has_trait(opener, DeclarationScope) || has_trait(opener, OuterOpen) ||
-                   has_trait(opener, BlockDesignUnitOpen);
-        };
-        // The keywords left unmatched, in order.  A pair closed inside the
-        // body drops out (it opens and closes nothing), so `open` holds the
-        // body's still-open openers as indices into `out`.
-        std::vector<TKind> out;
-        std::vector<size_t> open;
-        bool prototype = false;
-        for (size_t i = 0; i < ks.size(); ++i) {
-            const TKind k = ks[i];
-            const bool proto_before = prototype;
-            switch (k) {
-            case TKind::ExternKeyword: case TKind::PureKeyword: case TKind::ImportKeyword:
-            case TKind::ExportKeyword:
-                prototype = true;
-                break;
-            case TKind::VirtualKeyword: case TKind::StaticKeyword: case TKind::ProtectedKeyword:
-            case TKind::LocalKeyword: case TKind::ContextKeyword: case TKind::ForkJoinKeyword:
-            case TKind::StringLiteral: case TKind::Identifier: case TKind::Equals:
-                break;
-            default:
-                prototype = false;
-            }
-            if (opens(i, proto_before)) {
-                open.push_back(out.size());
-                out.push_back(k);
-                continue;
-            }
-            if (!is_closer(k))
-                continue;
-            const bool generic = k == TKind::EndKeyword || k == TKind::JoinKeyword ||
-                                 k == TKind::JoinAnyKeyword || k == TKind::JoinNoneKeyword ||
-                                 k == TKind::EndCaseKeyword;
-            size_t n = open.size();
-            while (n > 0 && !pairs(k, out[open[n - 1]]) && !(generic && walls_generic_closer(out[open[n - 1]])))
-                --n;
-            if (n > 0 && pairs(k, out[open[n - 1]])) {
-                out.resize(open[n - 1]);
-                open.resize(n - 1);
-            } else {
-                // It closes something before the region, and with it
-                // whatever the body left open inside that.
-                out.push_back(k);
-                open.clear();
-            }
-        }
-        return out;
-    }
-
     void collect_disabled_region_body() {
         // The line ending after the marker is the break WrapPass puts behind it, not a part
         // of the region.
@@ -1074,7 +850,6 @@ private:
             add_token(slang::parsing::TokenKind::Unknown, raw_body, body_start,
                       false, true, CommentLexemeKind::None,
                       false, true);
-            tokens_.back().lex.disabled_region_scope_keywords = unmatched_block_keywords(raw_body);
             tokens_.back().lex.hidden_directives = hidden_directives(raw_body);
             consume_text(raw_body, false);
         }

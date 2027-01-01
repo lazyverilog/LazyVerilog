@@ -37,9 +37,10 @@ struct ItemFacts {
     size_t index = 0;
 };
 
-// collect + SyntaxPass, then each token's item facts.
+// collect + read_regions + SyntaxPass, then each token's item facts.
 std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
     svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+    svfmt::read_regions(tokens, opts);
     svfmt::SyntaxPass{}.run(tokens);
     std::vector<ItemFacts> out;
     for (size_t i = 0; i < tokens.size(); ++i) {

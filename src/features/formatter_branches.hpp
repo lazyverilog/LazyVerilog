@@ -3,6 +3,7 @@
 // Formatting a file with conditional directives one branch selection at a
 // time.  See docs/superpowers/specs/2026-12-20-formatter-branch-runs-design.md.
 
+#include "formatter_lexer.hpp"
 #include "formatter_renderer.hpp"
 
 #include <algorithm>
@@ -210,6 +211,29 @@ inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const st
     return owner;
 }
 
+// Writes what each format-off region means for the blocks around it: its body is
+// read as the code it is, by the passes that read all other code.  Of a
+// conditional in it the first branch counts, as the code after it is written for:
+// `` `ifdef A module top(input a); `else module top(input b); `endif `` opens one
+// module.
+inline void read_regions(TokenStream& tokens, const FormatOptions& opts) {
+    for (Tok& t : tokens) {
+        if (!t.lex.is_disabled_region_body)
+            continue;
+        TokenStream body = TokenCollector(t.lex.text, opts, TokenCollector::Regions::Read).collect();
+        if (const auto runs = branch_runs(body); !runs.empty()) {
+            TokenStream first;
+            for (size_t i = 0; i < body.size(); ++i)
+                if (runs[0][i]) {
+                    first.push_back(std::move(body[i]));
+                    first.back().lex.branch_resolved = is_conditional_preprocessor_directive(first.back());
+                }
+            body = std::move(first);
+        }
+        t.immutable.region_edges = SyntaxPass().run(body);
+    }
+}
+
 // Every formatting caller enters here: format_source() and the test
 // harnesses, so they all test what a user gets.
 //
@@ -226,6 +250,7 @@ inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const st
 // empty one for a run that is not laid out.
 inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
                           std::vector<TokenStream>* runs_out = nullptr) {
+    read_regions(tokens, opts);
     const std::vector<std::vector<bool>> runs = branch_runs(tokens);
     if (runs.empty()) {
         run_format_passes(tokens, opts);

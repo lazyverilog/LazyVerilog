@@ -6,8 +6,7 @@
 
 /// Where the comments and strings of SystemVerilog text end, for what has to
 /// read the text itself: a `define's body, a file not parsed yet, a line being
-/// typed.  What has a syntax tree asks the tree.  The formatter has a lexer of
-/// its own.
+/// typed, a format-off region.  What has a syntax tree asks the tree.
 ///
 /// Each function answers @p at when nothing of its kind starts there, and the
 /// end of the text when it is not closed.
