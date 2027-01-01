@@ -1373,10 +1373,12 @@ TEST_CASE("project index: idle waits until a publish dropped the snapshot it rep
     analyzer.set_extra_files({path});
     analyzer.wait_for_background_index_idle();
     std::weak_ptr<const SyntaxIndex> old_shard;
-    const auto snapshot = analyzer.extra_index_snapshot_ptr();
-    for (const auto& shard : *snapshot)
-        if (shard.uri == uri)
-            old_shard = shard.index;
+    {
+        const auto snapshot = analyzer.extra_index_snapshot_ptr();
+        for (const auto& shard : *snapshot)
+            if (shard.uri == uri)
+                old_shard = shard.index;
+    }
     REQUIRE(!old_shard.expired());
 
     // Hold the window open: a waiter that is woken before the drop sees it.
