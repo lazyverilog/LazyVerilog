@@ -15,39 +15,6 @@ namespace {
 
 using Formals = std::shared_ptr<const std::vector<FormalArgument>>;
 
-/// The formals of the subroutines of a project.
-class FormalsOf {
-  public:
-    explicit FormalsOf(const names::Project& project) : project_(project) {}
-    /// Of @p decl, or null when it is something else.
-    Formals operator()(names::DeclRef decl) {
-        const auto [known, added] = known_.try_emplace(decl);
-        const auto inner = project_.decl(decl).inner;
-        if (!added || inner == names::kNone ||
-            project_.scope({decl.shard, inner}).kind != names::ScopeKind::Subroutine)
-            return known->second;
-        const auto& graph = project_.graph(decl.shard);
-        const auto [of_file, unread] = by_scope_.try_emplace(&graph);
-        if (unread)
-            for (const auto& each : graph.decls)
-                if (each.kind == names::DeclKind::Formal)
-                    of_file->second[each.scope].push_back(&each);
-        auto written = of_file->second[inner];
-        std::ranges::sort(written, {}, &names::Decl::place);
-        std::vector<FormalArgument> formals;
-        for (const auto* each : written)
-            formals.push_back({std::string(graph.text(each->name)), each->has_default});
-        known->second = std::make_shared<const std::vector<FormalArgument>>(std::move(formals));
-        return known->second;
-    }
-
-  private:
-    const names::Project& project_;
-    std::map<names::DeclRef, Formals> known_;
-    std::map<const names::Graph*, std::unordered_map<names::Id, std::vector<const names::Decl*>>>
-        by_scope_;
-};
-
 /// What a file reads of those it `include`s.  The project has one reading of a
 /// header, which another file's macros may have made a different one.
 class OwnReading {
@@ -119,6 +86,15 @@ Analyzer::Calls Analyzer::calls_at(const std::shared_ptr<const DocumentState>& s
 
     const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
     FormalsOf formals_of(project);
+    const auto arguments_of = [&](names::DeclRef decl) -> Formals {
+        const auto formals = formals_of(decl);
+        if (!formals)
+            return nullptr;
+        std::vector<FormalArgument> result;
+        for (const auto formal : *formals)
+            result.push_back({std::string(project.name(formal)), project.decl(formal).has_default});
+        return std::make_shared<const std::vector<FormalArgument>>(std::move(result));
+    };
     OwnReading own_reading(*state);
     std::vector<bool> contradicted(positions.size());
     for (const auto shard : project.shards_of(own)) {
@@ -132,9 +108,9 @@ Analyzer::Calls Analyzer::calls_at(const std::shared_ptr<const DocumentState>& s
                     return own_reading.lacks(project, decl);
                 }))
                 continue;
-            Calls::Call call{formals_of(meaning.decls.front()), meaning.decls.front()};
+            Calls::Call call{arguments_of(meaning.decls.front()), meaning.decls.front()};
             for (const auto& decl : meaning.decls)
-                call.formals = together(call.formals, formals_of(decl));
+                call.formals = together(call.formals, arguments_of(decl));
             if (!call.formals)
                 continue;
             for (const auto i : at->second) {

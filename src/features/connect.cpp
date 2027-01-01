@@ -12,9 +12,6 @@
 #include <slang/text/SourceManager.h>
 
 #include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1131,7 +1128,7 @@ static ConnectBuildResult try_connect(const auto&... args) {
     }
 }
 
-static std::string module_ports_json(const ModuleEntry& module, bool type_key_str = false) {
+static std::string module_ports_json(const ModuleEntry& module) {
     std::string out = "[";
     for (const auto& p : module.ports) {
         if (p.is_parameter())
@@ -1139,7 +1136,7 @@ static std::string module_ports_json(const ModuleEntry& module, bool type_key_st
         if (out.size() > 1)
             out += ",";
         out += "{\"name\":" + q(p.name) + ",\"direction\":" + q(p.direction) +
-               (type_key_str ? ",\"type_str\":" : ",\"type\":") + q(decl_type_for_port(p)) + "}";
+               ",\"type\":" + q(decl_type_for_port(p)) + "}";
     }
     out += "]";
     return out;
@@ -1205,7 +1202,7 @@ std::string connect_info_json(const Analyzer& analyzer, const std::string& uri,
     std::string_view comma;
     for (const auto& unit : lookup.units) {
         const auto& name = unit.module->name;
-        out.append(comma) += q(name) + ":{\"ports\":" + module_ports_json(*unit.module, true) +
+        out.append(comma) += q(name) + ":{\"ports\":" + module_ports_json(*unit.module) +
                              ",\"instances\":" +
                              json_array(instances[name], resolved_inst_json) + "}";
         comma = ",";

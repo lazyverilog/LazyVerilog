@@ -226,15 +226,6 @@ inline int shift_operator_index(const TokenStream& t, size_t i) {
 
 } // namespace line_breaker_detail
 
-// clang-format prec::Level of a binary operator token, 0 if `kind` is none.
-// `,`, `?` and the assignments are included as clang's getPrecedence() has
-// them (Comma 1, Conditional 3, Assignment 2).  `<=` is reported as
-// Relational: whether it assigns is its TokenRole, which split_penalty()
-// reads.
-inline int binary_precedence(TK kind) {
-    return line_breaker_detail::precedence_of(kind);
-}
-
 // Cost of a line break before `tokens[right]`: TokenAnnotator::splitPenalty.
 // `tokens` is a stream SyntaxPass has run on.
 inline int split_penalty(const TokenStream& tokens, size_t right) {
@@ -384,7 +375,6 @@ struct BreakPlan {
     std::vector<std::pair<size_t, int>> indents;    // line-start token -> its column
     std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
     std::vector<PlacedToken> placed;                // each token placed, in order
-    long long cost{0};
     bool state_limit{false}; // the search passed BreakCost::kMaxStates
 };
 
@@ -392,7 +382,6 @@ namespace line_breaker_detail {
 
 // FormatToken.h: the levels ExpressionParser recurses to past the binary
 // operators.
-constexpr int kUnaryLevel = 16;          // PrecedenceUnaryOperator: PointerToMember + 1
 constexpr int kArrowAndPeriodLevel = 17; // PrecedenceArrowAndPeriod
 // getCurrentPrecedence() of a token that is no operator.
 constexpr int kOperand = -1;
@@ -1129,7 +1118,6 @@ public:
         BreakPlan plan;
         if (done == npos)
             return plan; // no layout honours the rules: leave the line as it is
-        plan.cost = nodes[done].penalty;
         plan.state_limit = expanded >= BreakCost::kMaxStates;
         std::vector<int> line_column(s_.size(), -1);
         for (size_t id = done; id != npos; id = nodes[id].parent) {

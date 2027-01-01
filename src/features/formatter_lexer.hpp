@@ -105,11 +105,8 @@ public:
                 token.location().offset() < passthrough_end_)
                 continue;
 
-            if (disabled_) {
-                add_raw_until_token(token);
-            } else if (!add_table_row(token)) {
+            if (!add_table_row(token))
                 add_slang_token(token);
-            }
         }
         mark_attribute_instances();
         mark_vector_literal_digits();
@@ -238,7 +235,7 @@ private:
             for (size_t j = open; j < tokens_.size(); ++j) {
                 const auto& lex = tokens_[j].lex;
                 if (lex.is_directive || lex.is_whitespace_sensitive || lex.is_format_off_marker ||
-                    lex.is_format_on_marker || lex.is_disabled_region_body) {
+                    lex.is_disabled_region_body) {
                     plain = false;
                     break;
                 }
@@ -367,12 +364,10 @@ private:
     FormatMarkerRegex format_on_re_;
     TokenStream tokens_;
     size_t cursor_{0};
-    bool disabled_{false};
     bool in_table_{false};
     // in_table_row(): where its last scan stopped, and what it said.
     size_t table_scan_end_{0};
     bool table_scan_row_{false};
-    bool just_entered_disabled_region_{false};
     size_t passthrough_end_{0}; // end of a frozen multiline define block
     int line_{0};
     int col_{0};
@@ -415,7 +410,6 @@ private:
                    bool is_directive, bool whitespace_sensitive,
                    CommentLexemeKind comment_kind = CommentLexemeKind::None,
                    bool is_format_off_marker = false,
-                   bool is_format_on_marker = false,
                    bool is_disabled_region_body = false,
                    slang::syntax::SyntaxKind directive_kind = slang::syntax::SyntaxKind::Unknown) {
         Tok tok;
@@ -436,7 +430,6 @@ private:
             (kind == slang::parsing::TokenKind::MacroUsage && text.starts_with("`\\"));
         lex.comment_kind = comment_kind;
         lex.is_format_off_marker = is_format_off_marker;
-        lex.is_format_on_marker = is_format_on_marker;
         lex.is_disabled_region_body = is_disabled_region_body;
         tok.immutable.input_trivia.original_newlines_before = pending_newlines_;
         tok.immutable.input_trivia.starts_original_line = at_source_line_start();
@@ -459,32 +452,10 @@ private:
             if (raw.empty()) return;
         }
 
-        if (disabled_) {
-            size_t end = pos + raw.size();
-            consume_disabled_region_boundary_newline(end);
-            std::string_view raw_chunk(source_.data() + cursor_, end - cursor_);
-            const bool is_comment = trivia.kind == TV::LineComment || trivia.kind == TV::BlockComment;
-            const CommentLexemeKind comment_kind =
-                trivia.kind == TV::LineComment ? CommentLexemeKind::Line :
-                trivia.kind == TV::BlockComment ? CommentLexemeKind::Block :
-                CommentLexemeKind::None;
-            const bool format_on = is_comment && is_format_marker(raw, format_on_re_, opts_.format_on_comment_pattern);
-            if (!raw_chunk.empty())
-                add_token(TK::Unknown, raw_chunk, cursor_, false, true,
-                          comment_kind, false, format_on);
-            if (trivia.kind == TV::LineComment || trivia.kind == TV::BlockComment) {
-                if (format_on)
-                    disabled_ = false;
-            }
-            consume_text(raw_chunk, false);
-            return;
-        }
-
         consume_gap_to(pos);
 
         if (trivia.kind == TV::LineComment || trivia.kind == TV::BlockComment) {
             bool format_off = is_format_marker(raw, format_off_re_, opts_.format_off_comment_pattern);
-            bool format_on = is_format_marker(raw, format_on_re_, opts_.format_on_comment_pattern);
             const CommentLexemeKind comment_kind =
                 trivia.kind == TV::LineComment ? CommentLexemeKind::Line : CommentLexemeKind::Block;
             // A format-off marker keeps its original column, like the region
@@ -522,15 +493,12 @@ private:
             if (comment_kind == CommentLexemeKind::Line && !verbatim)
                 marker = marker.substr(0, marker.find_last_not_of(" \t") + 1);
             add_token(TK::Unknown, marker, marker_pos, false, verbatim, comment_kind,
-                      format_off && !trailing_off, false);
+                      format_off && !trailing_off);
             if (format_off) {
-                disabled_ = true;
-                just_entered_disabled_region_ = true;
                 consume_text(raw, true);
                 collect_disabled_region_body();
                 return;
             }
-            if (format_on) disabled_ = false;
             // The comment is its own token now, so its text is not leading
             // whitespace of the next one.  Counting the `\n` inside a block
             // comment there made `/* a\n b */ reg k;` report a line break
@@ -648,7 +616,7 @@ private:
                 line_end = source_.size();
             std::string_view marker_raw(source_.data() + pos, line_end - pos);
             add_token(slang::parsing::TokenKind::Directive, marker_raw, pos, true, false,
-                      CommentLexemeKind::None, false, false, false, marker);
+                      CommentLexemeKind::None, false, false, marker);
             consume_text(marker_raw, false);
             passthrough_end_ = line_end;
             return;
@@ -665,7 +633,7 @@ private:
                 std::string_view define_raw(source_.data() + pos, define_end - pos);
                 add_token(slang::parsing::TokenKind::Directive, define_raw, pos,
                           true, /*whitespace_sensitive=*/true,
-                          CommentLexemeKind::None, false, false, false,
+                          CommentLexemeKind::None, false, false,
                           token.directiveKind());
                 consume_text(define_raw, false);
                 passthrough_end_ = define_end;
@@ -694,7 +662,7 @@ private:
                 line_end = source_.size();
             std::string_view directive_raw(source_.data() + pos, line_end - pos);
             add_token(kind, directive_raw, pos, true, false,
-                      CommentLexemeKind::None, false, false, false,
+                      CommentLexemeKind::None, false, false,
                       token.directiveKind());
             consume_text(directive_raw, false);
             passthrough_end_ = line_end;
@@ -824,25 +792,6 @@ private:
         if (source_.compare(p, 2, "//") == 0)
             return line_end_after(p);
         return source_.compare(p, 2, "/*") == 0 ? block_comment_end_after(p + 2) : npos;
-    }
-
-    void add_raw_until_token(const slang::parsing::Token& token) {
-        std::string_view raw = token.rawText();
-        size_t pos = token.location().valid() ? token.location().offset() : find_from_cursor(raw);
-        size_t end = pos + raw.size();
-        if (end < cursor_)
-            return;
-        consume_disabled_region_boundary_newline(end);
-        std::string_view raw_chunk(source_.data() + cursor_, end - cursor_);
-        if (raw_chunk.empty())
-            return;
-        add_token(token.kind, raw_chunk, cursor_,
-                  token.kind == slang::parsing::TokenKind::Directive, true,
-                  CommentLexemeKind::None, false, false, false,
-                  token.kind == slang::parsing::TokenKind::Directive
-                      ? token.directiveKind()
-                      : slang::syntax::SyntaxKind::Unknown);
-        consume_text(raw_chunk, false);
     }
 
     bool is_escaped_in_string(size_t pos) const {
@@ -1113,40 +1062,23 @@ private:
     }
 
     void collect_disabled_region_body() {
-        consume_disabled_region_boundary_newline(source_.size());
+        // The line ending after the marker is the break WrapPass puts behind it, not a part
+        // of the region.
+        const auto rest = std::string_view(source_).substr(cursor_);
+        consume_text(rest.substr(0, rest.starts_with("\r\n") ? 2 : rest.starts_with('\n') ? 1 : 0),
+                     false);
         const size_t body_start = cursor_;
         const size_t body_end = find_format_on_region_end(body_start);
         if (body_end > body_start) {
             std::string_view raw_body(source_.data() + body_start, body_end - body_start);
             add_token(slang::parsing::TokenKind::Unknown, raw_body, body_start,
                       false, true, CommentLexemeKind::None,
-                      false, false, true);
+                      false, true);
             tokens_.back().lex.disabled_region_scope_keywords = unmatched_block_keywords(raw_body);
             tokens_.back().lex.hidden_directives = hidden_directives(raw_body);
             consume_text(raw_body, false);
         }
         passthrough_end_ = std::max(passthrough_end_, body_end);
-        disabled_ = false;
-        just_entered_disabled_region_ = false;
-    }
-
-    void consume_disabled_region_boundary_newline(size_t end) {
-        if (!just_entered_disabled_region_ || cursor_ >= end)
-            return;
-
-        // The format-off marker comment itself is still formatted normally and
-        // WrapPass emits the line break after that comment.  The disabled raw
-        // passthrough region starts immediately after the marker's source text,
-        // so the first physical line ending belongs to the marker/region
-        // boundary rather than to the raw disabled payload.  Consume exactly one
-        // such boundary newline here, at collection time, instead of teaching
-        // the renderer to inspect neighboring token semantics and delete bytes
-        // from immutable token text.
-        if (source_[cursor_] == '\r' && cursor_ + 1 < end && source_[cursor_ + 1] == '\n')
-            consume_text(std::string_view(source_).substr(cursor_, 2), false);
-        else if (source_[cursor_] == '\n')
-            consume_text(std::string_view(source_).substr(cursor_, 1), false);
-        just_entered_disabled_region_ = false;
     }
 };
 

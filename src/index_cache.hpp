@@ -255,7 +255,7 @@ public:
     ///
     /// For callers that already know the project because they were told it:
     /// `index-bench --cache-root`, and tests that build a tree without writing
-    /// a config into it.  Unlike ProjectRootResolver::set_forced_root(), no
+    /// a config into it.  No
     /// marker file is required — the caller naming a directory outright is the
     /// authority here, not a search.
     static std::shared_ptr<IndexCacheStorage> for_root(std::filesystem::path project_root);

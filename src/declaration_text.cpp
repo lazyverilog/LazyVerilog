@@ -81,7 +81,10 @@ std::string DeclarationTexts::type(names::DeclRef decl) {
 
 std::vector<std::string> DeclarationTexts::formals(names::DeclRef subroutine) {
     std::vector<std::string> result;
-    for (const auto formal : formals_of(project_, subroutine)) {
+    const auto formals = formals_of_(subroutine);
+    if (!formals)
+        return result;
+    for (const auto formal : *formals) {
         auto text = head(formal);
         if (!text.empty())
             text += ' ';
@@ -95,18 +98,23 @@ std::vector<std::string> DeclarationTexts::formals(names::DeclRef subroutine) {
     return result;
 }
 
-std::vector<names::DeclRef> formals_of(const names::Project& project, names::DeclRef decl) {
-    std::vector<names::DeclRef> result;
-    const auto inner = project.decl(decl).inner;
+std::optional<std::vector<names::DeclRef>> FormalsOf::operator()(names::DeclRef decl) {
+    const auto inner = project_.decl(decl).inner;
     if (inner == names::kNone ||
-        project.scope({decl.shard, inner}).kind != names::ScopeKind::Subroutine)
-        return result;
-    const auto& decls = project.graph(decl.shard).decls;
-    for (uint32_t i = 0; i < decls.size(); ++i)
-        if (decls[i].kind == names::DeclKind::Formal && decls[i].scope == inner)
-            result.push_back({decl.shard, i});
-    std::ranges::sort(result, {}, [&](names::DeclRef ref) { return project.decl(ref).place; });
-    return result;
+        project_.scope({decl.shard, inner}).kind != names::ScopeKind::Subroutine)
+        return std::nullopt;
+    const auto [file, unread] = files_.try_emplace(decl.shard);
+    if (unread) {
+        const auto& decls = project_.graph(decl.shard).decls;
+        for (uint32_t i = 0; i < decls.size(); ++i)
+            if (decls[i].kind == names::DeclKind::Formal)
+                file->second[decls[i].scope].push_back({decl.shard, i});
+        for (auto& [scope, formals] : file->second)
+            std::ranges::sort(formals, {},
+                              [&](names::DeclRef ref) { return project_.decl(ref).place; });
+    }
+    const auto found = file->second.find(inner);
+    return found == file->second.end() ? std::vector<names::DeclRef>{} : found->second;
 }
 
 std::string_view word_for(const names::Project& project, names::DeclRef ref) {

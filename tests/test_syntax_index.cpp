@@ -245,7 +245,7 @@ TEST_CASE("syntax_index: standalone class and typedef roots are indexed", "[inde
         REQUIRE(tree != nullptr);
 
         auto idx = SyntaxIndex::build(*tree);
-        CHECK(idx.class_by_name.contains("standalone_cfg"));
+        CHECK(std::ranges::count(idx.classes, "standalone_cfg", &ClassEntry::name) == 1);
     }
 
     {
@@ -311,8 +311,11 @@ endmodule
     const auto listed = [](const SyntaxIndex& index) {
         std::vector<std::string> all;
         for (const auto& v : index.values)
-            all.push_back(v.kind + " " + v.type + " " + v.parent_scope + "." + v.generate_label +
-                          "." + v.name + " = " + v.default_value);
+            all.push_back(v.kind + " " + v.type + " " + v.parent_scope + "." + v.name + " = " + v.default_value);
+        for (const auto& m : index.modules)
+            for (const auto& p : m.ports)
+                all.push_back(p.direction + " " + p.type + " " + m.name + "." + p.name + " = " +
+                              p.default_value);
         for (const auto& c : index.classes) {
             for (const auto& f : c.fields)
                 all.push_back("field " + f.type + " " + c.name + "." + f.name);
@@ -327,16 +330,14 @@ endmodule
     CHECK(listed(get_structural_index(*state)) == closed);
     CHECK(listed(get_dynamic_index(*state)) == closed);
     CHECK(closed == std::vector<std::string>{
-                        "localparam int unsigned ..TOP = 4'h3",
-                        "parameter type p..kind_t = logic [ `W-1 : 0]",
-                        "function int p..f = ",
-                        "parameter type m..data_t = logic",
-                        "parameter int m..N = 2 * `W",
-                        "port data_t [N - 1:0] [2] m..d = ",
-                        "task  m..t = ",
-                        "genvar genvar m..i = ",
-                        "variable logic [ `W - 1:0] [N] m.lane.acc = ",
-                        "net  m.lane.w = ",
+                        "localparam int unsigned .TOP = 4'h3",
+                        "parameter type p.kind_t = logic [ `W-1 : 0]",
+                        "function int p.f = ",
+                        "task  m.t = ",
+                        "variable logic [ `W - 1:0] [N] m.acc = ",
+                        "parameter type m.data_t = logic",
+                        "parameter int m.N = 2 * `W",
+                        "input data_t [N - 1:0] [2] m.d = ",
                         "field item [4] item.held",
                         "method  item.new",
                         "method bit [3:0] item.get",
@@ -398,12 +399,10 @@ TEST_CASE("syntax_index: package members get scoped-name lookup keys", "[index]"
     CHECK(idx.values[depth_it->second].kind == "localparam");
     CHECK(idx.values[depth_it->second].default_value == "WIDTH * 2");
 
-    const auto type_key = package_scoped_key("cpu_pkg", "byte_t");
-    auto type_it = idx.package_type_by_scoped_name.find(type_key);
-    REQUIRE(type_it != idx.package_type_by_scoped_name.end());
-    REQUIRE(type_it->second < idx.typedefs.size());
-    CHECK(idx.typedefs[type_it->second].name == "byte_t");
-    CHECK(idx.typedefs[type_it->second].resolved == "logic [7:0]");
+    REQUIRE(idx.typedefs.size() == 1);
+    CHECK(idx.typedefs[0].name == "byte_t");
+    CHECK(idx.typedefs[0].parent_scope == "cpu_pkg");
+    CHECK(idx.typedefs[0].resolved == "logic [7:0]");
 
     REQUIRE(idx.classes.size() == 1);
     CHECK(idx.classes[0].name == "packet_cfg");
@@ -427,11 +426,13 @@ TEST_CASE("syntax_index: module parameters carry default values", "[index]") {
         return nullptr;
     };
 
-    // Header #(...) parameter.
-    const auto* stages = find_value("top", "STAGES");
-    REQUIRE(stages != nullptr);
-    CHECK(stages->kind == "parameter");
-    CHECK(stages->default_value == "3");
+    // A header #(...) parameter is the module's, like a port, and no value.
+    const auto& top = idx.modules[idx.module_by_name.at("top")];
+    REQUIRE(top.ports.size() == 1);
+    CHECK(top.ports[0].name == "STAGES");
+    CHECK(top.ports[0].direction == "parameter");
+    CHECK(top.ports[0].default_value == "3");
+    CHECK(find_value("top", "STAGES") == nullptr);
 
     // Body parameter -- previously absent from the index entirely.
     const auto* local_depth = find_value("top", "LOCAL_DEPTH");
@@ -504,8 +505,12 @@ endpackage
     CHECK(exported("dup_v"));
     CHECK(exported("DUP_P"));
 
-    // The scoped maps must still resolve every member kind.
-    CHECK(idx.package_type_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_t")));
+    // Every member kind must still be found in its package.
+    REQUIRE(idx.typedefs.size() == 2);
+    CHECK(idx.typedefs[0].name == "dup_t");
+    CHECK(idx.typedefs[0].parent_scope == "dup_pkg");
+    CHECK(idx.typedefs[1].name == "dup_e");
+    CHECK(idx.typedefs[1].parent_scope == "dup_pkg");
     REQUIRE(idx.classes.size() == 1);
     CHECK(idx.classes[0].name == "dup_c");
     CHECK(idx.classes[0].parent_scope == "dup_pkg");
@@ -1235,7 +1240,7 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
     const auto before = edited.project_index_snapshot();
     const auto declares = [](const ProjectIndexSnapshot& snapshot, const std::string& name) {
         return std::ranges::any_of(snapshot.shards, [&](const auto& shard) {
-            return shard.index->class_by_name.contains(name);
+            return std::ranges::count(shard.index->classes, name, &ClassEntry::name) > 0;
         });
     };
     REQUIRE(declares(*before, "base_c"));

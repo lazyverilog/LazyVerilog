@@ -6,16 +6,12 @@
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
 #include <slang/parsing/LexerFacts.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/SourceManager.h>
-#include <map>
-#include <set>
 #include <tuple>
-#include <unordered_map>
 #include <unordered_set>
 
 using namespace slang;
@@ -80,43 +76,6 @@ MacroEntry macro_entry_from_define(SyntaxIndex& index, SourceFileIdResolver& res
     if (with_body)
         mac.body = macro_body_text(def);
     return mac;
-}
-
-void index_clocking_block(const ClockingDeclarationSyntax& block, SyntaxIndex& index,
-                          SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                          const std::string& scope) {
-    // `default clocking @(posedge clk);` has no name and nothing can address it.
-    if (block.blockName.valueText().empty())
-        return;
-    const auto push = [&](const slang::parsing::Token& name, std::string type, std::string kind,
-                          std::string parent) {
-        if (!resolver.wants_declaration(index, sm, name))
-            return;
-        auto [line, col] = token_pos_line1_col0(sm, name);
-        index.values.push_back(ValueEntry{.name = token_value_text(name),
-                                          .type = std::move(type),
-                                          .kind = std::move(kind),
-                                          .parent_scope = std::move(parent),
-                                          .file_id = resolver.for_declaration_token(index, sm, name),
-                                          .line = line,
-                                          .col = col});
-    };
-    push(block.blockName, "clocking", "clocking", scope);
-    const auto block_scope = scope + "." + token_value_text(block.blockName);
-    for (const auto* item_base : block.items) {
-        const auto* item = item_base ? item_base->as_if<ClockingItemSyntax>() : nullptr;
-        if (!item)
-            continue;
-        const auto& dir = *item->direction;
-        // `input`, `output`, `inout` or `input ... output ...`, as written.
-        std::string direction(dir.input.rawText());
-        if (dir.output)
-            direction += (direction.empty() ? "" : " ") + std::string(dir.output.rawText());
-        for (const auto* decl : item->decls) {
-            if (decl)
-                push(decl->name, direction, "clockvar", block_scope);
-        }
-    }
 }
 
 void index_instances(const HierarchyInstantiationSyntax& hierarchy, SyntaxIndex& index,
@@ -785,19 +744,6 @@ std::string render_declaration_value_text(const slang::SourceManager& sm,
                                           : render_syntax_node_text(sm, node);
 }
 
-std::string base_class_lookup_name(std::string_view base_class) {
-    auto name = base_class.substr(0, base_class.find('#'));
-    if (const auto scope = name.rfind("::"); scope != std::string_view::npos)
-        name = name.substr(scope + 2);
-    return trim_copy(std::string(name));
-}
-
-bool is_module_value_kind(std::string_view kind) {
-    return kind == "variable" || kind == "net" || kind == "parameter" || kind == "localparam" ||
-           kind == "port" || kind == "genvar";
-}
-
-
 std::string simple_identifier_from_expr(const slang::syntax::ExpressionSyntax* expr) {
     if (!expr)
         return {};
@@ -814,43 +760,6 @@ std::string simple_identifier_from_expr(const slang::syntax::PropertyExprSyntax*
             return simple_identifier_from_expr(seq->expr);
     }
     return {};
-}
-
-std::string base_type_identifier(std::string_view type) {
-    const auto trim = [](std::string_view text) {
-        while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())))
-            text.remove_prefix(1);
-        while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
-            text.remove_suffix(1);
-        return text;
-    };
-
-    // A parameter override is dropped first: `virtual bus_if #(.W_ADDR(8))`
-    // carries a dot inside it, which would otherwise read as a modport suffix.
-    if (const auto hash = type.find('#'); hash != std::string_view::npos)
-        type = type.substr(0, hash);
-    type = trim(type);
-
-    // `virtual bus_if` / `virtual interface bus_if`: the keywords belong to the
-    // handle, not to the type it points at.
-    for (const std::string_view keyword : {"virtual", "interface"}) {
-        if (type.size() > keyword.size() && type.compare(0, keyword.size(), keyword) == 0 &&
-            std::isspace(static_cast<unsigned char>(type[keyword.size()]))) {
-            type.remove_prefix(keyword.size());
-            type = trim(type);
-        }
-    }
-
-    // A package qualifier has to go before the leading-identifier scan, which
-    // would otherwise stop at the package name.
-    if (const auto scope = type.rfind("::"); scope != std::string_view::npos)
-        type = type.substr(scope + 2);
-    type = trim(type);
-
-    size_t end = 0;
-    while (end < type.size() && syntax_fragment_edge_is_wordlike(type[end]))
-        ++end;
-    return std::string(type.substr(0, end));
 }
 
 std::vector<std::string> collect_include_dependency_uris(const slang::SourceManager& sm,

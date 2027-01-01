@@ -3,10 +3,7 @@
 #include "slang_source_manager.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
-#include <filesystem>
 #include <functional>
-#include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -21,7 +18,6 @@ namespace slang {
 class SourceManager;
 namespace syntax {
 class ClassDeclarationSyntax;
-class ClockingDeclarationSyntax;
 class DefineDirectiveSyntax;
 class ExpressionSyntax;
 class MacroUsageSyntax;
@@ -284,17 +280,6 @@ MacroEntry macro_entry_from_define(SyntaxIndex& index, SourceFileIdResolver& res
                                    const slang::syntax::DefineDirectiveSyntax& def,
                                    bool with_body = true);
 
-/// Index a named clocking block declared in @p scope (an interface or module).
-///
-/// The block becomes `ValueEntry{kind="clocking", parent_scope=scope}`, so
-/// `vif.drv_cb` resolves like any other interface member, and each clockvar
-/// becomes `ValueEntry{kind="clockvar", type=<direction>,
-/// parent_scope="<scope>.<block>"}` for `vif.drv_cb.ready`.  Shared so the
-/// closed-file shard and the open-buffer index record identical entries.
-void index_clocking_block(const slang::syntax::ClockingDeclarationSyntax& block, SyntaxIndex& index,
-                          SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                          const std::string& scope);
-
 /// Adds the instances of @p hierarchy, a statement of @p parent_module, to
 /// `SyntaxIndex::instances`.
 void index_instances(const slang::syntax::HierarchyInstantiationSyntax& hierarchy,
@@ -320,26 +305,6 @@ subroutine_formals(const slang::syntax::FunctionPrototypeSyntax& proto);
 /// The same for the index: each with the direction it has or takes over.
 std::vector<FormalEntry>
 formal_entries(const slang::syntax::FunctionPrototypeSyntax& proto);
-
-/// Reduce a verbatim `extends` clause to the bare class name used as the
-/// `ClassEntry` key.  The clause is stored as written, so it may carry a
-/// package qualifier and parameter overrides (`extends cfg_pkg::base_cfg #(8)`)
-/// that no index is keyed by.
-std::string base_class_lookup_name(std::string_view base_class);
-
-bool is_module_value_kind(std::string_view kind);
-
-/// Bare type identifier a declared-type text names, e.g.
-///
-///   `virtual bus_if #(.W_ADDR(8))`  -> `bus_if`
-///   `virtual interface axi_if`      -> `axi_if`
-///   `AXI_BUS.Slave`                 -> `AXI_BUS`
-///   `cfg_pkg::base_cfg #(8)`        -> `base_cfg`
-///   `logic [7:0]`                   -> `logic`
-///
-/// The leading component, so a modport suffix does not win over the interface
-/// name.
-std::string base_type_identifier(std::string_view type);
 
 /// Return the plain identifier name represented by a syntax expression, or an
 /// empty string if the expression is more complex than a single identifier.

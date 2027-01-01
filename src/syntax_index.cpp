@@ -6,7 +6,6 @@
 #include "string_utils.hpp"
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -34,8 +33,7 @@ static bool index_macro_has_user_source_location(const slang::SourceManager& sm,
     return name && name.location().valid() && sm.isFileLoc(name.location());
 }
 
-/// Declarations directly inside a *named* generate block, recorded with the
-/// block label so `u_dut.g_lane[0].acc` can name them from another file.
+/// Declarations directly inside a *named* generate block, for the outline.
 ///
 /// Deliberately a member walk rather than a tree visitor: it descends into
 /// generate constructs and nothing else, so a module without them pays one
@@ -44,62 +42,47 @@ static void index_generate_block_declarations(const MemberSyntax& member, Syntax
                                               SourceFileIdResolver& resolver,
                                               const slang::SourceManager& sm,
                                               const std::string& module_name,
-                                              const std::string& label) {
-    const auto record = [&](const DataTypeSyntax& type,
-                            const SeparatedSyntaxList<DeclaratorSyntax>& declarators,
-                            std::string_view kind) {
-        if (label.empty())
+                                              bool named) {
+    const auto recurse = [&](const MemberSyntax& child, bool in_named) {
+        index_generate_block_declarations(child, index, resolver, sm, module_name, in_named);
+    };
+
+    if (const auto* data = member.as_if<DataDeclarationSyntax>()) {
+        if (!named)
             return;
-        const auto type_text = render_declaration_type_text(sm, type);
-        for (const auto* decl : declarators) {
+        const auto type_text = render_declaration_type_text(sm, *data->type);
+        for (const auto* decl : data->declarators) {
             if (!decl)
                 continue;
             auto [vl, vc] = token_pos_line1_col0(sm, decl->name);
             index.values.push_back(ValueEntry{
                 .name = token_value_text(decl->name),
                 .type = with_declarator_dimensions(sm, type_text, *decl),
-                .kind = std::string(kind),
+                .kind = "variable",
                 .parent_scope = module_name,
-                .generate_label = label,
                 .file_id = resolver.for_declaration_token(index, sm, decl->name),
                 .line = vl,
                 .col = vc,
             });
         }
-    };
-
-    const auto recurse = [&](const MemberSyntax& child, const std::string& child_label) {
-        index_generate_block_declarations(child, index, resolver, sm, module_name, child_label);
-    };
-
-    if (const auto* data = member.as_if<DataDeclarationSyntax>()) {
-        record(*data->type, data->declarators, "variable");
-    } else if (const auto* net = member.as_if<NetDeclarationSyntax>()) {
-        record(*net->type, net->declarators, "net");
     } else if (const auto* region = member.as_if<GenerateRegionSyntax>()) {
         for (const auto* child : region->members)
             if (child)
-                recurse(*child, label);
+                recurse(*child, named);
     } else if (const auto* block = member.as_if<GenerateBlockSyntax>()) {
-        const auto* name_clause = block->beginName ? block->beginName : block->endName;
-        std::string block_label = name_clause ? std::string(name_clause->name.valueText())
-                                              : std::string{};
-        if (block_label.empty() && block->label)
-            block_label = std::string(block->label->name.valueText());
-        if (block_label.empty())
-            block_label = label;
+        const bool has_name = block->beginName || block->endName || block->label;
         for (const auto* child : block->members)
             if (child)
-                recurse(*child, block_label);
+                recurse(*child, named || has_name);
     } else if (const auto* loop = member.as_if<LoopGenerateSyntax>()) {
         if (loop->block)
-            recurse(*loop->block, label);
+            recurse(*loop->block, named);
     } else if (const auto* cond = member.as_if<IfGenerateSyntax>()) {
         if (cond->block)
-            recurse(*cond->block, label);
+            recurse(*cond->block, named);
         if (cond->elseClause) {
             if (const auto* arm = cond->elseClause->clause->as_if<MemberSyntax>())
-                recurse(*arm, label);
+                recurse(*arm, named);
         }
     } else if (const auto* sel = member.as_if<CaseGenerateSyntax>()) {
         for (const auto* item : sel->items) {
@@ -109,7 +92,7 @@ static void index_generate_block_declarations(const MemberSyntax& member, Syntax
             else if (const auto* def = item->as_if<DefaultCaseItemSyntax>())
                 body = def->clause;
             if (const auto* arm = body ? body->as_if<MemberSyntax>() : nullptr)
-                recurse(*arm, label);
+                recurse(*arm, named);
         }
     }
 }
@@ -251,7 +234,7 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
 
 static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& index,
                             SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                            std::string parent_scope, bool scoped_lookup);
+                            std::string parent_scope);
 
 // `parameter type foo_t = logic [7:0]` parses as TypeParameterDeclarationSyntax,
 // a sibling of ParameterDeclarationSyntax under ParameterDeclarationBaseSyntax.
@@ -264,8 +247,7 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
 // whether it is filling a PortEntry or a ValueEntry.
 static void add_type_parameter_typedef(const TypeAssignmentSyntax& decl, SyntaxIndex& index,
                                        SourceFileIdResolver& resolver,
-                                       const slang::SourceManager& sm, std::string parent_scope,
-                                       bool scoped_lookup) {
+                                       const slang::SourceManager& sm, std::string parent_scope) {
     TypedefEntry entry;
     entry.name = token_value_text(decl.name);
     if (entry.name.empty())
@@ -278,9 +260,6 @@ static void add_type_parameter_typedef(const TypeAssignmentSyntax& decl, SyntaxI
     if (decl.assignment)
         entry.resolved = render_declaration_type_text(sm, *decl.assignment->type);
 
-    if (scoped_lookup && !entry.parent_scope.empty())
-        index.package_type_by_scoped_name.try_emplace(
-            package_scoped_key(entry.parent_scope, entry.name), index.typedefs.size());
     index.typedefs.push_back(std::move(entry));
 }
 
@@ -302,7 +281,6 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
 
     // Extract parameter ports from #( ... )
     if (module.header->parameters) {
-        const bool header_scoped_lookup = index.package_names.count(entry.name) > 0;
         std::string direction = "parameter";
         for (const auto* param_base : module.header->parameters->declarations) {
             if (!param_base)
@@ -314,8 +292,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                         continue;
                     add_port(entry.ports, index, resolver, sm, decl->name, direction, "type", "type",
                              {}, type_parameter_default(*decl, sm));
-                    add_type_parameter_typedef(*decl, index, resolver, sm, entry.name,
-                                               header_scoped_lookup);
+                    add_type_parameter_typedef(*decl, index, resolver, sm, entry.name);
                 }
                 continue;
             }
@@ -363,20 +340,6 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
     for (size_t i = 0; i < entry.ports.size(); ++i)
         entry.port_by_name.try_emplace(entry.ports[i].name, i);
 
-    for (const auto& p : entry.ports) {
-        const bool is_parameter = p.is_parameter();
-        index.values.push_back(ValueEntry{
-            .name = p.name,
-            .type = p.type,
-            .kind = is_parameter ? p.direction : std::string("port"),
-            .parent_scope = entry.name,
-            .default_value = is_parameter ? p.default_value : std::string{},
-            .file_id = p.file_id,
-            .line = p.line,
-            .col = p.col,
-        });
-    }
-
     // Module-level data and function members, which `vif.valid` reaches: one pass
     // over the members, no tree walk.
     // Packages reach this loop through process_package(), which registers the
@@ -418,24 +381,6 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                     .col = vc,
                 });
             }
-        } else if (const auto* gv = member->as_if<GenvarDeclarationSyntax>()) {
-            for (const auto* ident : gv->identifiers) {
-                if (!ident || !resolver.wants_declaration(index, sm, ident->identifier))
-                    continue;
-                auto [gl, gc] = token_pos_line1_col0(sm, ident->identifier);
-                note_package_member(token_value_text(ident->identifier));
-                index.values.push_back(ValueEntry{
-                    .name = token_value_text(ident->identifier),
-                    .type = "genvar",
-                    .kind = "genvar",
-                    .parent_scope = entry.name,
-                    .file_id = resolver.for_declaration_token(index, sm, ident->identifier),
-                    .line = gl,
-                    .col = gc,
-                });
-            }
-        } else if (const auto* clocking = member->as_if<ClockingDeclarationSyntax>()) {
-            index_clocking_block(*clocking, index, resolver, sm, entry.name);
         } else if (const auto* proto_ptr = member_subroutine_prototype(*member)) {
             const auto& proto = *proto_ptr;
             const auto* id_name = proto.name->as_if<IdentifierNameSyntax>();
@@ -481,7 +426,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
                         .line = vl,
                         .col = vc,
                     });
-                    add_type_parameter_typedef(*decl, index, resolver, sm, entry.name, in_package);
+                    add_type_parameter_typedef(*decl, index, resolver, sm, entry.name);
                 }
             } else if (const auto* param = ps->parameter->as_if<ParameterDeclarationSyntax>()) {
                 // Rendered on the first declarator that is actually kept: a
@@ -522,7 +467,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
         } else if (const auto* td = member->as_if<TypedefDeclarationSyntax>()) {
             // Store module-scoped typedefs, including struct/union fields, so
             // hover and completion can tell what `obj.field` is.
-            process_typedef(*td, index, resolver, sm, entry.name, in_package);
+            process_typedef(*td, index, resolver, sm, entry.name);
         }
     }
 
@@ -531,7 +476,8 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
     // no other file can name; the file itself asks its tree.
     for (const auto* member : module.members) {
         if (member)
-            index_generate_block_declarations(*member, index, resolver, sm, entry.name, {});
+            index_generate_block_declarations(*member, index, resolver, sm, entry.name,
+                                              /*named=*/false);
     }
 
     index.module_by_name.try_emplace(entry.name, index.modules.size());
@@ -550,9 +496,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
     auto [line, col] = token_pos_line1_col0(sm, cls.name);
     entry.line = line;
     entry.col = col;
-
-    if (cls.extendsClause)
-        entry.base_class = render_declaration_type_text(sm, *cls.extendsClause->baseName);
 
     // A class declared inside another class body is a member of it and is
     // reached as `outer::inner`.  Collected before the member loop so the outer
@@ -576,7 +519,7 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
             // of that class, reached as `my_item::type_id`.  Indexing only the
             // data declarators hides every such type from closed-file lookup.
             if (const auto* nested = prop->declaration->as_if<TypedefDeclarationSyntax>()) {
-                process_typedef(*nested, index, resolver, sm, entry.name, /*scoped_lookup=*/true);
+                process_typedef(*nested, index, resolver, sm, entry.name);
             } else if (const auto* data = prop->declaration->as_if<DataDeclarationSyntax>()) {
                 const std::string type_text = render_declaration_type_text(sm, *data->type);
                 for (const auto* decl : data->declarators) {
@@ -639,7 +582,6 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
         }
     }
 
-    index.class_by_name.try_emplace(entry.name, index.classes.size());
     const std::string own_name = entry.name;
     index.classes.push_back(std::move(entry));
 
@@ -649,7 +591,7 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
 
 static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& index,
                              SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                             std::string parent_scope = {}, bool scoped_lookup = false) {
+                             std::string parent_scope = {}) {
     TypedefEntry entry;
     entry.name = token_value_text(td.name);
     entry.parent_scope = std::move(parent_scope);
@@ -698,15 +640,6 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
         entry.resolved = render_declaration_type_text(sm, *td.type);
     }
 
-    // Any `::`-addressable owner, not just a package: a class-scoped `type_id`
-    // is spelled once per class, so keying only by bare name would let the
-    // first one seen win and drop every other class's copy at merge time.  A
-    // module scope is deliberately excluded — nothing can name `mod::t`, so the
-    // entry would never be looked up, and a shared header of N typedefs
-    // included by M modules would add N*M unreachable keys to the project.
-    if (scoped_lookup && !entry.parent_scope.empty())
-        index.package_type_by_scoped_name.try_emplace(
-            package_scoped_key(entry.parent_scope, entry.name), index.typedefs.size());
     index.typedefs.push_back(std::move(entry));
 }
 
@@ -813,7 +746,7 @@ static void process_member(const MemberSyntax& member, SyntaxIndex& index,
                     .line = vl,
                     .col = vc,
                 });
-                add_type_parameter_typedef(*decl, index, resolver, sm, {}, false);
+                add_type_parameter_typedef(*decl, index, resolver, sm, {});
             }
             return;
         }
@@ -1054,16 +987,9 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
             field.file_id = map_id(slot, field.file_id);
         for (auto& method : copy.methods)
             method.file_id = map_id(slot, method.file_id);
-        shard.class_by_name.try_emplace(copy.name, shard.classes.size());
         shard.classes.push_back(std::move(copy));
     }
 
-    // Old index -> new index, so the package-scoped lookup maps can be carried
-    // over by remapping rather than re-deriving: the conditions that built them
-    // saw the whole tree, and a shard on its own cannot tell that the type it
-    // holds sits inside a package declared in another file.
-    std::vector<size_t> typedef_slot(typedefs.size(), kNoSlot);
-    std::vector<size_t> new_typedef_index(typedefs.size(), 0);
     for (size_t i = 0; i < typedefs.size(); ++i) {
         const auto slot = slot_of(typedefs[i].file_id);
         if (slot == kNoSlot)
@@ -1075,11 +1001,13 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
             member.file_id = map_id(slot, member.file_id);
         for (auto& field : copy.fields)
             field.file_id = map_id(slot, field.file_id);
-        typedef_slot[i] = slot;
-        new_typedef_index[i] = shard.typedefs.size();
         shard.typedefs.push_back(std::move(copy));
     }
 
+    // Old index -> new index, so the package-scoped lookup map can be carried
+    // over by remapping rather than re-deriving: the conditions that built them
+    // saw the whole tree, and a shard on its own cannot tell that the value it
+    // holds sits inside a package declared in another file.
     std::vector<size_t> value_slot(values.size(), kNoSlot);
     std::vector<size_t> new_value_index(values.size(), 0);
     for (size_t i = 0; i < values.size(); ++i) {
@@ -1094,20 +1022,10 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         shard.values.push_back(std::move(copy));
     }
 
-    auto carry_scoped = [&](const std::unordered_map<std::string, size_t>& source_map,
-                            const std::vector<size_t>& slots,
-                            const std::vector<size_t>& new_indexes,
-                            std::unordered_map<std::string, size_t> SyntaxIndex::*target) {
-        for (const auto& [key, old_index] : source_map) {
-            if (old_index >= slots.size() || slots[old_index] == kNoSlot)
-                continue;
-            (shards[slots[old_index]].*target).emplace(key, new_indexes[old_index]);
-        }
-    };
-    carry_scoped(package_type_by_scoped_name, typedef_slot, new_typedef_index,
-                 &SyntaxIndex::package_type_by_scoped_name);
-    carry_scoped(package_value_by_scoped_name, value_slot, new_value_index,
-                 &SyntaxIndex::package_value_by_scoped_name);
+    for (const auto& [key, old_index] : package_value_by_scoped_name)
+        if (old_index < value_slot.size() && value_slot[old_index] != kNoSlot)
+            shards[value_slot[old_index]].package_value_by_scoped_name.emplace(
+                key, new_value_index[old_index]);
 
     for (const auto& macro : macros) {
         const auto slot = slot_of(macro.file_id);

@@ -123,12 +123,3 @@ std::optional<ProjectInfo> ProjectParseInputs::project_info_for(const fs::path& 
 const ParseInputs& ProjectParseInputs::for_uri(std::string_view uri) const {
     return for_path(fs::path(path_from_file_uri(std::string(uri))));
 }
-
-std::vector<const ParseInputs*> ProjectParseInputs::all() const {
-    std::vector<const ParseInputs*> result;
-    result.reserve(by_root_.size() + 1);
-    result.push_back(&defaults_);
-    for (const auto& [root, inputs] : by_root_)
-        result.push_back(inputs.get());
-    return result;
-}

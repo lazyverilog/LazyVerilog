@@ -579,13 +579,13 @@ inline int rendered_width(const TokenStream& tokens, size_t first, size_t end) {
     return w;
 }
 
-// A format-on marker, a format-off marker and the frozen body between them
-// are rendered verbatim and each ends its line.  They carry no wrap flags, so
+// A format-off marker and the frozen body behind it, which ends with the format-on
+// marker, are rendered verbatim and each ends its line.  They carry no wrap flags, so
 // a walk back to "the start of this line" has to stop at them explicitly, or
 // the first statement after a disabled region is measured -- and indented --
 // from inside that region.
 inline bool ends_verbatim_line(const Tok& t) {
-    return t.lex.is_format_on_marker || t.lex.is_format_off_marker || t.lex.is_disabled_region_body;
+    return t.lex.is_format_off_marker || t.lex.is_disabled_region_body;
 }
 
 // The blank a delimiter at `delim` cannot do without: 1 right after an escaped
@@ -5764,18 +5764,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // declarations (or vice versa).  Check it before the generic
     // call-like rule below; wrapped and unwrapped declarations both
     // pass through this spacing pass.
-    // An empty port list (`sub u0 ();`) is no list to WrapPass, so it
-    // is recognised by its shape here.
-    const bool empty_instance_ports =
-        kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.matching_token != npos &&
-        layout_next(tokens, i + 1, tokens.size()) == t.immutable.syntax.matching_token &&
-        t.immutable.syntax.bracket == BracketKind::InstancePorts;
-    // WrapPass measures this gap before it has decided the port list, so the
-    // instance's shape decides, as for an empty one.
-    const bool instance_ports =
-        kind_is(t, TK::OpenParenthesis) &&
-        (t.mutable_.wrap.list_kind == WrapListKind::InstancePorts ||
-         t.immutable.syntax.bracket == BracketKind::InstancePorts);
+    const bool instance_ports = kind_is(t, TK::OpenParenthesis) &&
+                                t.immutable.syntax.bracket == BracketKind::InstancePorts;
     // A function's or task's formals -- a sequence's or property's take the
     // call spacing below.
     if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::SubroutineFormals &&
@@ -5800,8 +5790,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             spaces = opts.function_call.space_before_paren ? 1 : 0;
         // `u_arr[3:0](...)` -- an instance array's connections space
         // like the plain instance's `u_one(...)`.
-        else if (instance_ports || t.immutable.syntax.bracket == BracketKind::GateTerminals ||
-                 empty_instance_ports)
+        else if (instance_ports || t.immutable.syntax.bracket == BracketKind::GateTerminals)
             spaces = opts.function_call.space_before_paren ? 1 : 0;
     }
     // `rand join (0.5) a b` -- the lexer hands a production's `join`
@@ -5809,8 +5798,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(t, TK::OpenParenthesis) && L.immutable.syntax.role == TokenRole::RandJoin)
         spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && opts.instance.align &&
-        (instance_ports || t.immutable.syntax.bracket == BracketKind::GateTerminals ||
-         empty_instance_ports))
+        (instance_ports || t.immutable.syntax.bracket == BracketKind::GateTerminals))
         spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && t.mutable_.wrap.list_kind == WrapListKind::ModportBody)
         spaces = 1;

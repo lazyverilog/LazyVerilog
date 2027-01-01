@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <compare>
 #include <functional>
-#include <iterator>
 #include <optional>
 #include <span>
 #include <memory>
@@ -205,7 +204,6 @@ struct MethodEntry {
 struct ClassEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
-    std::string base_class; // empty if no extends clause
     std::string parent_scope; // package/class scope when known
     std::vector<FieldEntry> fields;
     std::vector<MethodEntry> methods;
@@ -256,13 +254,8 @@ struct FormalEntry {
 struct ValueEntry {
     std::string name;
     std::string type;
-    std::string kind; // variable/net/function/task/parameter/localparam/port
+    std::string kind; // variable/function/task/parameter/localparam; a port is ModuleEntry's
     std::string parent_scope; // module/interface/package/class name when known
-    // Label of the named generate block this declaration sits directly inside,
-    // empty otherwise.  `g_lane[0].acc` addresses the block, so a file that
-    // only instantiates the module still has to name the right `acc`; the
-    // identity for those is `module_signal::<parent_scope>.<generate_label>`.
-    std::string generate_label;
     // Initializer text for parameter/localparam kinds (empty for other kinds).
     // Mirrors PortEntry::default_value so hover can render `int = 8`.
     std::string default_value;
@@ -353,7 +346,6 @@ struct SyntaxIndex {
 
     // Classes
     std::vector<ClassEntry> classes;
-    std::unordered_map<std::string, size_t> class_by_name;
 
     // Typedefs (including enum typedefs with their members)
     std::vector<TypedefEntry> typedefs;
@@ -367,10 +359,9 @@ struct SyntaxIndex {
     // scope/type facts for common RTL editing.
     std::vector<ValueEntry> values;
 
-    // Package-scoped lookup for qualified names (`pkg::WIDTH`, `pkg::byte_t`).
-    // Keyed by package_scoped_key(); values are indices into `values` / `typedefs`.
+    // Package-scoped lookup for qualified names (`pkg::WIDTH`), keyed by
+    // package_scoped_key(), into `values`.
     std::unordered_map<std::string, size_t> package_value_by_scoped_name;
-    std::unordered_map<std::string, size_t> package_type_by_scoped_name;
 
     std::vector<MacroReference> macro_references;
 

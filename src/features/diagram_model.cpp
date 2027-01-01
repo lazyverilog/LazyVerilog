@@ -2780,8 +2780,7 @@ private:
             for (size_t i = 0; i < terminals.size(); ++i) {
                 if (!terminals[i])
                     continue;
-                const bool pull = type == "pullup" || type == "pulldown";
-                const bool drives = type == "buf" || type == "not" ? i + 1 < terminals.size() || pull
+                const bool drives = type == "buf" || type == "not" ? i + 1 < terminals.size()
                                                                    : i == 0 || (passes && i == 1);
                 if (drives)
                     reader.write(*terminals[i]);

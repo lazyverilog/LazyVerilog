@@ -2,8 +2,6 @@
 #include "../syntax_index_shared.hpp"
 #include "../string_utils.hpp"
 #include <algorithm>
-#include <array>
-#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <sstream>

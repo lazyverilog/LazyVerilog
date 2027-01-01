@@ -4,12 +4,27 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 struct DocumentState;
+
+/// The formals of the subroutines of a project.
+class FormalsOf {
+  public:
+    explicit FormalsOf(const names::Project& project) : project_(project) {}
+    /// Of @p decl in their order; nothing when it is something else.
+    std::optional<std::vector<names::DeclRef>> operator()(names::DeclRef decl);
+
+  private:
+    const names::Project& project_;
+    /// By scope, of each file asked for.
+    std::map<uint32_t, std::unordered_map<names::Id, std::vector<names::DeclRef>>> files_;
+};
 
 /// How the source writes what declares a name, for hover, signature help and completion.
 /// Each part is read from the file at the place the name graph has for it (names::Text), so
@@ -19,7 +34,7 @@ class DeclarationTexts {
     /// @p open: the files read from their buffer; the others are read from disk, once.
     DeclarationTexts(const names::Project& project,
                      std::span<const std::shared_ptr<const DocumentState>> open)
-        : project_(project), open_(open) {}
+        : project_(project), open_(open), formals_of_(project) {}
 
     /// `input logic [3:0]` of `input logic [3:0] a [2] = 1`.
     std::string head(names::DeclRef decl) { return part(decl, &names::Decl::head); }
@@ -42,11 +57,9 @@ class DeclarationTexts {
 
     const names::Project& project_;
     std::span<const std::shared_ptr<const DocumentState>> open_;
+    FormalsOf formals_of_;
     std::map<std::string, File, std::less<>> files_;
 };
-
-/// The formals of the subroutine @p decl in their order; empty of anything else.
-std::vector<names::DeclRef> formals_of(const names::Project& project, names::DeclRef decl);
 
 /// What hover calls @p decl: `port`, `net`, `localparam`.
 std::string_view word_for(const names::Project& project, names::DeclRef decl);

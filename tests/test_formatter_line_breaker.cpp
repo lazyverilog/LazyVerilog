@@ -179,17 +179,17 @@ TEST_CASE("line breaker: clang-format precedence penalties", "[formatter][line-b
     CHECK(penalty_at("assign x = y;", "=") == svfmt::BreakCost::kAssignment);
 
     // SV-only operators map to the level of the clang token they merge onto.
-    CHECK(svfmt::binary_precedence(svfmt::TK::TripleEquals) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::ExclamationDoubleEquals) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::DoubleEqualsQuestion) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::ExclamationEqualsQuestion) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::DoubleStar) == 14);
-    CHECK(svfmt::binary_precedence(svfmt::TK::TripleLeftShift) == 12);
-    CHECK(svfmt::binary_precedence(svfmt::TK::MinusArrow) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::LessThanMinusArrow) == 9);
-    CHECK(svfmt::binary_precedence(svfmt::TK::InsideKeyword) == 10);
-    CHECK(svfmt::binary_precedence(svfmt::TK::DistKeyword) == 10);
-    CHECK(svfmt::binary_precedence(svfmt::TK::Identifier) == 0);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::TripleEquals) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::ExclamationDoubleEquals) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::DoubleEqualsQuestion) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::ExclamationEqualsQuestion) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::DoubleStar) == 14);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::TripleLeftShift) == 12);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::MinusArrow) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::LessThanMinusArrow) == 9);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::InsideKeyword) == 10);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::DistKeyword) == 10);
+    CHECK(svfmt::line_breaker_detail::precedence_of(svfmt::TK::Identifier) == 0);
 
     // Context: a case-item colon is no ternary, `<=` assigns at statement level.
     CHECK(penalty_at("q <= d;", "<=") == svfmt::BreakCost::kAssignment);

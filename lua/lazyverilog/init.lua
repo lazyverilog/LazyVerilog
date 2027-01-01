@@ -36,38 +36,6 @@ local _rtltree = {
 -- Forward declaration so M.setup() can reference it before the definition below.
 local _rtltree_sync
 
---- Show a floating window listing file:line locations that rename could not resolve.
-local function _show_rename_unresolved(locations)
-	local lines = { "Rename applied. Unresolved locations (manual update needed):", "" }
-	for _, loc in ipairs(locations) do
-		table.insert(lines, "  " .. loc)
-	end
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].modifiable = false
-	local max_w = 0
-	for _, l in ipairs(lines) do max_w = math.max(max_w, #l) end
-	local width      = math.min(math.max(max_w + 4, 50), vim.o.columns - 10)
-	local height     = math.min(#lines, math.floor(vim.o.lines * 0.4))
-	local row        = math.floor((vim.o.lines - height) / 2)
-	local col        = math.floor((vim.o.columns - width) / 2)
-	local win        = vim.api.nvim_open_win(buf, true, {
-		relative  = "editor",
-		row       = row,
-		col       = col,
-		width     = width,
-		height    = height,
-		style     = "minimal",
-		border    = "rounded",
-		title     = " Rename: Unresolved ",
-		title_pos = "center",
-	})
-	vim.wo[win].wrap = false
-	vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, silent = true })
-	vim.keymap.set("n", "<Esc>", "<cmd>close<cr>", { buffer = buf, silent = true })
-end
-
 --- Show AutoFF preview floating window. On [y], calls apply_cmd with apply_args.
 local function _autoff_show_preview(title, pairs, client, bufnr, apply_cmd, apply_args)
 	local lines = { title, "" }
@@ -423,18 +391,8 @@ function M.setup(user_config)
 		M.format(opts.range > 0 and "v" or "n", opts.line1, opts.line2)
 	end, { range = true })
 
-	-- Register server→client notification for partial renames.
-	vim.lsp.handlers["lazyverilog/renameUnresolved"] = function(err, result, _ctx, _config)
-		if err or not result or not result.locations or #result.locations == 0 then return end
-		vim.schedule(function() _show_rename_unresolved(result.locations) end)
-	end
-
-	-- AutoFF: intercept code-action commands client-side to show the floating
-	-- confirmation preview.  Some server versions/code paths return the preview
-	-- command directly (`lazyverilog.autoffPreview`), while older/local wrappers may
-	-- use the shorter client-only command (`lazyverilog.autoff`).  Register both so
-	-- Neovim does not fall back to a plain workspace/executeCommand request that
-	-- returns preview JSON without displaying the confirmation window.
+	-- AutoFF: the server's code actions carry the preview commands.  Run them
+	-- here, to show the confirmation window instead of dropping the preview.
 	local function handle_autoff_preview_command(cmd, ctx)
 		local uri  = cmd.arguments and cmd.arguments[1]
 		local line = cmd.arguments and cmd.arguments[2]
@@ -446,7 +404,6 @@ function M.setup(user_config)
 		)
 	end
 
-	vim.lsp.commands["lazyverilog.autoff"] = handle_autoff_preview_command
 	vim.lsp.commands["lazyverilog.autoffPreview"] = handle_autoff_preview_command
 
 	local function handle_autoff_all_preview_command(cmd, ctx)
@@ -459,7 +416,6 @@ function M.setup(user_config)
 		)
 	end
 
-	vim.lsp.commands["lazyverilog.autoffAll"] = handle_autoff_all_preview_command
 	vim.lsp.commands["lazyverilog.autoffAllPreview"] = handle_autoff_all_preview_command
 
 	-- "Register FOO as ... in lazyverilog.toml": Neovim applies the action's edit
@@ -2310,14 +2266,6 @@ local function _connect_boundary_paths(source_path, dest_path)
 	end
 	return source_up, dest_down
 end
-
-local function _connect_suggest_port(base_port, boundary_path)
-	local inst = tostring(boundary_path or ""):match("([^%.]+)$") or ""
-	inst = inst:gsub("^u_", "")
-	if inst == "" then return base_port end
-	return tostring(base_port or "sig") .. "_" .. inst
-end
-
 
 local function _connect_path_to_module_map(mods)
 	local path_to_module = {}

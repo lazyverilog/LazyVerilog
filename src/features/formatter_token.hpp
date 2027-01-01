@@ -331,7 +331,6 @@ struct LexemeFacts {
     // that recognizes the configured marker comments.  Downstream layers should
     // not re-run regex/string matching over immutable token text.
     bool is_format_off_marker{false};
-    bool is_format_on_marker{false};
 
     // Raw body between a format-off marker and the matching format-on marker.
     // This is stronger than ordinary whitespace-sensitive macro text: the
@@ -888,18 +887,14 @@ enum class KeywordTrait : uint64_t {
     DeclarationScope = uint64_t{1} << 13,
     StatementHeaderOwner = uint64_t{1} << 14,
     ClosesHeaderOwner = uint64_t{1} << 15,
-    GenerateControl = uint64_t{1} << 16,
     LoopWithHeader = uint64_t{1} << 17,
-    OpensCase = uint64_t{1} << 18,
     CaseHeaderBreak = uint64_t{1} << 19,
-    QualifiedStatement = uint64_t{1} << 20,
     ConstraintControl = uint64_t{1} << 21,
     Assertion = uint64_t{1} << 22,
     FinalHostAssertion = uint64_t{1} << 23,
     OpensUnconditionally = uint64_t{1} << 24,
     StatementSync = uint64_t{1} << 25,
     ModuleLikeHeader = uint64_t{1} << 26,
-    ItemBoundary = uint64_t{1} << 27,
     GenericCloser = uint64_t{1} << 28,
     PropertyArguments = uint64_t{1} << 29,
     TimingControl = uint64_t{1} << 30, // `@`, `#`, `##`: a control over the statement after it
@@ -913,21 +908,21 @@ using enum KeywordTrait;
 
 constexpr KeywordTrait keyword_traits(TK k) {
     switch (k) {
-    case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | QualifiedStatement | ConstraintControl;
-    case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | LoopWithHeader;
+    case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | ConstraintControl;
+    case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
     case TK::ForeachKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader | ConstraintControl;
     case TK::WhileKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
-    case TK::CaseKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
-    case TK::CaseXKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
-    case TK::CaseZKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::CaseKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
+    case TK::CaseXKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
+    case TK::CaseZKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
     case TK::RepeatKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
     case TK::ForeverKeyword: return SingleStatementControl | ClosesHeaderOwner;
-    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally | StatementSync | ItemBoundary;
+    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally | StatementSync;
     case TK::ClassKeyword: return OpensBlock | BlockDesignUnitOpen | DeclarationScope;
     case TK::FunctionKeyword: return OpensBlock | DeclarationScope;
     case TK::TaskKeyword: return OpensBlock | DeclarationScope;
     case TK::OpenBrace: return OpensBlock;
-    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally | StatementSync | ItemBoundary;
+    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally | StatementSync;
     case TK::CoverGroupKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
     case TK::PropertyKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
     case TK::SequenceKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
@@ -938,36 +933,36 @@ constexpr KeywordTrait keyword_traits(TK k) {
     case TK::SpecifyKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
     case TK::TableKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
     case TK::ForkKeyword: return OpensBlock;
-    case TK::RandCaseKeyword: return OpensBlock | OpensCase | OpensUnconditionally;
+    case TK::RandCaseKeyword: return OpensBlock | OpensUnconditionally;
     case TK::RandSequenceKeyword: return OpensBlock | StatementHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
-    case TK::EndKeyword: return ClosesBlock | StatementSync | ItemBoundary | GenericCloser;
-    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
-    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
-    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
-    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::EndKeyword: return ClosesBlock | StatementSync | GenericCloser;
+    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync;
+    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync;
+    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser;
     case TK::CloseBrace: return ClosesBlock | GenericCloser;
-    case TK::EndGenerateKeyword: return ClosesBlock | StatementSync | ItemBoundary;
-    case TK::EndGroupKeyword: return ClosesBlock | ItemBoundary;
-    case TK::EndPropertyKeyword: return ClosesBlock | ItemBoundary;
-    case TK::EndSequenceKeyword: return ClosesBlock | ItemBoundary;
-    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
-    case TK::EndClockingKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndGenerateKeyword: return ClosesBlock | StatementSync;
+    case TK::EndGroupKeyword: return ClosesBlock;
+    case TK::EndPropertyKeyword: return ClosesBlock;
+    case TK::EndSequenceKeyword: return ClosesBlock;
+    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndClockingKeyword: return ClosesBlock;
     case TK::EndConfigKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
     case TK::EndPrimitiveKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
-    case TK::EndSpecifyKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndSpecifyKeyword: return ClosesBlock;
     case TK::EndTableKeyword: return ClosesBlock;
-    case TK::JoinKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
-    case TK::JoinAnyKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
-    case TK::JoinNoneKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::JoinKeyword: return ClosesBlock | GenericCloser;
+    case TK::JoinAnyKeyword: return ClosesBlock | GenericCloser;
+    case TK::JoinNoneKeyword: return ClosesBlock | GenericCloser;
     case TK::ModuleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
     case TK::InterfaceKeyword: return OuterOpen | ModuleLikeHeader;
     case TK::PackageKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally;
     case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
     case TK::ProgramKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally | ModuleLikeHeader;
-    case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
-    case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
     case TK::EndPackageKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
-    case TK::EndProgramKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndProgramKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
     case TK::AlwaysKeyword: return UnitLevelSync | ProceduralBlock;
     case TK::AlwaysCombKeyword: return UnitLevelSync | ProceduralBlock;
     case TK::AlwaysFFKeyword: return UnitLevelSync | ProceduralBlock;

@@ -51,13 +51,8 @@ public:
 
     ProjectRootResolver() = default;
 
-    /// Restrict every lookup to @p directory, the way clangd's
-    /// `--compile-commands-dir` bypasses the ancestor walk.  An empty path
-    /// restores searching.
-    void set_forced_root(std::filesystem::path directory);
-
     /// The implicit project roots.  A file no lazyverilog.toml governs belongs
-    /// to the innermost of these that contains it.  A forced root ignores them.
+    /// to the innermost of these that contains it.
     void set_implicit_roots(std::vector<std::filesystem::path> roots);
 
     /// What @p path is, when the caller already knows.
@@ -89,7 +84,7 @@ public:
     void invalidate() const;
 
     /// Bumped whenever a cached answer may have changed: invalidate(), a new
-    /// forced or implicit root, or a re-stat that found a marker appear or go.
+    /// set of implicit roots, or a re-stat that found a marker appear or go.
     /// A caller memoizing answers keyed on this sees what the resolver sees.
     uint64_t generation() const { return generation_.load(std::memory_order_relaxed); }
 
@@ -122,7 +117,6 @@ private:
 
     mutable std::mutex mutex_;
     mutable std::unordered_map<std::string, DirectoryCache> directories_;
-    std::filesystem::path forced_root_;
     /// Normalized and sorted; a handful of entries.
     std::vector<std::filesystem::path> implicit_roots_;
     mutable std::atomic<uint64_t> generation_{0};

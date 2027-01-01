@@ -964,7 +964,7 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
     return of;
 }
 
-Resolver::Type Resolver::type_of(const Found& found, const Context&) {
+Resolver::Type Resolver::type_of(const Found& found) {
     if (found.kind == Meaning::Unknown && found.given.empty()) {
         if (found.decls.empty())
             return {Type::Unknown, {}, 0, {}, found.why, {}};
@@ -1131,7 +1131,7 @@ Resolver::Found Resolver::scoped(const Context& at, Id base, std::string_view na
             std::set<ScopeRef> seen;
             return in_package(text, name, type_only, at, seen);
         }
-        return member(type_of(holder, at), name, type_only);
+        return member(type_of(holder), name, type_only);
     }
     return member(type(at, base), name, type_only);
 }
@@ -1158,7 +1158,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
     case ExprKind::Name:
     case ExprKind::TypeName:
     case ExprKind::Scoped:
-        return type_of(named(at, id), at);
+        return type_of(named(at, id));
     case ExprKind::Member: {
         const auto of = value(at, expr.base);
         if (graph.text(expr.name) == "new")
@@ -1167,7 +1167,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
         const auto found = settled(member_of(at, expr.base, name));
         return found.kind == Meaning::Foreign && found.given.empty() && of.kind != Type::Outside
                    ? member_call(of, name)
-                   : type_of(found, at);
+                   : type_of(found);
     }
     case ExprKind::Call:
         return value(at, expr.base);
@@ -1226,7 +1226,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
                 continue;
             formal.kind = Meaning::Found;
             formal.env = callee.env;
-            return type_of(formal, at);
+            return type_of(formal);
         }
         return {Type::Outside, {}, 0, {}, {}, {}};
     }
@@ -1277,10 +1277,9 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
                 if (!found.env)
                     found.env = at.env;
                 return found;
-            }(),
-            at);
+            }());
     case ExprKind::Scoped:
-        return type_of(scoped(at, expr.base, graph.text(expr.name), true), at);
+        return type_of(scoped(at, expr.base, graph.text(expr.name), true));
     case ExprKind::Specialize:
         return with_arguments(type(at, expr.base), expr.args, at);
     case ExprKind::TypeOf:
@@ -1668,7 +1667,7 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
         if (!holder.decls.empty() && project_.decl(holder.decls.front()).kind == DeclKind::Package)
             add_package(result, name, at, seen);
         else
-            add_members(result, type_of(holder, at), seen);
+            add_members(result, type_of(holder), seen);
     } else
         add_members(result, type(at, of), seen);
     return result;
@@ -1692,13 +1691,13 @@ Resolver::Fitting Resolver::fitting(uint32_t shard, const Use& use, int selects,
     switch (use.role) {
     case Role::Plain:
     case Role::Path:
-        target = type_of(lookup(at, name, false), at);
+        target = type_of(lookup(at, name, false));
         break;
     case Role::Member:
-        target = type_of(member_of(at, use.qualifier, name), at);
+        target = type_of(member_of(at, use.qualifier, name));
         break;
     case Role::Scoped:
-        target = type_of(scoped(at, use.qualifier, name, false), at);
+        target = type_of(scoped(at, use.qualifier, name, false));
         break;
     default:
         return result;
@@ -1710,7 +1709,7 @@ Resolver::Fitting Resolver::fitting(uint32_t shard, const Use& use, int selects,
     const auto fits = [&](std::string_view each) {
         const auto found = lookup(at, each, false);
         return found.kind == Meaning::Found && !is_type(project_.decl(found.decls.front()).kind) &&
-               same(type_of(found, at), target);
+               same(type_of(found), target);
     };
     if (target.enumeration.second != kNone && target.dims == 0) {
         const auto& graph = project_.graph(target.enumeration.first);

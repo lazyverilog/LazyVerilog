@@ -348,7 +348,7 @@ class Resolver {
     Found upward(std::string_view name);
     Type value(const Context& at, Id expr);
     Type type(const Context& at, Id expr);
-    Type type_of(const Found& found, const Context& at);
+    Type type_of(const Found& found);
     Type named_type(DeclRef decl, const EnvPtr& env);
     /// Whether they are one enum, struct or class; not for the types that have no name.
     bool same(const Type& a, const Type& b) const;
