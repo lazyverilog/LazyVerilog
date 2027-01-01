@@ -88,7 +88,7 @@ static lsTextEdit autofunc_edit(const std::string& text, const AutoFuncCall& cal
 static CodeAction refused_action(const std::string& reason) {
     CodeAction action;
     action.kind = optional<std::string>(std::string("refactor.rewrite"));
-    action.title = valid_utf8(reason);
+    action.title = reason;
     lsCommandWithAny cmd;
     cmd.title = action.title;
     // Named after its first user; the clients know it by this name.
@@ -359,7 +359,7 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
                 if (!seen_fixes.insert(std::move(key)).second)
                     continue;
                 CodeAction action;
-                action.title = valid_utf8(fix.safe ? fix.title : fix.title + " (may change behavior)");
+                action.title = fix.safe ? fix.title : fix.title + " (may change behavior)";
                 action.kind = optional<std::string>(std::string("quickfix"));
                 action.edit = optional<lsWorkspaceEdit>(we);
                 action.diagnostics = optional<std::vector<lsDiagnostic>>({diag});

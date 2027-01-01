@@ -151,7 +151,7 @@ static void collect_parse_diagnostics(DocumentState& state, const std::string& f
         else
             info.severity = 3;
         try {
-            info.message = valid_utf8(engine.formatMessage(d));
+            info.message = engine.formatMessage(d);
         } catch (...) {
             info.message = "(diagnostic format error)";
         }

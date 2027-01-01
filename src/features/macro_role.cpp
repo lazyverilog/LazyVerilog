@@ -603,8 +603,8 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     (*we.changes)[uri_from_path(toml_path)] = {edit};
 
     CodeAction action;
-    action.title = valid_utf8("Register " + name + " as " + std::string(*role) + " in " +
-                              ProjectRootResolver::kMarker);
+    action.title = "Register " + name + " as " + std::string(*role) + " in " +
+                   ProjectRootResolver::kMarker;
     action.kind = optional<std::string>(std::string("refactor.rewrite"));
     action.edit = optional<lsWorkspaceEdit>(we);
     // Run by the client after the edit: the server never sees the toml buffer,
@@ -622,7 +622,7 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     cmd.command = "lazyverilog.macroRoleRegistered";
     lsp::Any uri_arg, text_arg;
     uri_arg.SetJsonString(json_quoted(uri_from_path(toml_path)), lsp::Any::kUnKnown);
-    text_arg.SetJsonString(json_quoted(valid_utf8(after)), lsp::Any::kUnKnown);
+    text_arg.SetJsonString(json_quoted(after), lsp::Any::kUnKnown);
     cmd.arguments = optional<std::vector<lsp::Any>>({uri_arg, text_arg});
     action.command = optional<lsCommandWithAny>(cmd);
     return action;

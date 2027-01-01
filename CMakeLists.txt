@@ -153,6 +153,62 @@ if(_file_line_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: a line ends at its \n, here as in an editor and in all of src/.  slang
+# ends one at a \r of its own as well, so the lines after a stray one were off by
+# one: each place that was looked up in the text was in another line.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/text/SourceManager.cpp" _sm_source)
+string(FIND "${_sm_source}" "lazyverilog patch: a line ends at its" _sm_line_done)
+if(_sm_line_done EQUAL -1)
+    set(_sm_line_back "fd->mem[lineStart - 1] != '\\n' && fd->mem[lineStart - 1] != '\\r'")
+    set(_sm_byte_back "fd->mem[byteOffset - 1] != '\\n' && fd->mem[byteOffset - 1] != '\\r'")
+    set(_sm_starts "        if (ptr[0] == '\\n' || ptr[0] == '\\r') {
+            // if we see \\r\\n or \\n\\r skip both chars
+            if ((ptr[1] == '\\n' || ptr[1] == '\\r') && ptr[0] != ptr[1])
+                ptr++;
+")
+    foreach(_sm_anchor _sm_line_back _sm_byte_back _sm_starts)
+        string(FIND "${_sm_source}" "${${_sm_anchor}}" _sm_at)
+        if(_sm_at EQUAL -1)
+            message(FATAL_ERROR "Could not patch what ends a line for slang (${_sm_anchor}); re-derive the patch.")
+        endif()
+    endforeach()
+    string(REPLACE "${_sm_line_back}" "fd->mem[lineStart - 1] != '\\n'" _sm_source "${_sm_source}")
+    string(REPLACE "${_sm_byte_back}" "fd->mem[byteOffset - 1] != '\\n'" _sm_source "${_sm_source}")
+    string(REPLACE "${_sm_starts}"
+           "        // lazyverilog patch: a line ends at its \\n.\n        if (ptr[0] == '\\n') {\n"
+           _sm_source "${_sm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/text/SourceManager.cpp" "${_sm_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Patch: bytes that are not UTF-8 take nothing along.  slang skips as many bytes
+# as the first one promises, so the last byte of a Korean comment in EUC-KR took
+# the `*` of its `*/`, and the rest of the file was a comment; of a string, the
+# closing quote.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/parsing/Lexer.cpp" _lx_source)
+string(FIND "${_lx_source}" "lazyverilog patch: one byte that is not UTF-8" _lx_done)
+if(_lx_done EQUAL -1)
+    set(_lx_old "        // if error, trim next pointer so that control char is read as next char
+        if ((computedLen > 1) && (curr[1] < 0x20))
+            sourceBuffer = curr + 1;
+        else if ((computedLen > 2) && (curr[2] < 0x20))
+            sourceBuffer = curr + 2;
+        else if ((computedLen > 3) && (curr[3] < 0x20))
+            sourceBuffer = curr + 3;
+")
+    string(FIND "${_lx_source}" "${_lx_old}" _lx_at)
+    if(_lx_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's reading of bytes that are not UTF-8; re-derive the patch.")
+    endif()
+    string(REPLACE "${_lx_old}"
+           "        // lazyverilog patch: one byte that is not UTF-8 is skipped alone.\n        sourceBuffer = curr + 1;\n        computedLen = 1;\n"
+           _lx_source "${_lx_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/parsing/Lexer.cpp" "${_lx_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: an unterminated `include "name has no closing quote, but slang strips
 # one anyway.  The last byte of the name goes, which can split a UTF-8 sequence:
 # the "could not open" message is then undecodable JSON (found by the nightly
@@ -654,6 +710,27 @@ if(_unk_done EQUAL -1)
            _unk_content "${_unk_content}")
     file(WRITE "${_rep_cpp}" "${_unk_content}")
 endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Patch: every message that is written is UTF-8.  A source file can have another
+# encoding (a Korean comment in EUC-KR), and what quotes it, a hover or a
+# diagnostic, would make the client drop the whole message.  Here, where all of
+# them pass, so that no feature has to think of it.  Idempotent.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_utf8_anchor "    auto const& s = msg.ToJson();\n")
+file(READ "${_rep_cpp}" _utf8_cpp)
+string(FIND "${_utf8_cpp}" "valid_utf8" _utf8_done)
+if(_utf8_done EQUAL -1)
+    string(FIND "${_utf8_cpp}" "${_utf8_anchor}" _utf8_at)
+    if(_utf8_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch LspCpp's WriterMsg() to write UTF-8; re-derive the patch.")
+    endif()
+    string(REPLACE "${_utf8_anchor}" "    auto const s = valid_utf8(msg.ToJson()); // LazyVerilog patch\n"
+           _utf8_cpp "${_utf8_cpp}")
+    file(WRITE "${_rep_cpp}" "#include \"utf8.hpp\" // LazyVerilog patch\n${_utf8_cpp}")
+endif()
+set_property(SOURCE "${_rep_cpp}" TARGET_DIRECTORY lspcpp APPEND PROPERTY
+             INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Patch: the end of the input, and a response that cannot be read.
@@ -1231,6 +1308,12 @@ if(Python3_Interpreter_FOUND)
                 --filelist ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/signature_help/lib_pkg.sv
     )
     set_tests_properties(signature-help-smoke PROPERTIES TIMEOUT 180)
+    add_test(
+        NAME encoding-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/encoding_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(encoding-smoke PROPERTIES TIMEOUT 180)
     add_test(
         NAME argument-hints-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/argument_hints_smoke.py
