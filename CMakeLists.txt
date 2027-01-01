@@ -1000,6 +1000,10 @@ set(LAZYVERILOG_TEST_SOURCES
 add_executable(lazyverilog-tests ${LAZYVERILOG_TEST_SOURCES})
 target_compile_definitions(lazyverilog-tests PRIVATE LAZYVERILOG_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_include_directories(lazyverilog-tests PRIVATE tests)
+if(MSVC)
+    # test_formatter_regressions.cpp has too many test cases for the default one.
+    target_compile_options(lazyverilog-tests PRIVATE /bigobj)
+endif()
 target_link_libraries(lazyverilog-tests PRIVATE lazyverilog-core Catch2::Catch2WithMain)
 
 # -DLAZYVERILOG_COVERAGE=ON: line and branch coverage of our own code (the
