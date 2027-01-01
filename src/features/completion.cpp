@@ -1547,11 +1547,12 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
             append_project_macro_items(state, ctx, analyzer, kMaxCompletionItems, items);
         limit = kMaxCompletionItems;
         break;
-    case CompletionContextKind::BaseClass:
+    case CompletionContextKind::BaseClass: {
         // The one place a whole project is listed: a base class is most often in
         // another file, and nothing but a class can stand here.
         append_classes(get_dynamic_index(state), items);
-        for (const auto& shard : *analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_))
+        const auto open_shards = analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_);
+        for (const auto& shard : *open_shards)
             if (shard.index)
                 append_classes(*shard.index, items);
         if (const auto project = analyzer.project_index_snapshot())
