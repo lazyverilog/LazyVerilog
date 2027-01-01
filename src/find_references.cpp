@@ -913,7 +913,8 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
         const auto own = uri_from_path(each->normalized_path);
         if (!have.insert(own).second)
             continue;
-        for (const auto& file : *document_names(*each))
+        const auto names = document_names(*each);
+        for (const auto& file : *names)
             (file.uri == own ? files : included).push_back(file);
         if (!files.empty() && files.back().uri == own)
             files.back().unlisted = !places.contains(own);

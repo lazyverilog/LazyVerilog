@@ -1562,11 +1562,12 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
         limit = kMaxCompletionItems;
         break;
     case CompletionContextKind::NewExpression:
-    case CompletionContextKind::BaseClass:
+    case CompletionContextKind::BaseClass: {
         // The one place a whole project is listed: a base class is most often in
         // another file, and nothing but a class can stand here.
         append_classes(get_dynamic_index(state), ctx.kind, items);
-        for (const auto& shard : *analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_))
+        const auto open_shards = analyzer.opened_file_index_shards(params.textDocument.uri.raw_uri_);
+        for (const auto& shard : *open_shards)
             if (shard.index)
                 append_classes(*shard.index, ctx.kind, items);
         if (const auto project = analyzer.project_index_snapshot())
@@ -1574,6 +1575,7 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
                 if (shard.index)
                     append_classes(*shard.index, ctx.kind, items);
         break;
+    }
     }
 
     dedupe_completion_items(items);

@@ -282,14 +282,16 @@ const char* kIncludingModule = "`include \"defs.svh\"\n"
 
 std::set<std::string> project_module_names(const Analyzer& analyzer) {
     std::set<std::string> names;
-    for (const auto& [name, ref] : analyzer.project_index_snapshot()->module_by_name)
+    const auto project = analyzer.project_index_snapshot();
+    for (const auto& [name, ref] : project->module_by_name)
         names.insert(name);
     return names;
 }
 
 std::set<std::string> shard_values(const Analyzer& analyzer, const std::string& uri) {
     std::set<std::string> names;
-    for (const auto& entry : *analyzer.extra_index_snapshot_ptr()) {
+    const auto snapshot = analyzer.extra_index_snapshot_ptr();
+    for (const auto& entry : *snapshot) {
         if (entry.uri != uri)
             continue;
         for (const auto& value : entry.index_ref().values)
@@ -300,7 +302,8 @@ std::set<std::string> shard_values(const Analyzer& analyzer, const std::string& 
 
 std::set<std::string> shard_modules(const Analyzer& analyzer, const std::string& uri) {
     std::set<std::string> names;
-    for (const auto& entry : *analyzer.extra_index_snapshot_ptr()) {
+    const auto snapshot = analyzer.extra_index_snapshot_ptr();
+    for (const auto& entry : *snapshot) {
         if (entry.uri != uri)
             continue;
         for (const auto& module : entry.index_ref().modules)
@@ -609,7 +612,8 @@ class PackageFragmentDesign {
 
 std::set<std::string> shard_classes(const Analyzer& analyzer, const std::string& uri) {
     std::set<std::string> names;
-    for (const auto& entry : *analyzer.extra_index_snapshot_ptr()) {
+    const auto snapshot = analyzer.extra_index_snapshot_ptr();
+    for (const auto& entry : *snapshot) {
         if (entry.uri != uri)
             continue;
         for (const auto& cls : entry.index_ref().classes)
@@ -671,7 +675,8 @@ TEST_CASE("package fragment shard: a class in a fragment stays addressable as pk
     design.index(analyzer);
 
     bool found = false;
-    for (const auto& entry : *analyzer.extra_index_snapshot_ptr()) {
+    const auto snapshot = analyzer.extra_index_snapshot_ptr();
+    for (const auto& entry : *snapshot) {
         if (entry.uri != design.header_uri(0))
             continue;
         const auto& index = entry.index_ref();
