@@ -123,7 +123,8 @@ certainty, which is what `For::Definition` is:
 - a type parameter is what the project gives it, else its default: `req_i.valid` of a
   `parameter type req_t = logic` is `valid` of the struct that an instance passes. When
   nothing says what the type is, the member has no definition: `req` of `bus_o.req` is
-  never the module's own signal `req`;
+  never the module's own signal `req`. Completion, which only suggests, then lists the
+  members of the nearest type with the parameter's name (`Resolver::namesake()`);
 - `lanes.count` is taken for `lanes[0].count`.
 
 What the cursor is on decides the rest: of `.clk,` it is the port of the instance, on the
@@ -148,7 +149,12 @@ does: one rule, without the names of the whole project being read again at every
 
 ## Macros
 
-A macro has no graph and no scope: a name means one macro in all of the project. So its
+A macro has no graph and no scope: a name means one macro in all of the project. Which
+files those are is `Analyzer::MacroScope`'s answer, by the rule names have
+(`ProjectFilter`): the projects of the file that asks, and those that share a file that
+defines the macro with them; of a project without a definition, those of the one that
+go-to-definition finds. Another project with a definition of its own, in its files or its
+configuration, is left alone; one that uses the name without any makes a rename refuse. Its
 places come from the text of each file (`names::each_macro()`), not from what the parse
 saw, and are kept in its shard (`SyntaxIndex::macro_references`): also those in a branch that
 is switched off, in a `` `define `` nothing uses, and of a macro that only another file

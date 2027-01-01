@@ -18,7 +18,10 @@ class ProjectFilter {
     using Roots = std::set<std::string>;
 
     ProjectFilter(std::shared_ptr<const ProjectParseInputs> inputs, const names::Project& project)
-        : inputs_(std::move(inputs)), project_(project) {}
+        : inputs_(std::move(inputs)), project_(&project) {}
+    /// Without name graphs: what the files of others are is for add() to say.
+    explicit ProjectFilter(std::shared_ptr<const ProjectParseInputs> inputs)
+        : inputs_(std::move(inputs)) {}
 
     /// The project whose directory @p path is in, or nothing.
     std::string home(const std::string& path) {
@@ -36,9 +39,14 @@ class ProjectFilter {
         auto& roots = it->second;
         if (!added)
             return roots;
-        for (const auto shard : project_.shards_of(uri))
-            for (const auto project : project_.file(shard).projects)
-                roots.emplace(project);
+        if (project_) {
+            for (const auto shard : project_->shards_of(uri))
+                for (const auto project : project_->file(shard).projects)
+                    roots.emplace(project);
+        } else if (inputs_) {
+            for (const auto& project : inputs_->projects_listing(it->first))
+                roots.insert(project);
+        }
         const auto path = path_from_file_uri(it->first);
         if (auto root = home(path); !root.empty())
             roots.insert(std::move(root));
@@ -58,7 +66,7 @@ class ProjectFilter {
 
   private:
     std::shared_ptr<const ProjectParseInputs> inputs_;
-    const names::Project& project_;
+    const names::Project* project_{nullptr};
     std::unordered_map<std::string, std::string> by_dir_;
     std::unordered_map<std::string, Roots> by_uri_;
 };

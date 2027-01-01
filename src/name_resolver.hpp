@@ -376,6 +376,9 @@ class Resolver {
         std::set<DeclRef> parameters;
     };
     void add_members(Members& result, const Type& of, Listed& listed);
+    /// The nearest type with the name of @p parameter: what a module that nothing in the
+    /// project instantiates is likely given.  To suggest only, never what a name means.
+    std::optional<DeclRef> namesake(DeclRef parameter);
     void add_scope(Members& result, ScopeRef scope, Listed& listed);
     void add_package(Members& result, std::string_view package, const Context& at,
                      Listed& listed);

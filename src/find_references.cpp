@@ -1697,48 +1697,131 @@ struct Analyzer::RenameTarget {
     std::map<std::string, std::set<std::string>> outside{}; ///< see AllNotFollowed
 };
 
-std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
+/// Where a macro's name means one macro: the projects of the file that asks, and those
+/// that share a definition with them; without one, those of the definition that
+/// go-to-definition finds.  What a file `include`s is of its projects too.
+class Analyzer::MacroScope {
+  public:
+    /// All files.
+    MacroScope() : files_(nullptr) {}
+    MacroScope(std::string name, const std::string& asking,
+               const std::vector<std::shared_ptr<const DocumentState>>& states,
+               const std::vector<ExtraIndexInfo>& extra,
+               std::shared_ptr<const ProjectParseInputs> inputs)
+        : name_(std::move(name)), inputs_(std::move(inputs)), files_(inputs_) {
+        std::set<std::string> defining;
+        each_index(states, extra, [&](const IndexNow& file) {
+            const auto projects = files_.projects_of(file.uri);
+            if (!projects.empty())
+                for (const auto& each : file.index.include_dependencies)
+                    files_.add(each, projects);
+            for (const auto& each : file.index.macro_references)
+                if (each.defines && each.name == name_)
+                    defining.insert(file.uri_of(each.file_id));
+        });
+        projects_ = files_.projects_of(asking);
+        if (!defining.empty() && !configured(asking) &&
+            std::ranges::none_of(defining, [&](const auto& uri) { return has(uri); })) {
+            const names::File here{.uri = asking, .graph = nullptr};
+            const auto nearest = std::ranges::min_element(
+                defining, [&](const auto& a, const auto& b) {
+                    return here.is_nearer({.uri = a, .graph = nullptr}, {.uri = b, .graph = nullptr});
+                });
+            add_projects_of(*nearest);
+        }
+        for (bool more = true; more;) {
+            more = false;
+            std::erase_if(defining, [&](const auto& uri) {
+                if (!has(uri))
+                    return false;
+                add_projects_of(uri);
+                return defined_ = more = true;
+            });
+        }
+        for (const auto& uri : defining)
+            others_.merge(ProjectFilter::Roots(files_.projects_of(uri)));
+    }
+
+    bool has(std::string_view uri) { return files_.admits(uri, projects_); }
+    ProjectFilter& files() { return files_; }
+    const ProjectFilter::Roots& projects() const { return projects_; }
+    /// Whether the name is defined in there.
+    bool defined() const { return defined_; }
+    /// Whether what the file is parsed with defines the name.
+    bool configured(std::string_view uri) const {
+        return inputs_ && std::ranges::any_of(inputs_->for_uri(uri).defines, [&](const auto& each) {
+                   return std::string_view(each).substr(0, each.find_first_of("=(")) == name_;
+               });
+    }
+    /// Whether @p uri, which is not in there, can only mean a definition that is: its own
+    /// projects have none.
+    bool borrows(std::string_view uri) {
+        return !configured(uri) && (others_.empty() || !files_.admits(uri, others_));
+    }
+
+  private:
+    void add_projects_of(const std::string& uri) {
+        const auto& theirs = files_.projects_of(uri);
+        if (!projects_.empty()) // empty: of no project, so nothing is ruled out
+            projects_.insert(theirs.begin(), theirs.end());
+    }
+
+    std::string name_;
+    std::shared_ptr<const ProjectParseInputs> inputs_;
+    ProjectFilter files_;
+    ProjectFilter::Roots projects_;
+    ProjectFilter::Roots others_; ///< that define the name for themselves
+    bool defined_{false};
+};
+
+std::vector<Location> Analyzer::find_macro_references(const DocumentState& state,
                                                       const std::string& name,
                                                       bool include_declaration,
                                                       bool this_file_only,
                                                       std::string* rename_refusal) const {
-    std::vector<Location> result;
-    bool defined = false;
-    std::unordered_set<std::string> open;
-    const auto add = [&](const SyntaxIndex& index, const std::string& file, const auto& wanted) {
-        for (const auto& ref : index.macro_references) {
-            if (ref.name != name)
-                continue;
-            auto at = index.source_uri(ref.file_id);
-            if (at.empty())
-                at = file;
-            defined |= ref.defines;
-            if (wanted(at) && (include_declaration || !ref.defines))
-                result.push_back({at, ref.line - 1, ref.col, ref.line - 1, ref.end_col});
-        }
-    };
+    const auto asking = uri_from_path(state.normalized_path);
     std::vector<std::shared_ptr<const DocumentState>> states;
+    std::shared_ptr<const ProjectParseInputs> inputs;
+    std::unordered_map<std::string, std::string> open; // as it was opened, by its own uri
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         states = readable_buffers_locked({}, rename_refusal ? Text::Current : Text::LastParsed);
-        for (const auto& [open_uri, state] : docs_)
-            if (state)
-                open.insert(uri_from_path(state->normalized_path));
+        inputs = parse_inputs_;
+        for (const auto& [open_uri, each] : docs_)
+            if (each)
+                open.emplace(uri_from_path(each->normalized_path), open_uri);
     }
+    static const std::vector<ExtraIndexInfo> none;
+    const auto extras = extra_index_snapshot_ptr(); // held: an edit drops the cached one
+    const auto& extra = this_file_only ? none : *extras;
     if (this_file_only)
-        std::erase_if(states, [&](const auto& state) { return state->uri != uri; });
-    for (const auto& state : states)
-        add(get_dynamic_index(*state), state->uri, [&](const std::string& at) {
-            return at == state->uri || (!this_file_only && !open.contains(at));
-        });
-    if (!this_file_only) {
-        const auto extras = extra_index_snapshot_ptr(); // held: an edit drops the cached one
-        for (const auto& extra : *extras)
-            if (!open.contains(extra.uri))
-                add(extra.index_ref(), extra.uri,
-                    [&](const std::string& at) { return !open.contains(at); });
-    }
-    if (rename_refusal && !defined)
+        std::erase_if(states, [&](const auto& each) { return each->uri != state.uri; });
+    auto scope = this_file_only ? MacroScope()
+                                : MacroScope(name, asking, states, extra, inputs);
+    std::vector<Location> result;
+    each_index(states, extra, [&](const IndexNow& file) {
+        if (!file.open && open.contains(file.uri))
+            return; // behind its buffer
+        for (const auto& ref : file.index.macro_references) {
+            if (ref.name != name)
+                continue;
+            const auto at = file.uri_of(ref.file_id);
+            const auto opened = open.find(at);
+            if (at != file.uri && (this_file_only || opened != open.end()))
+                continue; // its own index has it
+            if (!scope.has(at)) {
+                if (rename_refusal && rename_refusal->empty() && scope.defined() &&
+                    scope.borrows(at))
+                    *rename_refusal = "`" + name + "` is also used in another project, at " +
+                                      path_from_file_uri(at) + ":" + std::to_string(ref.line) +
+                                      "; not renaming it";
+            } else if (include_declaration || !ref.defines) {
+                result.push_back({opened == open.end() ? at : opened->second, ref.line - 1,
+                                  ref.col, ref.line - 1, ref.end_col});
+            }
+        }
+    });
+    if (rename_refusal && !scope.defined())
         *rename_refusal = "nothing in the project defines the macro `" + name + "`; not renaming it";
     sort_places(result);
     return result;
@@ -1776,7 +1859,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
     }
     if (is_macro_name(*state, *target))
-        return find_macro_references(uri, name, include_declaration, this_file_only,
+        return find_macro_references(*state, name, include_declaration, this_file_only,
                                      rename_refusal);
 
     std::shared_ptr<const ProjectParseInputs> inputs;
@@ -2264,10 +2347,16 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
         for (const auto& [open_uri, open_state] : open)
             if (open_state && open_state->tree)
                 states.push_back(open_state);
-        if (!target && new_name != name->name)
-            refusal = macro_clash(name->name, new_name, states, *extra);
+        std::optional<MacroScope> scope;
+        if (!target) {
+            scope.emplace(name->name, uri_from_path(state->normalized_path), states, *extra,
+                          parse_inputs());
+            if (new_name != name->name)
+                refusal = macro_clash(name->name, new_name, states, *extra, *scope);
+        }
         if (refusal.empty() && not_indexed)
-            refusal = left_behind(name->name, *state, target, states, *extra, *not_indexed);
+            refusal = left_behind(name->name, target, scope ? &*scope : nullptr, states, *extra,
+                                  *not_indexed);
     };
     std::vector<Location> locations;
     std::shared_ptr<RenameTarget> target;
@@ -2713,11 +2802,13 @@ Analyzer::LeftOut::if_included(
 
 std::string Analyzer::macro_clash(const std::string& name, const std::string& new_name,
                                   const std::vector<std::shared_ptr<const DocumentState>>& states,
-                                  const std::vector<ExtraIndexInfo>& extra) {
+                                  const std::vector<ExtraIndexInfo>& extra, MacroScope& scope) {
     if (names::is_directive(new_name))
         return "`" + new_name + "` is a directive; not renaming a macro to it";
     std::string found;
     each_index(states, extra, [&](const IndexNow& file) {
+        if (!scope.has(file.uri))
+            return;
         const auto place = [&](SourceFileID id, int line) {
             return path_from_file_uri(file.uri_of(id)) + ":" + std::to_string(line);
         };
@@ -2735,10 +2826,12 @@ std::string Analyzer::macro_clash(const std::string& name, const std::string& ne
 
 std::string Analyzer::made_call(const std::string& name,
                                 const std::vector<std::shared_ptr<const DocumentState>>& states,
-                                const std::vector<ExtraIndexInfo>& extra, const LeftOut& left) {
+                                const std::vector<ExtraIndexInfo>& extra, const LeftOut& left,
+                                MacroScope& scope) {
     std::map<std::string, const std::string*> texts; // by uri; of a closed file, none
     for (const auto& state : states)
-        texts.emplace(uri_from_path(state->normalized_path), &state->text);
+        if (auto uri = uri_from_path(state->normalized_path); scope.has(uri))
+            texts.emplace(std::move(uri), &state->text);
     struct Call {
         std::string made, uri;
         int line;
@@ -2751,6 +2844,8 @@ std::string Analyzer::made_call(const std::string& name,
             calls.push_back({std::string(made), std::string(uri), line});
     };
     each_index(states, extra, [&](const IndexNow& file) {
+        if (!scope.has(file.uri))
+            return;
         texts.try_emplace(file.uri, nullptr);
         for (const auto& each : file.index.macro_references)
             add(each.name, file.uri_of(each.file_id), each.line);
@@ -2802,8 +2897,7 @@ std::string Analyzer::made_call(const std::string& name,
 }
 
 std::string
-Analyzer::left_behind(const std::string& name, const DocumentState& asking,
-                      const RenameTarget* target,
+Analyzer::left_behind(const std::string& name, const RenameTarget* target, MacroScope* macro,
                       const std::vector<std::shared_ptr<const DocumentState>>& states,
                       const std::vector<ExtraIndexInfo>& extra, const NotIndexed& where) const {
     // What changes: the name, and what macros make of it.
@@ -2829,33 +2923,25 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         inputs = parse_inputs_;
         listed = extra_file_set_;
     }
-    const names::Project no_files{std::vector<names::File>{}};
-    ProjectFilter homes(inputs, target ? target->names->project : no_files);
+    std::optional<ProjectFilter> of_name;
+    if (target)
+        of_name.emplace(inputs, target->names->project);
+    auto& homes = target ? *of_name : macro->files();
     if (!target)
-        if (auto home = homes.home(asking.normalized_path); !home.empty())
-            projects.insert(std::move(home));
+        projects = macro->projects();
     for (const auto& [root, why] : where.unlisted)
         if (projects.empty() || root.empty() || projects.contains(root))
             return why + "; not renaming `" + name +
                    "`, because uses in files nobody read would be left behind";
 
-    if (!target && inputs) {
-        const auto configured = [&](const std::string& path) {
-            return std::ranges::any_of(inputs->for_path(path).defines, [&](const std::string& each) {
-                return std::string_view(each).substr(0, each.find_first_of("=(")) == name;
-            });
-        };
+    if (!target) {
         std::string at;
-        const auto look = [&](const SyntaxIndex& index, const std::string& path) {
+        each_index(states, extra, [&](const IndexNow& file) {
             if (at.empty() &&
-                std::ranges::count(index.macro_references, name, &MacroReference::name) &&
-                configured(path))
-                at = path;
-        };
-        for (const auto& state : states)
-            look(get_dynamic_index(*state), state->normalized_path);
-        for (const auto& each : extra)
-            look(each.index_ref(), path_from_file_uri(each.uri));
+                std::ranges::count(file.index.macro_references, name, &MacroReference::name) &&
+                macro->has(file.uri) && macro->configured(file.uri))
+                at = path_from_file_uri(file.uri);
+        });
         if (!at.empty())
             return "the configuration of " + at + " defines the macro `" + name +
                    "`; not renaming it";
@@ -2901,7 +2987,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             if (file.writes(LeftOut::hash(name)))
                 if (auto why = written(file.uri); !why.empty())
                     return why;
-        return made_call(name, states, extra, left);
+        return made_call(name, states, extra, left, *macro);
     }
 
     const auto& known = target->names->project;

@@ -3754,10 +3754,11 @@ TEST_CASE("a macro that a project's configuration defines is not renamed",
                                     {"b/m.sv", "`ifdef WIDTH\n`endif\n"}});
     for (const std::string root : {"a", "b"})
         std::ofstream(project.dir / root / "lazyverilog.toml") << "";
-    const auto rename = [&](const std::vector<std::string>& defines) {
+    const auto rename = [&](const std::vector<std::string>& defines,
+                            const std::vector<std::string>& own = {}) {
         Analyzer analyzer;
         analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
-        analyzer.set_parse_inputs_for_root(project.dir / "a", {}, {}, Analyzer::Reindex::Deferred);
+        analyzer.set_parse_inputs_for_root(project.dir / "a", own, {}, Analyzer::Reindex::Deferred);
         analyzer.set_parse_inputs_for_root(project.dir / "b", defines, {},
                                            Analyzer::Reindex::Deferred);
         project.load(analyzer, "a/defs.sv", false);
@@ -3765,8 +3766,11 @@ TEST_CASE("a macro that a project's configuration defines is not renamed",
         const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
         return provide_rename(analyzer, rename_params(project.uri("a/defs.sv"), at), false, &rest);
     };
-    CHECK(rename({"OTHER"}).changes->size() == 2);
-    CHECK_THROWS_WITH(rename({"WIDTH=2"}), Catch::Matchers::ContainsSubstring("m.sv defines"));
+    // Without one, `b` can only mean that of `a`; with one it has its own.
+    CHECK_THROWS_WITH(rename({"OTHER"}), Catch::Matchers::ContainsSubstring("another project"));
+    CHECK(rename({"WIDTH=2"}).changes->size() == 1);
+    CHECK_THROWS_WITH(rename({"WIDTH=2"}, {"WIDTH"}),
+                      Catch::Matchers::ContainsSubstring("defs.sv defines"));
 }
 
 TEST_CASE("a macro that nothing in the project defines is not renamed",

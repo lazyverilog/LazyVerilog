@@ -1145,6 +1145,19 @@ endmodule
           "**flag** — *variable*\n\n---\n\n```\nbit\n```");
 }
 
+TEST_CASE("hover: a based number is written as the source has it", "[hover]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/hover_based_number.sv";
+    analyzer.open(uri, "module m;\n  parameter logic [7:0] P = 8'h6e /* x */ + 4 'b1x\n+1;\nendmodule\n");
+    lsTextDocumentPositionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.position = lsPosition(1, 24);
+    const auto hover = provide_hover(analyzer, params);
+    REQUIRE(hover);
+    REQUIRE(hover->contents.second);
+    CHECK(hover->contents.second->value.find("8'h6e + 4 'b1x +1") != std::string::npos);
+}
+
 TEST_CASE("hover: shows parameter values and macro bodies", "[hover]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/hover_parameter_macro.sv";

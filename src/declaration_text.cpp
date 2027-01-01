@@ -15,13 +15,16 @@ std::string on_one_line(std::string_view text) {
     using slang::parsing::TokenKind;
     SourceTextLexer lexer(text);
     std::string result;
+    bool apart = false;
     for (auto token = lexer.lex(); token.kind != TokenKind::EndOfFile; token = lexer.lex()) {
         const auto raw = token.rawText();
+        // What the source writes together is together: the lexer alone takes `8'h6e` apart.
+        apart |= !token.trivia().empty() || token.kind == TokenKind::LineContinuation;
         if (token.kind == TokenKind::LineContinuation || raw.empty())
             continue;
-        if (!result.empty() && (!token.trivia().empty() ||
-                                syntax_needs_space_between_fragments(result, raw)))
+        if (apart && !result.empty())
             result += ' ';
+        apart = false;
         result += raw;
     }
     return result;
