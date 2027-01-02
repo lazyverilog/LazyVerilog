@@ -172,8 +172,6 @@ struct Meaning {
     bool undeclared{false};
 };
 
-/// The methods of arrays and queues, LRM 7.9, 7.10 and 7.12.
-std::span<const std::string_view> array_methods();
 
 class Resolver {
   public:
@@ -201,11 +199,13 @@ class Resolver {
     /// The type that `typedef class c;` announces.
     std::optional<DeclRef> defined_by(DeclRef forward);
 
-    /// What can be written after the `.` or `::` of @p use, whose own name does not
-    /// matter: the declarations of the nearest class first, then of what it extends.
+    /// What can be written where @p use has its name, which does not matter, behind a `.` or
+    /// a `::`: the declarations of the nearest class first, then of what it extends; the
+    /// arguments of what is called; the parameters of a class.
     struct Members {
         std::vector<std::vector<DeclRef>> levels;
-        bool array{false}; ///< the methods of an array or a queue
+        /// What the language gives it: the methods of an array, a string, an enum.
+        std::span<const std::string_view> methods;
         bool body{false};  ///< @p use names a body that is outside of its class: `C::f`
     };
     Members members(uint32_t shard, const Use& use);
@@ -316,6 +316,7 @@ class Resolver {
         std::vector<std::pair<Context, Id>> keys;
         /// Of a Builtin that is an enum: the shard and the expression that writes it.
         std::pair<uint32_t, Id> enumeration{0, kNone};
+        bool text{false}; ///< of a Builtin that is a `string`
 
         /// Nothing the project declares.
         bool foreign() const { return kind == Builtin || kind == Outside; }
@@ -381,6 +382,7 @@ class Resolver {
         std::set<ScopeRef> scopes;
         std::set<DeclRef> parameters;
     };
+    void add_given(Members& result, ScopeRef scope);
     void add_members(Members& result, const Type& of, Listed& listed);
     /// The nearest type with the name of @p parameter: what a module that nothing in the
     /// project instantiates is likely given.  To suggest only, never what a name means.

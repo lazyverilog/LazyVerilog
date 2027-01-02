@@ -5114,3 +5114,73 @@ module sub(input logic s_i); endmodule
               Labels{"P_A"});
     }
 }
+
+TEST_CASE("completion: the arguments of a call and the parameters of a class, by name",
+          "[completion]") {
+    using Labels = std::set<std::string>;
+    const std::string head =
+        "class c #(type T = int, int WID = 3);\n  static int z;\n  localparam L = 1;\n"
+        "  function new(int size, int seed = 0); endfunction\n"
+        "  function void init(int cycles, int pc, bit zip); endfunction\nendclass\n"
+        "module sub #(parameter DEPTH = 1) (input logic d, input logic en);\nendmodule\n"
+        "module t;\n  function automatic int f(int alpha, int beta = 1); return alpha; endfunction\n"
+        "  c h; logic pc_x;\n";
+    const auto offers = [&](const std::string& body, std::string_view behind) {
+        Analyzer analyzer;
+        const std::string uri = "file:///named_arguments.sv";
+        const auto text = head + body + "\nendmodule\n";
+        analyzer.open(uri, text);
+        const auto params = completion_params_after(uri, text, std::string(behind));
+        const auto state = completion_document_state(analyzer, params);
+        Labels labels;
+        for (const auto& item : complete(params, state, analyzer, DesignConfig{}).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    const Labels init{".cycles", ".pc", ".zip"};
+    CHECK(offers("  initial h.init(.cycles(1), .pc(2));", "init(.") == init);
+    CHECK(offers("  initial h.init(.cycles(1), .pc(2));", "1), .pc") == Labels{".pc"});
+    CHECK(offers("  initial h.init(.cycles(1), .zip(2));", "1), .") == Labels{".pc", ".zip"});
+    CHECK(offers("  initial h = new(.size(1));", "new(.") == Labels{".size", ".seed"});
+    CHECK(offers("  assign pc_x = f(.alpha(1), .beta(2));", "1), .") == Labels{".beta"});
+    // As it is typed.
+    CHECK(offers("  initial begin\n    h.init(.);\n  end", "init(.") == init);
+    CHECK(offers("  initial begin\n    h.init(.\n  end", "init(.") == init);
+    CHECK(offers("  initial begin\n    h.init(.cycles(1), .);\n  end", "1), .") ==
+          Labels{".pc", ".zip"});
+    CHECK(offers("  initial begin\n    h.init(.z);\n  end", "init(.z") == Labels{".zip"});
+    // Of lists in each other, the one around the dot.
+    CHECK(offers("  sub u (.d(f(.alpha(1))), .en(1));", "f(.") == Labels{".alpha", ".beta"});
+    CHECK(offers("  sub u (.d(f(.alpha(1))), .en(1));", "))), .") == Labels{".en"});
+    CHECK(offers("  sub #(.DEPTH(f(.alpha(1)))) u ();", "f(.") == Labels{".alpha", ".beta"});
+    CHECK(offers("  sub #(.DEPTH(2)) u ();", "#(.") == Labels{".DEPTH"});
+    // A class has no localparam that is given.
+    CHECK(offers("  c #(.T(bit), .WID(1)) k;", "#(.") == Labels{".T", ".WID"});
+    CHECK(offers("  initial c #(.T(bit), .WID(1))::z = 1;", "bit), .") == Labels{".WID"});
+    // Nobody knows what is called.
+    CHECK(offers("  initial nobody(.a(1));", "nobody(.").empty());
+    // An argument of a macro that drops it.
+    CHECK(offers("  initial `NOBODY(f(.alpha(1)));", "f(.") == Labels{".alpha", ".beta"});
+}
+
+TEST_CASE("completion: the methods the language gives an enum and a string", "[completion]") {
+    using Labels = std::set<std::string>;
+    Analyzer analyzer;
+    const std::string uri = "file:///value_methods.sv";
+    const std::string text = "module t;\n  typedef enum {A, B} e_t;\n  e_t e; e_t many[3]; string s; int i;\n"
+                             "  initial begin\n    i = e.num();\n    i = s.len();\n    i = i.x;\n"
+                             "    i = many.size();\n  end\nendmodule\n";
+    analyzer.open(uri, text);
+    const auto offers = [&](std::string_view behind) {
+        const auto [line, col] = pos_after(text, behind);
+        Labels labels;
+        for (const auto& item : complete_at(analyzer, uri, line, col).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    CHECK(offers("= e.") == Labels{"first", "last", "next", "prev", "num", "name"});
+    CHECK(offers("= s.").contains("toupper"));
+    CHECK_FALSE(offers("= s.").contains("push_back"));
+    CHECK(offers("= i.").empty());
+    CHECK(offers("many.").contains("size"));
+}

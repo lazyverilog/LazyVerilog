@@ -149,9 +149,13 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
         if (!result)
             result.emplace();
         const auto found = names->completion.members(shard, *use);
-        result->array |= found.array;
-        const auto [of, dot] = graph.behind(*use);
-        result->scope = !dot;
+        const auto [of, by] = graph.behind(*use);
+        if (by == names::By::Specialization && found.levels.empty())
+            return std::nullopt; // of a module
+        for (const auto method : found.methods)
+            if (std::ranges::find(result->methods, method) == result->methods.end())
+                result->methods.emplace_back(method);
+        result->by = by;
         result->constructor |= found.body || graph.exprs[of].kind == names::ExprKind::Super;
         add_members(around, found.levels, {}, *result);
     }
