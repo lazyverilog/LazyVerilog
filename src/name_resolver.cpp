@@ -1669,14 +1669,7 @@ Resolver::Members Resolver::visible(uint32_t shard, std::pair<int, int> place,
 Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
     Members result;
     const auto& graph = project_.graph(shard);
-    if (use.qualifier == kNone)
-        return result;
-    auto of = use.qualifier;
-    bool dot = use.role == Role::Member;
-    if (use.role == Role::Unwritten) {
-        dot = graph.exprs[of].kind == ExprKind::Member;
-        of = graph.exprs[of].base;
-    }
+    const auto [of, dot] = graph.behind(use);
     if (of == kNone)
         return result;
     const Context at{shard, use.scope, {}, use.line, use.col};

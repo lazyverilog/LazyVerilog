@@ -59,6 +59,19 @@ Id Graph::scope_at(std::pair<int, int> place) const {
     return innermost;
 }
 
+Graph::Behind Graph::behind(const Use& use) const {
+    if (use.qualifier == kNone)
+        return {};
+    switch (use.role) {
+    case Role::Member: return {use.qualifier, true};
+    case Role::Scoped: return {use.qualifier, false};
+    case Role::Unwritten:
+    case Role::Unhandled:
+        return {exprs[use.qualifier].base, exprs[use.qualifier].kind == ExprKind::Member};
+    default: return {};
+    }
+}
+
 std::pair<const Import*, const Import*> Graph::imported(Id scope) const {
     const auto found = std::ranges::equal_range(imports, scope, {}, &Import::scope);
     const auto* begin = imports.data() + (found.begin() - imports.begin());
@@ -1983,6 +1996,19 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         const auto separates = [](TokenKind kind) {
             return kind == TokenKind::Dot || kind == TokenKind::DoubleColon;
         };
+        // Of each that opens one, the index past what closes it.
+        std::vector<size_t> past_bracket(skipped.tokens.size(), skipped.tokens.size());
+        std::vector<size_t> open;
+        for (size_t i = 0; i < skipped.tokens.size(); ++i) {
+            const auto kind = skipped.tokens[i].kind;
+            if (kind == TokenKind::OpenParenthesis || kind == TokenKind::OpenBracket) {
+                open.push_back(i);
+            } else if ((kind == TokenKind::CloseParenthesis || kind == TokenKind::CloseBracket) &&
+                       !open.empty()) {
+                past_bracket[open.back()] = i + 1;
+                open.pop_back();
+            }
+        }
         auto before = TokenKind::Unknown;
         // Of a path, by the index of the token behind it.
         std::unordered_map<size_t, Id> paths;
@@ -1990,32 +2016,29 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             const auto& token = skipped.tokens[i];
             if (Builder::is_name(token)) {
                 builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
-                builder.use(token, separates(before) ? Role::Unhandled : Role::Skipped);
                 // `pkg::cls:: x;` in a class, where the parser sees no declaration.
-                Id base = kNone;
-                if (separates(before))
-                    if (const auto it = paths.find(i - 1); it != paths.end())
-                        base = it->second;
-                if (!separates(before) || base != kNone) {
-                    const auto path = builder.expr(!separates(before)         ? ExprKind::Name
-                                                   : before == TokenKind::Dot ? ExprKind::Member
-                                                                              : ExprKind::Scoped,
-                                                   builder.string(token.valueText()), base);
-                    // `#(...)`, which makes no other class of it for what is asked here.
+                const auto it = separates(before) ? paths.find(i - 1) : paths.end();
+                if (separates(before) && it == paths.end()) {
+                    builder.use(token, Role::Unhandled);
+                } else {
+                    auto path = builder.expr(!separates(before)         ? ExprKind::Name
+                                             : before == TokenKind::Dot ? ExprKind::Member
+                                                                        : ExprKind::Scoped,
+                                             builder.string(token.valueText()),
+                                             separates(before) ? it->second : kNone);
+                    if (separates(before))
+                        builder.use(token, Role::Unhandled, path);
+                    else
+                        builder.use(token, Role::Skipped);
+                    const auto is = [&](size_t at, TokenKind kind) {
+                        return at < skipped.tokens.size() && skipped.tokens[at].kind == kind;
+                    };
                     auto next = i + 1;
-                    if (next + 1 < skipped.tokens.size() &&
-                        skipped.tokens[next].kind == TokenKind::Hash &&
-                        skipped.tokens[next + 1].kind == TokenKind::OpenParenthesis) {
-                        int depth = 0;
-                        for (++next; next < skipped.tokens.size(); ++next) {
-                            const auto kind = skipped.tokens[next].kind;
-                            depth += int(kind == TokenKind::OpenParenthesis) -
-                                     int(kind == TokenKind::CloseParenthesis);
-                            if (depth == 0)
-                                break;
-                        }
-                        ++next;
-                    }
+                    // `#(...)`, which makes no other class of it for what is asked here.
+                    if (is(next, TokenKind::Hash) && is(next + 1, TokenKind::OpenParenthesis))
+                        next = past_bracket[next + 1];
+                    for (; is(next, TokenKind::OpenBracket); next = past_bracket[next])
+                        path = builder.expr(ExprKind::Select, kNone, path);
                     paths.emplace(next, path);
                     if (next < skipped.tokens.size() && separates(skipped.tokens[next].kind))
                         builder.behind(

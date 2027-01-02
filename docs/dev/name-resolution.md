@@ -65,10 +65,11 @@ that a single package has, for a file no package `include`s yet. Where a name le
 can follow one (go-to-definition, hover, completion), asks one made `For::Definition`. All
 three read the same graphs.
 
-What the parse did not read (a branch that is off, the text of a `` `define ``) has no names in
-the graph. Hover and definition read such a place again (`names::read_unread()`), and
-completion answers from a parse that has the branch on, or the text of the macro as code
-(`Analyzer::read_at()`).
+What the parse did not read (a branch that is off, the text of a `` `define ``, an argument
+that a macro drops, as an assertion macro does outside of simulation) has no names in the
+graph. Hover and definition read such a place again (`names::read_unread()`), and
+completion answers from a parse that has the branch on, the text of the macro as code, or the
+call as one of a system task (`Analyzer::read_at()`).
 
 An edit that declares a signal asks `OwnNames` whether the name is declared where it is used.
 It is this resolver over the text that is edited and what that `include`s.

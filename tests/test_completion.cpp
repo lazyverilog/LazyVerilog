@@ -4909,4 +4909,38 @@ module sub(input logic s_i); endmodule
         CHECK(offers(text, "    q::") == Labels{"P_A"});
         CHECK(offers("`ifdef NO\n" + text + "`endif\n", "    q::") == Labels{"P_A"});
     }
+    SECTION("an argument that the macro drops") {
+        const std::string head = "`define NOP(n, x, c = `CLK)\n`define USE(n, x) assign n = x;\n"
+                                 "module t;\n  typedef struct {logic g1; logic g2;} g_t;\n"
+                                 "  g_t g; i_f ii(); logic w;\n";
+        for (const std::string macro : {"NOP", "NOBODY"}) {
+            const auto call = "  `" + macro + "(A, w == g.g1 |=> ##1 $rose(g.g2) &&\n"
+                              "      ii.v_i == q::P_A)\n";
+            const auto inner = "  `" + macro + "(B, `USE(w, g.g1))\n  `USE(w, `" + macro +
+                               "(C, ii.v_i))\n";
+            for (const std::string around : {"", "`ifdef NO\n"}) {
+                const auto text = head + around + call + inner + (around.empty() ? "" : "`endif\n") +
+                                  "  initial begin\n    `" + macro + "(D, g.g2);\n  end\nendmodule\n";
+                CHECK(offers(text, "w == g.") == Labels{"g1", "g2"});
+                CHECK(offers(text, "$rose(g.") == Labels{"g1", "g2"});
+                CHECK(offers(text, "      ii.") == Labels{"v_i"});
+                CHECK(offers(text, "== q::") == Labels{"P_A"});
+                CHECK(offers(text, "(w, g.") == Labels{"g1", "g2"});
+                CHECK(offers(text, "(C, ii.") == Labels{"v_i"});
+                CHECK(offers(text, "(D, g.") == Labels{"g1", "g2"});
+            }
+            // As it is typed, the end is not there yet.
+            CHECK(offers(head + "  `" + macro + "(A, g.\nendmodule\n", "(A, g.") ==
+                  Labels{"g1", "g2"});
+        }
+        CHECK(offers(head + "  `USE(w, g.)\nendmodule\n", "(w, g.") == Labels{"g1", "g2"});
+        // Of an element, and between the members of a class.
+        CHECK(offers(head + "  g_t h [4][2];\n  `NOP(A, h[w[0]][1].g1)\nendmodule\n", "[1].") ==
+              Labels{"g1", "g2"});
+        CHECK(offers("`define NOP(x)\nclass c;\n  struct {logic g1;} g;\n  `NOP(g.)\nendclass\n",
+                     "(g.") == Labels{"g1"});
+        // The text of a macro that calls another.
+        CHECK(offers("`define NOP(x)\n`define ALL(x) `NOP(q::P + x)\n", "NOP(q::") ==
+              Labels{"P_A"});
+    }
 }

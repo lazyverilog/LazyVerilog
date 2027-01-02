@@ -196,7 +196,9 @@ enum class Role : uint8_t {
     /// name, if anything, stands apart.  `name` is empty, `qualifier` a Member or
     /// Scoped of an empty name, and the position right after the dot.
     Unwritten,
-    Unhandled, ///< a place the builder has no rule for
+    /// A place the builder has no rule for.  Of a name the parser skipped, `qualifier` is
+    /// the Member or Scoped it is, when what stands before the dot is known.
+    Unhandled,
 };
 
 /// How the use spells the name; see RefForm.
@@ -280,6 +282,12 @@ struct Graph {
     std::pair<const Decl*, const Decl*> declared(Id name) const;
     std::pair<const Use*, const Use*> used(Id name) const;
     std::pair<const Import*, const Import*> imported(Id scope) const;
+    /// What the name of a use stands behind, and by what.
+    struct Behind {
+        Id base{kNone}; ///< or none: by neither, or not known
+        bool dot{false}; ///< or `::`
+    };
+    Behind behind(const Use& use) const;
     /// The innermost scope around a place.
     Id scope_at(std::pair<int, int> place) const;
     bool operator==(const Graph&) const = default;

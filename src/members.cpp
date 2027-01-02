@@ -83,10 +83,12 @@ Analyzer::read_at(const std::shared_ptr<const DocumentState>& state, size_t offs
     const auto names = names_around(state).names;
     const auto shards = names->project.shards_of(uri_from_path(state->normalized_path));
     const names::Graph nothing; // as of a file of `define`s
-    const auto line = std::count(state->text.begin(), state->text.begin() + offset, '\n');
+    const auto before = std::string_view(state->text).substr(0, offset);
+    const auto line = std::ranges::count(before, '\n');
+    const auto col = lsp_column_width(before.substr(before.rfind('\n') + 1));
     const auto text = names::reading_at(
         state->text, shards.empty() ? nothing : names->project.graph(shards.front()),
-        int(line) + 1, offset);
+        int(line) + 1, int(col), offset);
     if (!text)
         return state;
     auto read = make_state(state->uri, *text);
@@ -124,8 +126,7 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
         // The name right behind the dot, or the mark that there is none.
         const auto use = std::ranges::find_if(graph.uses, [&](const names::Use& each) {
             return std::pair{each.line, each.col} == behind && each.macro == names::kNone &&
-                   (each.role == names::Role::Member || each.role == names::Role::Scoped ||
-                    each.role == names::Role::Unwritten);
+                   graph.behind(each).base != names::kNone;
         });
         if (use == graph.uses.end())
             continue;
@@ -133,12 +134,9 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
             result.emplace();
         const auto found = names->definition.members(shard, *use);
         result->array |= found.array;
-        result->scope = use->role == names::Role::Scoped ||
-                        (use->role == names::Role::Unwritten &&
-                         graph.exprs[use->qualifier].kind == names::ExprKind::Scoped);
-        const auto of = use->role == names::Role::Unwritten ? graph.exprs[use->qualifier].base
-                                                            : use->qualifier;
-        result->super |= of != names::kNone && graph.exprs[of].kind == names::ExprKind::Super;
+        const auto [of, dot] = graph.behind(*use);
+        result->scope = !dot;
+        result->super |= graph.exprs[of].kind == names::ExprKind::Super;
         add_members(around, found.levels, {}, *result);
     }
     return result;
