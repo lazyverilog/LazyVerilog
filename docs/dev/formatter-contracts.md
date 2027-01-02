@@ -252,15 +252,16 @@ itself. The invariant "the alignment engine computes every column" checks that:
 only the function that takes the engine's columns and the one that moves them
 with their line may set a `target_column`. It is a check of the source text: it does not see a write
 through a reference to the whole `AlignMetadata`, and it says nothing about how
-a row reader reads its tokens. Six functions still decide more than a role
-says, and the item parser should say it instead:
+a row reader reads its tokens.
 
-- `can_hold_assignment()`: which lines the statement aligner leaves alone;
-- `assignment_row()`: which operator is the statement's;
-- `declaration_semicolon()`: which `;` ends a declaration;
-- `unpacked_dimension()`: which `[` after a port's name opens its dimension;
-- `add_header_port()`: what a port without a direction starts with;
-- `after_macro_line()`: where a port after a macro line starts.
+A row reader classifies nothing either. Which operator a statement assigns
+with (`StatementAssign`, `NonblockingAssign`), where a declaration ends
+(`DeclarationEnd`), which `[` opens a declarator's dimension
+(`TrailingDimensionOpen`) and what a port starts with (`PortDirection`,
+`PortTypeName`) are the item parser's roles. The invariant "consumers do not
+classify tokens" checks that AlignPass asks no token's kind, trait or depth
+but for two lexical reads it lists: the `assign` that counts for the target's
+column, and a `{` left open at the line's end.
 
 `tests/test_formatter_align.cpp` tests the engine on hand-made rows, and
 `tests/test_formatter_regressions.cpp` the aligners on source text.

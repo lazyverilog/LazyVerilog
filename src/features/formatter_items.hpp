@@ -1604,14 +1604,16 @@ private:
                ((k == TK::OpenParenthesis || k == TK::OpenBrace) && !opens_elements(before));
     }
 
-    // ---- declarations var_declaration lines up ---------------------------------
+    // ---- declarations and assignments ------------------------------------------
 
     // At the first token of every item and brace-body member, past its
     // attributes: does a declaration var_declaration lines up start there?
     // Read up to the next item's or member's start.  Its first token takes
-    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen, and
-    // its declarators their own roles (declarators()).  A port declared in a
-    // body (`output reg q = 1;`) takes them but for DeclarationStart.
+    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen, its
+    // `;` DeclarationEnd, and its declarators their own roles (declarators()).
+    // A port declared in a body (`output reg q = 1;`) takes them, too, but
+    // starts with a PortDirection.  An item that is neither can assign
+    // (statement_assignment()).
     void declarations() {
         std::vector<size_t> units;
         for (size_t x = 0; x < size(); ++x)
@@ -1628,19 +1630,41 @@ private:
                 first = n;
             }
             VariableDeclaration d;
-            if (role(first) != TokenRole::None)
-                continue;
-            if (declares_variable(first, end, d))
+            const bool plain = role(first) == TokenRole::None;
+            if (plain && declares_variable(first, end, d)) {
                 set_role(first, TokenRole::DeclarationStart);
-            else if (!declares_port(first, end, d))
+            } else if (plain && declares_port(first, end, d)) {
+                set_role(first, TokenRole::PortDirection);
+            } else {
+                statement_assignment(first, end);
                 continue;
+            }
+            if (d.end < size() && kind(d.end) == TK::Semicolon)
+                set_role(d.end, TokenRole::DeclarationEnd);
             if (d.packed != npos && role(d.packed) == TokenRole::None)
                 set_role(d.packed, TokenRole::PackedDimensionOpen);
             declarators(d.name, d.end);
         }
     }
+    // The assignment operator of the item from `first` to `end`, which
+    // declares no variable and no port: StatementAssign, but for a `<=`
+    // (operators()).  Nothing is assigned by a clocking signal (`input a =
+    // top.b;`) or where an `=` names the C linkage (`import "DPI-C" c_f =
+    // function void f();`), nor in a macro's arguments.
+    void statement_assignment(size_t first, size_t end) {
+        const SyntaxFacts& at = t_[first].immutable.syntax;
+        if (at.member_kind != ItemKind::None || at.paren_depth > 0 || is_port_direction(kind(first)) ||
+            kind(first) == TK::ImportKeyword || kind(first) == TK::ExportKeyword)
+            return;
+        const size_t op = first_beside(first, end, [&](size_t k) {
+            return is_assignment_op(kind(k)) && role(k) != TokenRole::RelationalLessEqual;
+        });
+        if (op != npos && role(op) == TokenRole::None)
+            set_role(op, TokenRole::StatementAssign);
+    }
     // `module m (input logic [7:0] a = 1, b, bus_if.master c);` -- the ports
-    // of a header take the roles of declarators, too.  A name alone is one
+    // of a header take the roles of declarators, too, and what each starts
+    // with a PortDirection or a PortTypeName.  A name alone is a declarator
     // after a port that declares (`b`), and else a non-ANSI header's.  A macro
     // alone is none (`` `PORTS ``, `` `P, ``): what it stands for is not known,
     // so not whether the names after it declare.  One that ends an item is the
@@ -1671,6 +1695,8 @@ private:
                 // `.a(x)`, `input .a(x)`, `{a, b}` -- an explicit port and a
                 // non-ANSI header's concatenation declare no name.
                 const size_t second = first == npos ? npos : next_code_before(first + 1, stop);
+                if (first != npos && is_port_direction(kind(first)))
+                    set_role(first, TokenRole::PortDirection);
                 if (first == npos || kind(first) == TK::Dot || kind(first) == TK::OpenBrace ||
                     (second != npos && role(second) == TokenRole::NamedItemDot))
                     continue;
@@ -1679,6 +1705,9 @@ private:
                 declaration_semicolon(first, stop, eq);
                 if (read_port(first, stop, eq, d)) {
                     ansi = true;
+                    if (role(first) == TokenRole::None &&
+                        (kind(first) == TK::Identifier || kind(first) == TK::InterfaceKeyword))
+                        set_role(first, TokenRole::PortTypeName);
                     if (d.packed != npos && role(d.packed) == TokenRole::None)
                         set_role(d.packed, TokenRole::PackedDimensionOpen);
                     declarators(d.name, stop);
@@ -1701,8 +1730,9 @@ private:
         size_t end = npos;
     };
     // `a, b [2] = '{0, 1}` -- each declarator from the first one's `name` up
-    // to `end`: its name takes DeclaratorName, the `=` before its
-    // initializer InitializerAssign.  What starts with no name (`a, , b`,
+    // to `end`: its name takes DeclaratorName, the `[` of its first unpacked
+    // dimension TrailingDimensionOpen, the `=` before its initializer
+    // InitializerAssign.  What starts with no name (`a, , b`,
     // while the user types) is no declarator, and ends none after it.
     void declarators(size_t name, size_t end) {
         for (size_t begin = name; begin < end;) {
@@ -1713,10 +1743,13 @@ private:
                 continue;
             if (role(first) == TokenRole::None)
                 set_role(first, TokenRole::DeclaratorName);
-            size_t eq = npos;
-            declaration_semicolon(first, comma, eq);
+            const size_t eq = first_beside(first, comma, [&](size_t k) { return kind(k) == TK::Equals; });
             if (eq != npos)
                 set_role(eq, TokenRole::InitializerAssign);
+            const size_t dimension = first_beside(first, eq != npos ? eq : comma,
+                                                  [&](size_t k) { return kind(k) == TK::OpenBracket; });
+            if (dimension != npos)
+                set_role(dimension, TokenRole::TrailingDimensionOpen);
         }
     }
     static bool opens_group(TK k) {
@@ -1727,24 +1760,22 @@ private:
         const size_t close = match(open);
         return close == npos || close <= open || close >= end ? npos : close;
     }
-    // The declaration's top-level `;` before `end`, npos when a group runs
-    // past `end` first or none comes; `eq` its first top-level `=`.
+    // The declaration's top-level `;` before `end`, or npos; `eq` its first
+    // top-level `=`.
     size_t declaration_semicolon(size_t first, size_t end, size_t& eq) const {
-        eq = npos;
-        for (size_t k = first; k < end; ++k) {
-            if (!code(t_[k]))
-                continue;
-            if (opens_group(kind(k))) {
-                k = close_before(k, end);
-                if (k == npos)
-                    break;
-                continue;
-            }
-            if (eq == npos && kind(k) == TK::Equals)
-                eq = k;
-            if (kind(k) == TK::Semicolon)
+        const size_t semi = first_beside(first, end, [&](size_t k) { return kind(k) == TK::Semicolon; });
+        eq = first_beside(first, semi == npos ? end : semi, [&](size_t k) { return kind(k) == TK::Equals; });
+        return semi;
+    }
+    // The first code token in [first, end) that `is` holds for and that stands
+    // in no bracket `first` is not in, else npos.  A `(` never closed, as
+    // while the user types, holds nothing past its item.
+    template <class Is>
+    size_t first_beside(size_t first, size_t end, Is is) const {
+        const size_t around = t_[first].immutable.syntax.enclosing_open;
+        for (size_t k = first; k < end; ++k)
+            if (code(t_[k]) && t_[k].immutable.syntax.enclosing_open == around && is(k))
                 return k;
-        }
         return npos;
     }
     // The first top-level `,` in [begin, end), else `end`.

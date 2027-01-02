@@ -475,6 +475,10 @@ enum class TokenRole : uint8_t {
                          // would be a NonblockingAssign (`q = 1;` then `<= d;`), which still
                          // assigns.  Read with the token's kind: only a unary-capable kind
                          // binds to its operand.
+    StatementAssign,     // any other assignment operator of an item that declares nothing, the first
+                         // one outside its brackets: `y = a;`, `x += 1;`, `assign y = a;`,
+                         // `parameter W = 8;`, `bins b = {1};` -- an item's `<=` is a
+                         // NonblockingAssign; read through assigns()
     TrailingDimensionOpen,  // the `[` of a declarator's unpacked dimension: `logic m [4];`
     MacroItemEnd,        // the last token of a macro invocation (the macro, or its arguments'
                          // `)`) that ends its item with no `;` of its own: `` `uvm_info(...) ``,
@@ -497,6 +501,13 @@ enum class TokenRole : uint8_t {
     DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
                          // declares variables var_declaration lines up: `logic [7:0] a;`,
                          // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
+    DeclarationEnd,      // the `;` that ends what a DeclarationStart starts, or a port declared in
+                         // a body: `logic a;`, `input logic b;`
+    PortDirection,       // the direction a port starts with, past attributes, in a header or in a
+                         // body: `input logic a`, `output .b(x)` -- not a clocking signal's or a
+                         // subroutine formal's
+    PortTypeName,        // what a header's port with no direction starts with when its type is a
+                         // name: `bus_if.master m`, `interface.slave s`, `my_t x`
     HeaderImport,        // the `import` of a module header's own import, `module m import p::*; (...)`
                          // -- not a module item's, a package's or a DPI one
     PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type,
@@ -651,6 +662,13 @@ struct SyntaxFacts {
     bool in_outer_unit{false};
 };
 
+// Does this token assign for its item?  Each item has one such operator at
+// most.  A `<=` in a case item's label (`a <= b: y = 1;`) compares.
+constexpr bool assigns(const SyntaxFacts& s) {
+    return s.item_kind != ItemKind::CaseItem &&
+           (s.role == TokenRole::StatementAssign || s.role == TokenRole::NonblockingAssign);
+}
+
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes
 // simpler.  Example: an opening parenthesis can be known to start an argument
 // list without deciding whether that list is rendered on one line or many lines.
@@ -783,7 +801,7 @@ struct BlankLineMetadata { int before{0}; };
 // Where a macro ends its item is a role (TokenRole::MacroItemEnd, the item
 // parser's), and a macro's configured role a lexeme fact
 // (LexemeFacts::macro_role); neither is here.
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; };
+struct MacroMetadata { bool suppress_wrapping{false}; };
 
 struct MutableData {
     WrapMetadata wrap;

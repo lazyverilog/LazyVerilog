@@ -134,6 +134,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::NonblockingAssign: return "NonblockingAssign";
     case TokenRole::RelationalLessEqual: return "RelationalLessEqual";
     case TokenRole::PrefixOperator: return "PrefixOperator";
+    case TokenRole::StatementAssign: return "StatementAssign";
     case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
     case TokenRole::MacroItemEnd: return "MacroItemEnd";
     case TokenRole::MacroBlockBegin: return "MacroBlockBegin";
@@ -143,6 +144,9 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::ListComma: return "ListComma";
     case TokenRole::EventSeparator: return "EventSeparator";
     case TokenRole::DeclarationStart: return "DeclarationStart";
+    case TokenRole::DeclarationEnd: return "DeclarationEnd";
+    case TokenRole::PortDirection: return "PortDirection";
+    case TokenRole::PortTypeName: return "PortTypeName";
     case TokenRole::HeaderImport: return "HeaderImport";
     case TokenRole::PackedDimensionOpen: return "PackedDimensionOpen";
     case TokenRole::EnumValueAssign: return "EnumValueAssign";
@@ -291,8 +295,7 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
             << " target_column=" << mut.align.target_column << "\n";
         out << "  mutable.space: spaces_before=" << mut.space.spaces_before << "\n";
         out << "  mutable.blank: before=" << mut.blank.before << "\n";
-        out << "  mutable.macro: suppress_alignment=" << bool01(mut.macro.suppress_alignment)
-            << " suppress_wrapping=" << bool01(mut.macro.suppress_wrapping) << "\n";
+        out << "  mutable.macro: suppress_wrapping=" << bool01(mut.macro.suppress_wrapping) << "\n";
         out << "\n";
     }
 

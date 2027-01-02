@@ -918,6 +918,51 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     }
 }
 
+TEST_CASE("items: what an item assigns with, where a declaration ends and what a port starts with",
+          "[formatter][items]") {
+    using svfmt::TokenRole;
+    auto roles = [](const std::string& source, TokenRole role) {
+        std::string out;
+        for (const ItemFacts& f : items(source))
+            if (f.role == role)
+                out += (out.empty() ? "" : " ") + f.text;
+        return out;
+    };
+    // One operator per item, outside its brackets.
+    auto assigns = [&](const std::string& body) { return roles(in_module(body), TokenRole::StatementAssign); };
+    CHECK(assigns("assign a = b;\nparameter W = 8, D = 4;\ndefparam u.p = 1;") == "= = =");
+    CHECK(assigns("initial begin x = (y == z); m[i += 1] += 2; {a, b} <<= 1; l: c = d; end") == "= += <<= =");
+    CHECK(assigns("always_comb case (s)\n  A, B: y = 1;\nendcase") == "=");
+    CHECK(assigns("covergroup g; c : coverpoint x { bins b = {1}; option.w = 2; } endgroup") == "= =");
+    // What declares, names a linkage, drives no target or compares has none.
+    for (const char* body : {"logic a = 1;", "const int c = 1;", "input a = 1;", "typedef enum { A = 1 } e_t;",
+                             "import \"DPI-C\" c_f = function void f();", "sub #(.P(1)) u (.a(b));",
+                             "clocking cb @(posedge c); input v = top.v; endclocking",
+                             "initial begin f(x = 1); q <= d; end", "initial for (i = 0; i < 4; i += 1) f();"}) {
+        INFO(body);
+        CHECK(assigns(body).empty());
+    }
+    // One `;` per declaration, past its brackets and while one is open.
+    auto ends = [&](const std::string& body) { return roles(in_module(body), TokenRole::DeclarationEnd).size() / 2 + 1; };
+    CHECK(ends("logic a;\nint b [2] = '{0, 1}, c;\ninput d;") == 3);
+    CHECK(ends("typedef struct packed { logic x; logic y; } s_t;") == 2);
+    CHECK(roles(in_module("assign a = b;\nclocking cb @(posedge c); input v; endclocking"),
+                TokenRole::DeclarationEnd).empty());
+
+    auto ports = [&](const std::string& list, TokenRole role) { return roles("module m (" + list + ");\nendmodule\n", role); };
+    CHECK(ports("(* k *) input a, b, output .c(d), inout wire e, ref f", TokenRole::PortDirection) ==
+          "input output inout ref");
+    CHECK(ports("bus_if.master a, interface.slave b, my_t c, logic d, input my_t e, `T f", TokenRole::PortTypeName) ==
+          "bus_if interface my_t");
+    CHECK(ports("a, b", TokenRole::PortTypeName).empty());
+    CHECK(roles(in_module("input a;\noutput reg b;\nfunction void f(input c); endfunction"),
+                TokenRole::PortDirection) == "input output");
+
+    // The first unpacked dimension of each declarator, not an index in its
+    // initializer.
+    CHECK(roles(in_module("logic [1:0] a [2][3], b = c[0], d [4] = e[1];"), TokenRole::TrailingDimensionOpen) == "[ [");
+}
+
 TEST_CASE("items: an item that declares variables is a Declaration", "[formatter][items]") {
     using svfmt::TokenRole;
     // Both follow from how far the type name reaches (type_name_end()).
@@ -1024,7 +1069,7 @@ TEST_CASE("items: a modport's directions", "[formatter][items]") {
     CHECK(tok(v, "b").role == TokenRole::None);
     CHECK(tok(v, ".").role == TokenRole::NamedItemDot);
     CHECK(tok(v, "`P").role == TokenRole::None);
-    CHECK(tok(v, "input", 1).role == TokenRole::None);
+    CHECK(tok(v, "input", 1).role == TokenRole::PortDirection);
 }
 
 TEST_CASE("items: an instance's named connections", "[formatter][items]") {

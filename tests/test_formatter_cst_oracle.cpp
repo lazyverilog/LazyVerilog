@@ -49,6 +49,9 @@ struct Owner {
     // The parameter override the token belongs to is an instance's, not a
     // class specialization's.
     bool of_instance = false;
+    // The declaration the token belongs to declares variables
+    // (declares_variables()).
+    bool declares = false;
 };
 
 // Does `node` declare variables var_declaration lines up -- a variable, net,
@@ -100,7 +103,7 @@ void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::Buff
         const bool of_instance = gp && gp->kind == SyntaxKind::ParameterValueAssignment && gp->parent &&
                                  gp->parent->kind == SyntaxKind::HierarchyInstantiation;
         out[loc.offset()] = {tok.kind,   owner->kind, gp ? gp->kind : SyntaxKind::Unknown,
-                             replicated, enum_member, of_variable, of_instance};
+                             replicated, enum_member, of_variable, of_instance, declares_variables(*owner)};
     }
 }
 
@@ -240,6 +243,18 @@ const std::vector<Fact>& facts() {
         {"initializer assign",
          [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::InitializerAssign; },
          [](const Owner& o) { return o.kind == TokenKind::Equals && o.of_variable; }},
+        {"declaration end",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::DeclarationEnd; },
+         [](const Owner& o) { return o.kind == TokenKind::Semicolon && o.declares; }},
+        // A header's port's or a body's; a subroutine formal and a clocking
+        // signal have no port header.
+        {"port direction",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::PortDirection; },
+         [](const Owner& o) {
+             return svfmt::is_port_direction(o.kind) &&
+                    (o.owner == SyntaxKind::VariablePortHeader || o.owner == SyntaxKind::NetPortHeader ||
+                     o.owner == SyntaxKind::InterfacePortHeader || o.owner == SyntaxKind::ExplicitAnsiPort);
+         }},
         {"connection open",
          [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::ConnectionOpen; },
          [](const Owner& o) {

@@ -2552,7 +2552,8 @@ public:
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
-        // DeclarationStart, PackedDimensionOpen, EnumValueAssign, ModportDirection,
+        // StatementAssign, DeclarationStart, DeclarationEnd, PortDirection, PortTypeName,
+        // PackedDimensionOpen, EnumValueAssign, ModportDirection,
         // DeclaratorName, InitializerAssign, ConnectionOpen,
         // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, an EventSeparator, a header's item_body,
@@ -2920,16 +2921,12 @@ public:
         }
         for (auto& t : tokens) {
             if (t.lex.is_whitespace_sensitive) {
-                t.mutable_.macro.suppress_alignment = true;
                 t.mutable_.macro.suppress_wrapping = true;
-            } else if (t.lex.is_directive) {
-                t.mutable_.macro.suppress_alignment = true;
             } else if (t.lex.kind == TK::MacroUsage) {
                 const std::string macro_name = MacroClassifier::extract_name(t.lex.text);
                 const bool whitespace_sensitive =
                     mc.is_whitespace_sensitive(t.lex.text) ||
                     local_whitespace_sensitive.count(macro_name) > 0;
-                t.mutable_.macro.suppress_alignment = true;
                 // Whitespace sensitivity is about the argument spelling; the
                 // role is about where the invocation sits among statements.
                 // They are independent -- a multi-line `define used as a
@@ -2941,7 +2938,6 @@ public:
                         size_t close = tokens[open].immutable.syntax.matching_token;
                         if (close != npos) {
                             for (size_t k = open + 1; k < close && k < tokens.size(); ++k) {
-                                tokens[k].mutable_.macro.suppress_alignment = true;
                                 tokens[k].mutable_.macro.suppress_wrapping = true;
                             }
                         }
@@ -3207,7 +3203,7 @@ public:
             // A port declares when the item parser read a declarator in it, or
             // when it has a direction (`input .a(x)` declares no name).
             auto declares_port = [&](const ListItem& item) {
-                return is_port_direction(tokens[item.first].lex.kind) ||
+                return find_role(tokens, item, TokenRole::PortDirection) != npos ||
                        find_role(tokens, item, TokenRole::DeclaratorName) != npos;
             };
             bool non_ansi_ports = kind == WrapListKind::ModulePorts && !items.empty();
@@ -4693,44 +4689,19 @@ private:
         spec.ends_at = BreakComment | BreakDirective | BreakForeign | BreakIndent;
         spec.grid = grid();
         align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
-            return can_hold_assignment(tokens, line) ? assignment_row(tokens, line, op_gap, row) : npos;
+            return assignment_row(tokens, line, op_gap, row);
         });
     }
-    // Is an `=` on the line, if any, a statement's?
-    static bool can_hold_assignment(const TokenStream& tokens, const RenderedLine& line) {
-        const Tok& first = tokens[line.first];
-        // What the line belongs to, which can start on a line before:
-        // `int a, // c` / `b = 2;`.
-        const size_t item = first.immutable.syntax.item_first;
-        const size_t start = item == npos ? npos : item_start(tokens, item, line.end);
-        const Tok& head = tokens[start == npos ? line.first : start];
-        // A declaration's columns belong to var_declaration.align, its
-        // qualified forms (`const int c = 1;`, `automatic int e = 1;`, `rand`,
-        // `static`, `var`, `local`, `protected`) included -- but not
-        // `local::x = 1;`, which assigns.
-        if (head.immutable.syntax.role == TokenRole::DeclarationStart || is_port_direction(head.lex.kind))
-            return false;
-        // A line continuing an expression is part of the statement above.
-        if (first.mutable_.wrap.continuation)
-            return false;
-        // `import "DPI-C" c_name = function void f();` -- the `=` names the C
-        // linkage; nothing is assigned.
-        if (kind_is(head, TK::ImportKeyword) || kind_is(head, TK::ExportKeyword))
-            return false;
-        // `parameter W = 8,` / `D = 4,` -- a later line of a wrapped parameter
-        // or argument list is placed by the list's own layout; its `=` is a
-        // default value.  (A `)` closing the list carries its own depth and
-        // starts whatever follows the list.)
-        if (first.immutable.syntax.paren_depth > 0 && !kind_is(first, TK::CloseParenthesis))
-            return false;
-        // `IDLE = 3'd0,` -- an enum member's columns belong to
-        // enum_declaration.align.
-        const size_t list = first.mutable_.wrap.list_open;
-        return list == npos || list >= tokens.size() ||
-               tokens[list].mutable_.wrap.list_kind != WrapListKind::EnumBody;
-    }
-    // The row of the line's first top-level assignment.
+    // The row of the line's first assignment, when the line starts what
+    // assigns: its statement, or the last of the labels before it (`A, // c` /
+    // `B: x = 1;`).
     size_t assignment_row(const TokenStream& tokens, const RenderedLine& line, int op_gap, AlignRow& row) const {
+        size_t op = line.first;
+        while (op < line.end && !assigns(tokens[op].immutable.syntax))
+            ++op;
+        if (op == line.end || tokens[line.first].mutable_.wrap.continuation ||
+            innermost_open(tokens, line.first) != innermost_open(tokens, op))
+            return npos;
         // The line's prefix is no part of the target: labels, a case item's
         // and a statement's (`4'h12: y = 5;`, `l1: y = 5;`), then `assign`.
         size_t target = line.first;
@@ -4746,19 +4717,12 @@ private:
                     prefix = 0;
             target = after;
         };
-        for (size_t k = line.first; k < line.end; ++k) {
-            if (!is_code_token(tokens[k]))
-                continue;
+        for (size_t k = line.first; k < op; ++k)
             if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon ||
                 tokens[k].immutable.syntax.role == TokenRole::LabelColon)
                 end_prefix(k);
-            // No stop at an operator: a case item's label can hold a `<=`.
-            if (kind_is(tokens[k], TK::Semicolon))
-                break;
-        }
         // `defparam a = 1, // c` / `b = 2;` -- the later line of a statement is
-        // no row of its own.  A labelled statement starts after its label:
-        // `A, // c` / `B: x = 1;`.
+        // no row of its own.
         const size_t item = tokens[target].immutable.syntax.item_first;
         if (item != npos && item_start(tokens, item, line.end) < line.first)
             return npos;
@@ -4768,29 +4732,10 @@ private:
         // either: `l1: (* k *) y = 5;`, `l1: /* c */ y = 5;`.
         if (target != line.first)
             row.lead += lead_width(tokens, line.first, target, row.indent + row.lead) - prefix;
-        size_t op = npos;
-        for (size_t k = target; k < line.end && op == npos; ++k) {
-            const Tok& t = tokens[k];
-            // Verbatim text before the operator keeps the line out.
-            if (is_passthrough(t))
+        // Verbatim text before the operator keeps the line out.
+        for (size_t k = target; k < op; ++k)
+            if (is_passthrough(tokens[k]))
                 return npos;
-            if (is_comment(t))
-                continue;
-            if (opens_group(t)) {
-                const size_t close = group_close_before(tokens, k, line.end);
-                if (close == npos)
-                    return npos;
-                for (; k < close; ++k)
-                    if (is_passthrough(tokens[k]))
-                        return npos;
-            } else if (!t.mutable_.macro.suppress_alignment && is_assignment_op(t.lex.kind) &&
-                       // A constraint's `size <= 8` compares.
-                       t.immutable.syntax.role != TokenRole::RelationalLessEqual) {
-                op = k;
-            }
-        }
-        if (op == npos)
-            return npos;
         row.cells = {{.prefix = prefix, .width = rendered_width(tokens, target, op), .anchor = op, .gap = op_gap}};
         // A comment or an escaped name keeps a blank before the operator
         // whatever assignment_operator_spacing says; the blank is part of the
@@ -4821,21 +4766,6 @@ private:
         spec.grid = grid();
         align_lines(tokens, spec, lines,
                     [&](const RenderedLine& line, AlignRow& row) { return variable_row(tokens, line, row); });
-    }
-    // The `;` of the declaration at `first`, or `end` when none comes before
-    // it.  By depth, which recovers after a `(` that is never closed.
-    static size_t declaration_semicolon(const TokenStream& tokens, size_t first, size_t end) {
-        const SyntaxFacts& at = tokens[first].immutable.syntax;
-        for (size_t k = first; k < end; ++k) {
-            const SyntaxFacts& s = tokens[k].immutable.syntax;
-            // `struct { logic a } s;` -- the member's braces close first.
-            if (s.brace_depth < at.brace_depth)
-                return end;
-            if (kind_is(tokens[k], TK::Semicolon) && s.paren_depth == at.paren_depth &&
-                s.bracket_depth == at.bracket_depth && s.brace_depth == at.brace_depth)
-                return k;
-        }
-        return end;
     }
     // `int a [2] = '{` / `0, 1};` -- a line that ends inside a brace has no
     // columns.  Asked of the line's own `{`: a directive after it has the
@@ -4876,9 +4806,10 @@ private:
         const size_t first = line.first;
         if (tokens[first].immutable.syntax.role != TokenRole::DeclarationStart)
             return npos;
-        const size_t semi = declaration_semicolon(tokens, first, line.end);
+        const size_t semi = find_role(tokens, {.first = first, .last = line.end - 1}, TokenRole::DeclarationEnd);
+        const bool broken = semi == npos;
         size_t dimension = npos, name = npos, eq = npos;
-        for (size_t k = first; k < semi; ++k) {
+        for (size_t k = first; k < (broken ? line.end : semi); ++k) {
             const TokenRole role = tokens[k].immutable.syntax.role;
             size_t* const anchor = role == TokenRole::PackedDimensionOpen   ? &dimension
                                    : role == TokenRole::DeclaratorName    ? &name
@@ -4887,7 +4818,6 @@ private:
             if (anchor && *anchor == npos)
                 *anchor = k;
         }
-        const bool broken = semi == line.end;
         if (name == npos || (broken && (eq == npos || line.end >= tokens.size() || ends_in_brace(tokens, line))))
             return npos;
         row.cells.resize(4);
@@ -4902,12 +4832,14 @@ private:
         packed.anchor = name;
         packed.gap = 1;
         // Their unpacked dimensions stay with the names: `a [2], b`.
-        set_name_cells(tokens, name, eq, broken ? npos : semi, line.end, names, initializer);
+        set_name_cells(tokens, name, eq, semi, line.end, names, initializer);
         if (broken) {
             initializer.counted = false;
-            // Only here: most lines without their `;` are no row, and the
-            // search for it can go to the end of the file.
-            return declaration_semicolon(tokens, first, tokens.size());
+            size_t last = line.end;
+            while (last + 1 < tokens.size() && tokens[last].immutable.syntax.role != TokenRole::DeclarationEnd &&
+                   !tokens[last + 1].immutable.syntax.starts_item)
+                ++last;
+            return last;
         }
         return semi;
     }
@@ -4928,13 +4860,6 @@ private:
         return spec;
     }
 
-    // The `[` of the unpacked dimension after `name`, or npos.
-    static size_t unpacked_dimension(const TokenStream& tokens, size_t name, size_t end) {
-        for (size_t k = name + 1; k < end; ++k)
-            if (kind_is(tokens[k], TK::OpenBracket) && innermost_open(tokens, k) == innermost_open(tokens, name))
-                return k;
-        return npos;
-    }
     // Sections 1 to 3 of the port that starts with `direction`.
     static void set_type_sections(const TokenStream& tokens, size_t direction, size_t dimension, size_t name,
                                   AlignRow& row) {
@@ -4969,12 +4894,12 @@ private:
                     [&](const RenderedLine& line, AlignRow& row) { return body_port_row(tokens, line, row); });
     }
     static size_t body_port_row(const TokenStream& tokens, const RenderedLine& line, AlignRow& row) {
-        if (!is_port_direction(tokens[line.first].lex.kind))
+        if (tokens[line.first].immutable.syntax.role != TokenRole::PortDirection)
             return npos;
-        const size_t semi = declaration_semicolon(tokens, line.first, line.end);
-        if (semi == line.end)
+        const size_t semi = find_role(tokens, {.first = line.first, .last = line.end - 1}, TokenRole::DeclarationEnd);
+        if (semi == npos)
             return npos;
-        size_t dimension = npos, name = npos, eq = npos;
+        size_t dimension = npos, name = npos, unpacked = npos, eq = npos;
         bool several = false;
         for (size_t k = line.first; k < semi; ++k) {
             const TokenRole role = tokens[k].immutable.syntax.role;
@@ -4987,12 +4912,14 @@ private:
                 name = k;
             else if (role == TokenRole::PackedDimensionOpen)
                 dimension = k;
+            else if (role == TokenRole::TrailingDimensionOpen)
+                unpacked = k;
         }
-        // A clocking block's `input v;` is a signal, no port.
         if (name == npos)
             return npos;
+        if (several)
+            unpacked = npos;
         row.cells.resize(5);
-        const size_t unpacked = several ? npos : unpacked_dimension(tokens, name, eq != npos ? eq : semi);
         set_type_sections(tokens, line.first, dimension, name, row);
         set_name_sections(tokens, name, unpacked, eq, semi, semi, row);
         return line.end - 1;
@@ -5209,11 +5136,9 @@ private:
         for (size_t k = port.first; k <= port.last; ++k)
             if (tokens[k].immutable.syntax.bracket == BracketKind::StructBody)
                 return;
-        // `bus_if.master m`, `interface.slave b`, `my_t x`: a port with no
-        // direction starts with its type.
-        const bool directed = is_port_direction(tokens[port.first].lex.kind);
-        if (!directed && !kind_is(tokens[port.first], TK::InterfaceKeyword) &&
-            !kind_is(tokens[port.first], TK::Identifier))
+        const TokenRole start = tokens[port.first].immutable.syntax.role;
+        const bool directed = start == TokenRole::PortDirection;
+        if (!directed && start != TokenRole::PortTypeName)
             return;
         AlignRow row = element_row(tokens, open, port, port.first, 5);
 
@@ -5225,12 +5150,12 @@ private:
             set_name_sections(tokens, dot, npos, npos, last.comma, last.last + 1, row);
         } else {
             const size_t name = find_role(tokens, port, TokenRole::DeclaratorName);
-            if (name == npos || name == port.first)
+            if (name == npos)
                 return;
             const size_t eq =
                 find_role(tokens, {.first = port.first, .last = last.last}, TokenRole::InitializerAssign);
             const bool several = last.last != port.last;
-            const size_t unpacked = several ? npos : unpacked_dimension(tokens, name, eq != npos ? eq : port.last);
+            const size_t unpacked = several ? npos : find_role(tokens, port, TokenRole::TrailingDimensionOpen);
             if (directed) {
                 set_type_sections(tokens, port.first, find_role(tokens, port, TokenRole::PackedDimensionOpen), name, row);
             } else {
