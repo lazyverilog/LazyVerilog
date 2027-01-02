@@ -488,6 +488,19 @@ std::pair<int, int> token_pos_line0_col0(const slang::SourceManager& sm,
     return {line > 0 ? line - 1 : 0, col};
 }
 
+slang::SourceLocation written_at(const slang::SourceManager& sm, slang::SourceLocation location,
+                                 Edge edge) {
+    while (sm.isMacroLoc(location)) {
+        if (sm.isMacroArgLoc(location)) {
+            location = sm.getOriginalLoc(location);
+        } else {
+            const auto call = sm.getExpansionRange(location);
+            location = edge == Edge::Begin ? call.start() : call.end();
+        }
+    }
+    return location;
+}
+
 std::pair<int, int> spelled_pos_line1_col0(const slang::SourceManager& sm,
                                            slang::SourceLocation loc, slang::BufferID buffer,
                                            bool is_end) {

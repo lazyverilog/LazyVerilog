@@ -114,15 +114,6 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
         return Position{(int)sm.getFileLineNumber(location) - 1, lsp_column(sm, location)};
     }
 
-    /// Where the file being edited says what is at @p location: `WIDTH for a
-    /// token of its body, and an argument of a macro where it is written.
-    SourceLocation written_at(SourceLocation location) const {
-        while (sm.isMacroLoc(location))
-            location = sm.isMacroArgLoc(location) ? sm.getOriginalLoc(location)
-                                                  : sm.getExpansionLoc(location);
-        return location;
-    }
-
     /// Whether a macro's body wrote what is at @p location.
     bool written_by_macro(SourceLocation location) const {
         while (sm.isMacroArgLoc(location))
@@ -135,7 +126,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
         const auto range = node.sourceRange();
         if (!range.start().valid() || !range.end().valid())
             return true;
-        const auto start = written_at(range.start()), end = written_at(range.end());
+        const auto start = written_at(sm, range.start()), end = written_at(sm, range.end());
         if (start.buffer() != file || end.buffer() != file)
             return start.buffer() != end.buffer(); // all of it in an included file
         return (int)sm.getFileLineNumber(start) - 1 <= last_line &&
@@ -202,7 +193,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
             return;
         if (written_by_macro(name.location()))
             return;
-        const auto callee = position(written_at(name.location()));
+        const auto callee = position(written_at(sm, name.location()));
         if (!callee)
             return;
 
@@ -232,7 +223,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
                 return;
             // In order, or a macro wrote the call around its arguments: `F(1, 2)`
             // of `RUN(go), or two arguments that are one `PAIR.
-            const auto start = position(written_at(first.location()));
+            const auto start = position(written_at(sm, first.location()));
             if (!start || *start <= last)
                 return;
             last = *start;

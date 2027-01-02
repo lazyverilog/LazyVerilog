@@ -41,16 +41,10 @@ class Written {
           text_(state.text) {}
 
     size_t begin(const Token& token) const {
-        auto at = token.location();
-        while (sm_.isMacroLoc(at))
-            at = sm_.isMacroArgLoc(at) ? sm_.getOriginalLoc(at) : sm_.getExpansionLoc(at);
-        return offset(at);
+        return offset(written_at(sm_, token.location()));
     }
     size_t end(const Token& token) const {
-        auto at = token.location() + token.rawText().size();
-        while (sm_.isMacroLoc(at))
-            at = sm_.isMacroArgLoc(at) ? sm_.getOriginalLoc(at) : sm_.getExpansionRange(at).end();
-        return offset(at);
+        return offset(written_at(sm_, token.location() + token.rawText().size(), Edge::End));
     }
     /// Whether the file has @p token itself: it is not missing, and neither a
     /// macro nor an included file has it.

@@ -163,6 +163,14 @@ int syntax_end_line0(const slang::SourceManager& sm, const slang::syntax::Syntax
 
 bool syntax_fragment_edge_is_wordlike(char c);
 
+enum class Edge { Begin, End };
+
+/// Where the text of a file has what the tree has at @p location, the @p edge of something:
+/// an argument of a macro is where it is written, and what the macro itself writes is where
+/// it is called, never at its `define.
+slang::SourceLocation written_at(const slang::SourceManager& sm, slang::SourceLocation location,
+                                 Edge edge = Edge::Begin);
+
 /// Return where @p token was actually written, redirecting a macro-body
 /// literal (e.g. the method name in a UVM-style `` `define FOO(...) task
 /// get_next_item(...); ... endtask ``) to its true origin instead of the

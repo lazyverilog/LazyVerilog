@@ -109,24 +109,6 @@ static std::optional<size_t> include_path_start(const std::string& text, size_t 
     return std::nullopt;
 }
 
-// Offset of `token` in the document the user is editing.
-//
-// A token written inside a macro argument is reported at an expansion
-// location, whose offset belongs to the expansion buffer and has nothing to do
-// with the cursor.  Mapping it back to where it was typed is what lets
-// `` `uvm_info("ID", $sformatf("%0h", item.| ), UVM_MEDIUM) `` be recognized as
-// member access at all.
-static std::optional<size_t> completion_original_offset(const slang::SourceManager& sm,
-                                                        slang::BufferID document_buffer,
-                                                        slang::SourceLocation loc) {
-    if (!loc.valid())
-        return std::nullopt;
-    const auto file_loc = sm.isMacroLoc(loc) ? sm.getFullyOriginalLoc(loc) : loc;
-    if (!file_loc.valid() || file_loc.buffer() != document_buffer)
-        return std::nullopt;
-    return file_loc.offset();
-}
-
 static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTree& tree) {
     auto start = tree.root().sourceRange().start();
     if (!start.valid())
@@ -160,11 +142,12 @@ struct DocumentPlaces {
     std::optional<size_t> start(const slang::parsing::Token& token) const {
         if (!token || token.isMissing())
             return std::nullopt;
-        return completion_original_offset(sm, buffer, token.location());
+        return offset_of(token.location(), Edge::Begin);
     }
     std::optional<size_t> end(const slang::parsing::Token& token) const {
-        const auto at = start(token);
-        return at ? std::optional(*at + token.rawText().size()) : std::nullopt;
+        if (!token || token.isMissing())
+            return std::nullopt;
+        return offset_of(token.location() + token.rawText().size(), Edge::End);
     }
     bool between(const slang::parsing::Token& open, const slang::parsing::Token& close,
                  size_t offset) const {
@@ -175,11 +158,20 @@ struct DocumentPlaces {
     /// How long @p node is, when @p offset is in it.
     std::optional<size_t> width_around(const slang::syntax::SyntaxNode& node, size_t offset) const {
         const auto range = node.sourceRange();
-        const auto from = completion_original_offset(sm, buffer, range.start());
-        const auto to = completion_original_offset(sm, buffer, range.end());
+        const auto from = offset_of(range.start(), Edge::Begin);
+        const auto to = offset_of(range.end(), Edge::End);
         if (!from || !to || *from > offset || offset > *to)
             return std::nullopt;
         return *to - *from;
+    }
+
+  private:
+    /// `` `uvm_info("ID", $sformatf("%0h", item.|), UVM_LOW) `` has the value where it is typed.
+    std::optional<size_t> offset_of(slang::SourceLocation location, Edge edge) const {
+        location = written_at(sm, location, edge);
+        if (!location.valid() || location.buffer() != buffer)
+            return std::nullopt;
+        return location.offset();
     }
 };
 
@@ -1172,17 +1164,14 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
                                           std::string_view::npos)
         return std::nullopt;
     struct Visitor : SyntaxVisitor<Visitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID buffer;
+        DocumentPlaces places;
         size_t behind;
         const ExpressionSyntax* target{nullptr};
-        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t behind)
-            : sm(sm), buffer(buffer), behind(behind) {}
+        Visitor(const slang::syntax::SyntaxTree& tree, size_t behind)
+            : places(tree), behind(behind) {}
 
         bool ends_there(const slang::parsing::Token& token) const {
-            return token && !token.isMissing() &&
-                   completion_original_offset(sm, buffer, token.location()) ==
-                       behind - token.rawText().size();
+            return places.end(token) == behind;
         }
         bool branch_starts_there(const ExpressionSyntax& value) const {
             const auto* choice = value.as_if<ConditionalExpressionSyntax>();
@@ -1196,7 +1185,7 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
                 target = node.left;
             visitDefault(node);
         }
-    } visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), behind);
+    } visitor(*state.tree, behind);
     state.tree->root().visit(visitor);
 
     Assigned assigned;
@@ -1225,9 +1214,7 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
             return std::nullopt;
         }
     }
-    if (!name || name.isMissing())
-        return std::nullopt;
-    const auto offset = completion_original_offset(visitor.sm, visitor.buffer, name.location());
+    const auto offset = visitor.places.start(name);
     if (!offset)
         return std::nullopt;
     assigned.name = place_in(state.text, *offset);

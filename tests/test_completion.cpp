@@ -279,6 +279,8 @@ TEST_CASE("completion: every reserved word is offered where it can stand", "[com
     offered("module m;\n  assert prop", "erty (1);\nendmodule\n", "property");
     offered("class c;\n  extern function new();\nendclass\nfunction c::new();\nendfunction : n",
             "\n", "new");
+    // What a macro writes stands where it is called, not at its `define.
+    offered("module m;\n`define CHECK assert\n  alw", "\n  initial `CHECK(1);\nendmodule\n", "always_comb");
     // In a branch that is switched off.
     offered("`ifdef OFF\nmodule m;\n  alw", "\nendmodule\n`endif\n", "always_comb");
     offered("`ifdef OFF\nmodule m;\n  initial begin\n    fore", "\n  end\nendmodule\n`endif\n",
