@@ -23,7 +23,7 @@ complete()
 
 | Written | Context | What is offered | From |
 |---|---|---|---|
-| a name | `Identifier` | what is in scope, this file's macros, keywords, snippets | `Analyzer::visible_at()` |
+| a name | `Identifier` | what is in scope, this file's macros, keywords, snippets, system names | `Analyzer::visible_at()` |
 | `@(posedge ` | `EventControl` | the values in scope | `Analyzer::visible_at()` |
 | `foo.` | `MemberAccess` | members of the type; the methods of an array | `Analyzer::members_after()` |
 | `pkg::`, `cls::` | `PackageScope` | what the package or the class has | `Analyzer::members_after()` |
@@ -67,7 +67,8 @@ on, but it is the next statement.
 ### Keywords and snippets
 
 Which ones depends on the smallest syntax node around the cursor: a module, a statement, a
-class or a covergroup (`infer_keyword_context()`).
+class or a covergroup (`infer_keyword_context()`). System tasks and functions are in none of those lists: a value
+stands in all of them, so `append_system_names()` is asked in each.
 
 ## `include files
 

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <slang/parsing/KnownSystemName.h>
 #include <thread>
 #include <vector>
 
@@ -2570,6 +2571,54 @@ TEST_CASE("completion: a parenthesis in a comment closes no event control", "[co
     CHECK_FALSE(offers_display("    always @(posedge clk /* (a) ) */ or "));
     CHECK_FALSE(offers_display("    always @(f(\"\"\"a\" )\"\"\") or "));
     CHECK(offers_display("    always /* @( */ x = 1 + "));
+}
+
+TEST_CASE("completion: a system name is offered wherever a value or a statement stands",
+          "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_system_names.sv";
+    const auto at = [&](const std::string& before, const std::string& line,
+                        const std::string& after) {
+        analyzer.open(uri, before + line + after);
+        return complete_at(analyzer, uri, int(std::ranges::count(before, '\n')), int(line.size()));
+    };
+    const std::string module = "module top #(parameter N = 4) (input logic [7:0] d);\n";
+    const auto end = "\nendmodule\n";
+
+    for (const std::string line :
+         {"    localparam int W = $cl", "    logic [$cl", "    assign x = $cl",
+          "    initial x = $cl", "    if ($cl", "    child #(.W($cl"}) {
+        INFO(line);
+        const auto result = at(module, line, end);
+        REQUIRE(result.items.size() > 0);
+        const auto& best = result.items.front();
+        CHECK(best.label == "$clog2");
+        // The `$` that is typed is replaced too.
+        REQUIRE(best.textEdit);
+        CHECK(best.textEdit->newText == "$clog2");
+        CHECK(best.textEdit->range.start.character == int(line.size()) - 3);
+        CHECK(best.textEdit->range.end.character == int(line.size()));
+    }
+    CHECK(has_label(at("class c;\n", "    constraint k { $count", " }\nendclass\n"), "$countones"));
+
+    // `$` offers nothing else, and each is one that slang knows.
+    const auto all = at(module, "    localparam int W = $", end);
+    CHECK(all.items.size() > 100);
+    for (const auto& item : all.items) {
+        INFO(item.label);
+        CHECK(slang::parsing::parseKnownSystemName(item.label) !=
+              slang::parsing::KnownSystemName::Unknown);
+    }
+
+    // With nothing typed the keywords and the names in scope come first.
+    const auto blank = at(module, "    ", end);
+    const auto place = [&](std::string_view label) {
+        return std::ranges::find(blank.items, label, &lsCompletionItem::label) -
+               blank.items.begin();
+    };
+    CHECK(place("generate") < place("$bits"));
+    CHECK(place("d") < place("$bits"));
+    CHECK(place("$bits") < long(blank.items.size()));
 }
 
 TEST_CASE("completion: new offers what is in reach, a class as it is written", "[completion]") {

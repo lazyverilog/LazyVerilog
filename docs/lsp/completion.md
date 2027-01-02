@@ -13,6 +13,7 @@ ahead of the filelist, and enum literals and matching signals first on the right
 | Members | `.` after a name | Class fields and methods, struct fields, module or interface ports and modports |
 | Package scope | `::` | Members of that package only |
 | Macros | `` ` `` | Macros visible in the current file, and every macro defined in its project. Function-like ones insert a snippet |
+| System tasks and functions | `$` | `$clog2`, `$display` and the rest of the standard's, wherever a statement or a value can stand |
 | Includes | manual completion (`<C-x><C-o>`, `Ctrl+Space`) inside `` `include "..." `` | Headers, subdirectories, then sources from the file's directory and its project's `+incdir+` directories, plus headers its filelist names. See [Includes](#includes) |
 
 ```systemverilog

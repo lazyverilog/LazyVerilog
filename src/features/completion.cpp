@@ -493,8 +493,6 @@ static void append_keywords(KeywordContextKind context, std::vector<lsCompletion
         "return","break","continue","disable","begin","end","fork",
         "join","join_any","join_none","assert","assume","cover",
         "wait","@(posedge","@(negedge",
-        "$display","$write","$finish","$stop","$fatal","$error",
-        "$warning","$info","$cast","$bits","$size","$signed","$unsigned",
         nullptr
     };
     static const char* kClass[] = {
@@ -556,6 +554,54 @@ static void append_classes(const SyntaxIndex& index, std::vector<lsCompletionIte
             cls.parent_scope.empty() ? "class" : "class in " + cls.parent_scope);
         items.push_back(std::move(item));
     }
+}
+
+/// The system tasks and functions of the LRM (20, 21), without the optional ones of its
+/// annex.  A task is a statement and a
+/// function a value, and a value stands in any scope (`localparam int W = $clog2(N);`),
+/// so no keyword context has a list of its own.
+static void append_system_names(std::vector<lsCompletionItem>& items) {
+    // clang-format off
+    static constexpr std::string_view kNames[] = {
+        "$acos", "$acosh", "$asin", "$asinh", "$assertcontrol", "$assertfailoff",
+        "$assertfailon", "$assertkill", "$assertnonvacuouson", "$assertoff", "$asserton",
+        "$assertpassoff", "$assertpasson", "$assertvacuousoff", "$async$and$array",
+        "$async$and$plane", "$async$nand$array", "$async$nand$plane", "$async$nor$array",
+        "$async$nor$plane", "$async$or$array", "$async$or$plane", "$atan", "$atan2", "$atanh",
+        "$bits", "$bitstoreal", "$bitstoshortreal", "$cast", "$ceil", "$changed",
+        "$changed_gclk", "$changing_gclk", "$clog2", "$cos", "$cosh", "$countbits",
+        "$countones", "$coverage_control", "$coverage_get", "$coverage_get_max",
+        "$coverage_merge", "$coverage_save", "$dimensions", "$display", "$displayb",
+        "$displayh", "$displayo", "$dist_chi_square", "$dist_erlang", "$dist_exponential",
+        "$dist_normal", "$dist_poisson", "$dist_t", "$dist_uniform", "$dumpall", "$dumpfile",
+        "$dumpflush", "$dumplimit", "$dumpoff", "$dumpon", "$dumpports", "$dumpportsall",
+        "$dumpportsflush", "$dumpportslimit", "$dumpportsoff", "$dumpportson", "$dumpvars",
+        "$error", "$exit", "$exp", "$falling_gclk", "$fatal", "$fclose", "$fdisplay",
+        "$fdisplayb", "$fdisplayh", "$fdisplayo", "$fell", "$fell_gclk", "$feof", "$ferror",
+        "$fflush", "$fgetc", "$fgets", "$finish", "$floor", "$fmonitor", "$fmonitorb",
+        "$fmonitorh", "$fmonitoro", "$fopen", "$fread", "$fscanf", "$fseek", "$fstrobe",
+        "$fstrobeb", "$fstrobeh", "$fstrobeo", "$ftell", "$future_gclk", "$fwrite", "$fwriteb",
+        "$fwriteh", "$fwriteo", "$get_coverage", "$global_clock", "$high", "$hypot",
+        "$increment", "$inferred_clock", "$inferred_disable", "$info", "$isunbounded",
+        "$isunknown", "$itor", "$left", "$ln", "$load_coverage_db", "$log10", "$low",
+        "$monitor", "$monitorb", "$monitorh", "$monitoro", "$monitoroff", "$monitoron",
+        "$onehot", "$onehot0", "$past", "$past_gclk", "$pow", "$printtimescale", "$q_add",
+        "$q_exam", "$q_full", "$q_initialize", "$q_remove", "$random", "$readmemb", "$readmemh",
+        "$realtime", "$realtobits", "$rewind", "$right", "$rising_gclk", "$rose", "$rose_gclk",
+        "$rtoi", "$sampled", "$sdf_annotate", "$set_coverage_db_name", "$sformat", "$sformatf",
+        "$shortrealtobits", "$signed", "$sin", "$sinh", "$size", "$sqrt", "$sscanf", "$stable",
+        "$stable_gclk", "$stacktrace", "$steady_gclk", "$stime", "$stop", "$strobe", "$strobeb",
+        "$strobeh", "$strobeo", "$swrite", "$swriteb", "$swriteh", "$swriteo",
+        "$sync$and$array", "$sync$and$plane", "$sync$nand$array", "$sync$nand$plane",
+        "$sync$nor$array", "$sync$nor$plane", "$sync$or$array", "$sync$or$plane", "$system",
+        "$tan", "$tanh", "$test$plusargs", "$time", "$timeformat", "$timeprecision",
+        "$timeunit", "$typename", "$ungetc", "$unpacked_dimensions", "$unsigned", "$urandom",
+        "$urandom_range", "$value$plusargs", "$warning", "$write", "$writeb", "$writeh",
+        "$writememb", "$writememh", "$writeo",
+    };
+    // clang-format on
+    for (const auto name : kNames)
+        items.push_back(make_item(std::string(name), lsCompletionItemKind::Function));
 }
 
 static void append_snippets(KeywordContextKind context, std::vector<lsCompletionItem>& items) {
@@ -1394,7 +1440,8 @@ struct Standing {
 };
 
 /// The best first: a literal of the enum that is assigned to, a value of that type, what
-/// starts with what is typed, what is declared nearest, and the closest match.
+/// starts with what is typed, what is declared nearest, and the closest match.  A system
+/// name is after all that matches as well: there are hundreds, and `$` asks for them.
 static int score_of(const lsCompletionItem& item, const Standing& standing,
                     std::string_view prefix) {
     const int match = prefix_score(item.filterText ? *item.filterText : item.label, prefix);
@@ -1403,7 +1450,8 @@ static int score_of(const lsCompletionItem& item, const Standing& standing,
     // Each weighs more than all below it: a match is at most 100.
     return (standing.expected ? 10000 : 0) + (standing.same_type ? 5000 : 0) +
            (match >= 50 ? 2000 : 0) +
-           (standing.level < 0 ? 0 : 9 - std::min(standing.level, 8)) * 150 + match;
+           (standing.level < 0 ? 0 : 9 - std::min(standing.level, 8)) * 150 + match -
+           (item.label.starts_with('$') ? 1 : 0);
 }
 
 /// Leaves the @p limit best that match @p prefix, in order; returns whether any were left out.
@@ -1506,6 +1554,7 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
         if (ctx.kind == CompletionContextKind::Identifier) {
             append_snippets(ctx.keyword_context, items);
             append_keywords(ctx.keyword_context, items);
+            append_system_names(items);
         }
         limit = kMaxCompletionItems;
         break;
@@ -1550,6 +1599,15 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
 
     dedupe_completion_items(items);
     result.isIncomplete |= keep_best(items, standings, ctx.prefix, limit);
+    // `$` is no part of a word for every editor, and would be left before the name.
+    if (ctx.prefix.starts_with('$'))
+        for (auto& item : items) {
+            lsTextEdit edit;
+            edit.range = lsRange(lsPosition(line, col - lsp_column_width(ctx.prefix)),
+                                 lsPosition(line, col));
+            edit.newText = item.insertText ? *item.insertText : item.label;
+            item.textEdit = optional<lsTextEdit>(std::move(edit));
+        }
     // Of what is shown: a type is read from the file it is written in.
     if (members) {
         std::unordered_map<std::string_view, size_t> by_name;
