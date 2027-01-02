@@ -16,12 +16,14 @@ void OpenDocuments::set_unparsed(const std::string& uri,
     semantic_diagnostics_.erase(uri);
 }
 
-bool OpenDocuments::close(const std::string& uri) {
+bool OpenDocuments::close(const std::string& uri, const std::optional<std::string>& on_disk) {
+    const auto doc = docs_.find(uri);
+    const bool differs = doc != docs_.end() && doc->second && doc->second->text != on_disk;
     docs_.erase(uri);
     latest_version_.erase(uri);
     failed_.erase(uri);
     semantic_diagnostics_.erase(uri);
-    return edited_.erase(uri) > 0;
+    return edited_.erase(uri) > 0 || differs;
 }
 
 std::optional<uint64_t> OpenDocuments::version(const std::string& uri) const {

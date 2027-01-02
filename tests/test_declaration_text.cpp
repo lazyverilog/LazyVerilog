@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "analyzer.hpp"
 #include "features/hover.hpp"
@@ -167,4 +168,52 @@ TEST_CASE("declaration text: a file that changed since it was indexed says nothi
     CHECK(f.hover(user) == "variable: logic [7:0]");
     std::ofstream(f.path, std::ios::binary) << "// one line more\npackage pk;\n  bit wide;\n";
     CHECK(f.hover(user) == "variable*");
+}
+
+TEST_CASE("declaration text: a header the client converted is read from the disk again once closed",
+          "[hover][declaration-text][encoding]") {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "lazyverilog-declaration-text-converted";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto header = [](const std::string& comment) {
+        return "typedef logic [1:0] two_t; // " + comment + "\nstruct {\n  logic a; // " + comment +
+               "\n  logic [7:0] b; // " + comment + "\n} both;\n";
+    };
+    const std::string top = "module top;\n`include \"types.svh\"\n  assign both.a = 0;\nendmodule\n";
+    // EUC-KR on the disk, UTF-8 from the editor: two bytes a syllable, and three.
+    std::ofstream(dir / "types.svh", std::ios::binary) << header("\xC7\xD1\xB1\xDB");
+    std::ofstream(dir / "top.sv", std::ios::binary) << top;
+
+    Analyzer analyzer;
+    analyzer.set_extra_files({(dir / "top.sv").string()});
+    analyzer.wait_for_background_index_idle();
+    const auto header_uri = uri_from_path(dir / "types.svh");
+    const auto top_uri = uri_from_path(dir / "top.sv");
+    const auto hover = [&] {
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = top_uri;
+        params.position = lsPosition(2, 10);
+        const auto result = provide_hover(analyzer, params);
+        return result && result->contents.second ? result->contents.second->value : "nothing";
+    };
+    const auto open = [&](const std::string& uri, const std::string& text) {
+        analyzer.enqueue_parse(uri, text);
+        analyzer.get_parsed_state(uri);
+        analyzer.wait_for_background_index_idle();
+    };
+    const std::string type = "\nstruct { logic a; logic [7:0] b; }\n";
+    const bool includer_first = GENERATE(false, true);
+    CAPTURE(includer_first);
+    if (includer_first)
+        open(top_uri, top);
+    open(header_uri, header("\xED\x95\x9C\xEA\xB8\x80")); // read with what includes it
+    if (includer_first)
+        CHECK(hover().find(type) != std::string::npos);
+    analyzer.close(header_uri); // not edited
+    analyzer.wait_for_background_index_idle();
+    if (!includer_first)
+        open(top_uri, top);
+    CHECK(hover().find(type) != std::string::npos);
+    fs::remove_all(dir);
 }

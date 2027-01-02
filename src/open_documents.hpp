@@ -36,8 +36,9 @@ class OpenDocuments {
     void set_unparsed(const std::string& uri, std::shared_ptr<const DocumentState> state);
     /// Drops @p uri and all that is known of it but its announcement, which
     /// drop_announcement() does, and its `include`s; see note_includes().  Returns
-    /// whether its text had changed since it was opened.
-    bool close(const std::string& uri);
+    /// whether it ever had another text than @p on_disk, what its file holds now.  One
+    /// nobody edited can: the client converts a file that is not UTF-8.
+    bool close(const std::string& uri, const std::optional<std::string>& on_disk);
     /// The text of @p uri has changed since it was opened; set_unparsed() sees that
     /// for itself.
     void mark_edited(const std::string& uri) { edited_.insert(uri); }
