@@ -1968,6 +1968,38 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                 offenders.push_back("IndentPass calls " + n + "()");
     }
 
+    // AlignPass measures what the roles say: it asks a token's kind, trait or
+    // depth, directly or by a predicate, only where listed here (the function,
+    // the text, how many times), and there for no decision an item makes.
+    // What a comment, verbatim text or a blank line is the lexer says.
+    if (const auto align = class_body(text, "AlignPass")) {
+        std::map<std::pair<std::string, std::string>, int> sanctioned = {
+            // `assign ` counts for the target's column (`lhs_min_width`).
+            {{"AlignPass::assignment_row", "TK::AssignKeyword"}, 1},
+            // A `{` of whatever kind left open at the line's end.
+            {{"AlignPass::ends_in_brace", "TK::OpenBrace"}, 1},
+            {{"AlignPass::ends_in_brace", "TK::ApostropheOpenBrace"}, 1},
+        };
+        const std::regex reads("\\bTK\\s*::\\s*\\w+|\\bTokenKind\\b|\\b(has_trait|keyword_traits)\\b|"
+                               "\\b(paren|bracket|brace)_depth\\b|"
+                               "\\b(?!is_(\\w*comment|passthrough|blank_line_boundary)\\b)is_\\w+\\s*\\(");
+        for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(align->begin),
+                                     text.begin() + static_cast<std::ptrdiff_t>(align->end), reads), end;
+             it != end; ++it) {
+            const size_t pos = align->begin + static_cast<size_t>(it->position(0));
+            const auto entry = sanctioned.find({where(*align, pos), it->str()});
+            if (entry != sanctioned.end() && entry->second > 0)
+                --entry->second;
+            else
+                offenders.push_back(where(*align, pos) + ": " + it->str() + " -- " + place(pos) + ": " +
+                                    source_line(original, pos));
+        }
+        for (const auto& [entry, left] : sanctioned) {
+            INFO(entry.first << " no longer reads " << entry.second);
+            CHECK(left == 0);
+        }
+    }
+
     // The line breaker's cost model (formatter_line_breaker.hpp) is a
     // consumer too: it will run inside WrapPass (Task 3 wires it in) and
     // reads what SyntaxPass decided -- the ternary, `<=` and prefix roles,

@@ -1060,6 +1060,28 @@ TEST_CASE("formatter regression: statement alignment measures case labels as ren
                                               "      4'h12: yy = 6;\n"
                                               "      default: y_long = 7;\n") != std::string::npos);
     }
+
+    SECTION("a label that compares") {
+        opts.statement.align_adaptive = false;
+        CHECK(format_stable("module m;\nalways_comb case (1)\na <= b: y = 1;\nc: yy = 2;\nendcase\nendmodule\n", opts)
+                  .find("      a <= b: y = 1;\n"
+                        "      c: yy     = 2;\n") != std::string::npos);
+    }
+}
+
+TEST_CASE("formatter regression: every declarator's dimension is spaced alike", "[formatter][regression]") {
+    // pulp axi tb_axi_xbar.sv: whatever its type, and over how many lines.
+    const std::string body = "  logic a [4];\n"
+                             "  virtual my_if #(1) b [4];\n"
+                             "  virtual my_if #(1).mp c [4];\n"
+                             "  virtual my_if #(\n"
+                             "    .W(1)\n"
+                             "  ) d [4];\n"
+                             "endmodule\n";
+    const std::string out = format_stable("module m;\n" + body);
+    INFO("formatted:\n" << out);
+    for (const char* declarator : {"a [4];", "b [4];", "c [4];", "d [4];"})
+        CHECK(out.find(declarator) != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a delay after a semicolon starts its own line", "[formatter][regression]") {

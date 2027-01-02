@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ITEMS = "src/features/formatter_items.hpp"
 PASSES = "src/features/formatter_passes.hpp"
+TOKEN = "src/features/formatter_token.hpp"
 
 # (source, name, what it breaks, old, new).  The item parser decides what a
 # declaration is (StructureParser::declares_variable(), DeclarationStart);
@@ -74,9 +75,29 @@ MUTANTS = [
      "                if (open != npos && open >= begin && open < k)\n                    n = open + 1;\n",
      "                (void)open;\n"),
     (ITEMS, "decl-first-equals",
-     "declaration_semicolon keeps the last top-level `=`, not the first",
-     "if (eq == npos && kind(k) == TK::Equals)",
-     "if (kind(k) == TK::Equals)"),
+     "a declarator's initializer `=` is looked for past its `,`",
+     "first_beside(first, comma, [&](size_t k) { return kind(k) == TK::Equals; })",
+     "first_beside(first, end, [&](size_t k) { return kind(k) == TK::Equals; })"),
+    (ITEMS, "assign-member-of-body",
+     "statement_assignment takes a clocking signal's or a brace body's `=`",
+     "if (at.member_kind != ItemKind::None || at.paren_depth > 0 || is_port_direction(kind(first)) ||",
+     "if (at.paren_depth > 0 ||"),
+    (ITEMS, "assign-dpi-linkage",
+     "statement_assignment takes the `=` of a DPI import",
+     "            kind(first) == TK::ImportKeyword || kind(first) == TK::ExportKeyword)",
+     "            false)"),
+    (ITEMS, "assign-in-brackets",
+     "first_beside takes a token inside a bracket",
+     "t_[k].immutable.syntax.enclosing_open == around && is(k)",
+     "(void(around), true) && is(k)"),
+    (ITEMS, "port-type-macro",
+     "a header port that starts with a built-in type or a macro gets PortTypeName",
+     "(kind(first) == TK::Identifier || kind(first) == TK::InterfaceKeyword))",
+     "true)"),
+    (TOKEN, "case-label-compare",
+     "a `<=` in a case item's label assigns",
+     "s.item_kind != ItemKind::CaseItem &&",
+     "true &&"),
     (ITEMS, "decl-type-body",
      "a qualified `enum {...} x;` takes declarator roles",
      "if (bracket(k) == BracketKind::EnumBody || bracket(k) == BracketKind::StructBody)",

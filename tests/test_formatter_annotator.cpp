@@ -497,8 +497,7 @@ TEST_CASE("annotator: facts never read what a later pass wrote", "[formatter][an
     SECTION("with every macro decision set") {
         svfmt::TokenStream filled = svfmt::TokenCollector(src, opts).collect();
         for (auto& t : filled) {
-            auto& m = t.mutable_.macro;
-            m.suppress_alignment = m.suppress_wrapping = true;
+            t.mutable_.macro.suppress_wrapping = true;
         }
         svfmt::SyntaxPass{}.run(filled);
         check_same_facts(fresh, filled);
