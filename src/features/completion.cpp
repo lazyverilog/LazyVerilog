@@ -46,13 +46,15 @@ constexpr unsigned kClass = 8;
 constexpr unsigned kCovergroup = 16;
 constexpr unsigned kEvent = 32;     // in `@( ... )`
 constexpr unsigned kCode = kModule | kStatement | kClass;
+constexpr unsigned kAnywhere = ~0u; // nothing tells
 } // namespace at
 
 struct CompletionContext {
     CompletionContextKind kind{CompletionContextKind::Identifier};
     std::string prefix;     // text already typed (for prefix/fuzzy matching)
     std::string scope_name; // the module whose port or parameter is named
-    unsigned place{at::kFile}; ///< one of `at`
+    unsigned place{at::kAnywhere}; ///< of `at`
+    bool after_virtual{false};
     int line{0}; // 0-based cursor line
     int col{0};  // 0-based cursor column
     // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
@@ -308,9 +310,10 @@ static std::pair<int, int> place_in(const std::string& text, size_t offset) {
     return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
 }
 
+/// What @p offset is in, by the tree of @p state, which reads it: see Analyzer::read_at().
 static unsigned place_in_tree(const DocumentState& state, size_t offset) {
     if (!state.tree)
-        return at::kFile;
+        return at::kAnywhere;
 
     using namespace slang::syntax;
 
@@ -322,7 +325,10 @@ static unsigned place_in_tree(const DocumentState& state, size_t offset) {
 
         Visitor(const SyntaxTree& tree, size_t offset) : places(tree), offset(offset) {}
 
+        /// The word that begins @p node stands where the node does, not in it.
         void consider(const SyntaxNode& node, unsigned place) {
+            if (const auto begun = places.end(node.getFirstToken()); begun && offset <= *begun)
+                return;
             if (const auto width = places.width_around(node, offset);
                 width && *width <= best_width) {
                 best_width = *width;
@@ -342,6 +348,18 @@ static unsigned place_in_tree(const DocumentState& state, size_t offset) {
 
         void handle(const StatementSyntax& node) {
             consider(node, at::kStatement);
+            visitDefault(node);
+        }
+
+        void handle(const ProceduralBlockSyntax& node) {
+            consider(node, at::kStatement);
+            visitDefault(node);
+        }
+
+        void handle(const FunctionDeclarationSyntax& node) {
+            // The prototype is of what the subroutine is in.
+            if (const auto body = places.end(node.semi); body && *body <= offset)
+                consider(node, at::kStatement);
             visitDefault(node);
         }
 
@@ -476,29 +494,32 @@ static const KeywordGroup kKeywords[] = {
     {at::kFile,
      {"design","instance","cell","liblist","library","use","include","incdir"}},
     // Types and declarations.
+    {at::kFile | at::kCode | at::kCovergroup,
+     {"logic","bit","byte","int","integer","string","input","ref"}},
     {at::kFile | at::kCode,
-     {"logic","reg","bit","byte","shortint","int","longint","integer","time","real",
-      "realtime","shortreal","string","chandle","event","void","struct","union","enum",
+     {"output","inout","reg","shortint","longint","time","real","realtime","shortreal",
+      "chandle","event","void","struct","union","enum",
       "packed","unsigned","signed","type","typedef","const","var","import","automatic",
       "static","virtual"}},
     {at::kFile | at::kModule | at::kClass,
-     {"class","endclass","function","task","parameter","localparam","constraint",
+     {"class","endclass","task","parameter","localparam","constraint",
       "covergroup","extern"}},
+    {at::kFile | at::kModule | at::kClass | at::kCovergroup, {"function"}},
     {at::kFile | at::kCode, {"endfunction","endtask"}},
-    {at::kFile | at::kModule, {"let","nettype"}},
+    {at::kFile | at::kModule, {"wire","let","nettype","context"}},
+    {at::kModule | at::kStatement, {"final","property","sequence"}}, // `assert final`
     {at::kModule,
-     {"assign","always","always_comb","always_ff","always_latch","initial","final",
+     {"assign","always","always_comb","always_ff","always_latch","initial",
       "generate","endgenerate","genvar","modport","defparam","specparam","alias",
-      "specify","endspecify","clocking","endclocking","global","property","endproperty",
-      "sequence","endsequence","restrict","wire","uwire","wand","wor","tri","tri0","tri1",
+      "specify","endspecify","clocking","endclocking","global","endproperty",
+      "endsequence","restrict","uwire","wand","wor","tri","tri0","tri1",
       "triand","trior","trireg","supply0","supply1","interconnect","vectored","scalared",
       "small","medium","large","strong0","strong1","pull0","pull1","weak0","weak1",
       "highz0","highz1","buf","bufif0","bufif1","not","notif0","notif1","nand","nor",
       "xor","xnor","cmos","nmos","pmos","rcmos","rnmos","rpmos","tran","tranif0",
       "tranif1","rtran","rtranif0","rtranif1","pullup","pulldown","ifnone","noshowcancelled",
-      "showcancelled","pulsestyle_ondetect","pulsestyle_onevent","forkjoin","context",
+      "showcancelled","pulsestyle_ondetect","pulsestyle_onevent","forkjoin",
       "untyped"}},
-    {at::kFile | at::kCode, {"input","output","inout","ref"}},
     {at::kClass,
      {"rand","randc","protected","extends","implements"}},
     {at::kModule | at::kClass | at::kCovergroup, {"endgroup"}},
@@ -1285,8 +1306,11 @@ static bool can_stand_alone(std::string_view name, names::DeclKind kind,
     switch (kind) {
     case Constraint:
         return false;
-    case Module:
     case Interface:
+        if (context.after_virtual)
+            return true;
+        [[fallthrough]];
+    case Module:
         // They start an instantiation or a declaration, and are noise in `state = |`.
         return !event && context.place != at::kStatement;
     case Package:
@@ -1332,12 +1356,13 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
         return ctx;
     }
 
-    ctx.place = place_in_tree(state, offset);
-
     // Step 1: read the prefix (identifier chars already typed after trigger)
     size_t pos = offset;
     ctx.prefix = backward_read_word(text, pos);
     // pos now at start of prefix
+    size_t behind = pos;
+    backward_skip_ws(text, behind);
+    ctx.after_virtual = behind < pos && backward_read_word(text, behind) == "virtual";
 
     if (pos == 0) {
         ctx.kind = CompletionContextKind::Identifier;
@@ -1502,8 +1527,11 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
                                      state.previous_parsed->parse_time <= kPreviousParseBudget
                                  ? state.previous_parsed
                                  : snapshot;
+        const auto offset_there = position_to_offset(parsed->text, line, col);
+        const auto read = analyzer.read_at(parsed, offset_there);
+        ctx.place = place_in_tree(*read, offset_there);
         members = analyzer.visible_at(
-            parsed, {line, col}, [&](std::string_view name, names::DeclKind kind) {
+            read, {line, col}, [&](std::string_view name, names::DeclKind kind) {
                 return can_stand_alone(name, kind, ctx) && prefix_score(name, ctx.prefix) != 0;
             });
         for (const auto& member : members->members) {

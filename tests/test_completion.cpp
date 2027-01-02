@@ -271,10 +271,49 @@ TEST_CASE("completion: every reserved word is offered where it can stand", "[com
     offered("module m;\n  logic a, c;\n  always_ff @(pos", "a) c <= a;\nendmodule\n", "posedge");
     offered("module m;\n  logic a, c;\n  assign c = a ins", " {1, 0};\nendmodule\n", "inside");
     offered("module m;\n  initial begin\n    in", "\n  end\nendmodule\n", "int");
+    // The word that begins a unit, a block or a statement stands outside of it.
+    offered("package", " p;\nendpackage\n", "package");
+    offered("module m;\n  initial wait", " (1);\nendmodule\n", "wait");
+    offered("module m;\n  initial fore", "ver #1;\nendmodule\n", "forever");
+    offered("module m;\n  assert fin", "al (1);\nendmodule\n", "final");
+    offered("module m;\n  assert prop", "erty (1);\nendmodule\n", "property");
+    offered("class c;\n  extern function new();\nendclass\nfunction c::new();\nendfunction : n",
+            "\n", "new");
+    // In a branch that is switched off.
+    offered("`ifdef OFF\nmodule m;\n  alw", "\nendmodule\n`endif\n", "always_comb");
+    offered("`ifdef OFF\nmodule m;\n  initial begin\n    fore", "\n  end\nendmodule\n`endif\n",
+            "foreach");
+    CHECK_FALSE(has_label(words_at("`ifdef OFF\nmodule m;\n  initial begin\n    al",
+                                   "\n  end\nendmodule\n`endif\n"),
+                          "always_comb"));
+    offered("interface my_if; endinterface\nclass c;\n  task t();\n    virtual my", " v;\n  endtask\nendclass\n", "my_if");
+    offered("interface my_if; endinterface\nclass c;\n  function new(virtual my", " v);\n  endfunction\nendclass\n", "my_if");
     // `new` is a word of its own here, and a member after `super.` only.
     CHECK_FALSE(has_label(words_at("class c;\n  c next;\n  function void f();\n    next.n",
                                    ";\n  endfunction\nendclass\n"),
                           "new"));
+}
+
+TEST_CASE("completion: the keywords are those of the place while the parse is running",
+          "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_reserved_typed.sv";
+    const auto type = [&](std::string text, const std::string& after, const std::string& word) {
+        analyzer.open(uri, text);
+        text.insert(text.find(after) + after.size(), word);
+        analyzer.set_parse_paused(true);
+        analyzer.enqueue_parse(uri, text);
+        REQUIRE(analyzer.get_state(uri)->tree == nullptr);
+        auto [line, col] = pos_after(text, after + word);
+        auto result = complete_at(analyzer, uri, line, col);
+        analyzer.set_parse_paused(false);
+        return result;
+    };
+    const std::string module = "module m;\n  initial begin\n    \n  end\n\n  \nendmodule\n";
+    const auto statement = type(module, "begin\n    ", "a");
+    CHECK(has_label(statement, "assert"));
+    CHECK_FALSE(has_label(statement, "always_comb"));
+    CHECK(has_label(type(module, "end\n\n  ", "a"), "always_comb"));
 }
 
 TEST_CASE("completion: module defined in same file appears as identifier", "[completion]") {
