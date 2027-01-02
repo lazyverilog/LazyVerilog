@@ -11,6 +11,7 @@
 #include <iostream>
 #include <set>
 #include <slang/parsing/KnownSystemName.h>
+#include <slang/parsing/LexerFacts.h>
 #include <thread>
 #include <vector>
 
@@ -228,6 +229,52 @@ TEST_CASE("completion: keywords are context-aware", "[completion]") {
     CHECK(has_label(covergroup, "bins"));
     CHECK_FALSE(has_label(covergroup, "assign"));
     CHECK_FALSE(has_label(covergroup, "always_comb"));
+}
+
+TEST_CASE("completion: every reserved word is offered where it can stand", "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_reserved.sv";
+    const auto words_at = [&](const std::string& before, const std::string& after) {
+        analyzer.open(uri, before + after);
+        const auto line = std::ranges::count(before, '\n');
+        const auto start = before.rfind('\n') + 1;
+        return complete_at(analyzer, uri, int(line), int(before.size() - start));
+    };
+    using slang::parsing::KeywordVersion;
+    const auto* table = slang::parsing::LexerFacts::getKeywordTable(KeywordVersion::v1800_2023);
+    REQUIRE(table);
+    std::set<std::string> missing;
+    for (const auto& [word, kind] : *table)
+        missing.emplace(word);
+    // With a letter typed, for a module has more of them than one list holds.
+    for (char letter = 'a'; letter <= 'z'; ++letter)
+        for (const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{
+                 {"", "\n"},
+                 {"module m;\n    ", "\nendmodule\n"},
+                 {"module m;\n  initial begin\n    ", "\n  end\nendmodule\n"},
+                 {"class c;\n    ", "\nendclass\n"},
+                 {"module m;\n  covergroup g;\n    ", "\n  endgroup\nendmodule\n"}})
+            for (const auto& item : words_at(before + letter, after).items)
+                missing.erase(item.label);
+    CHECK(missing == std::set<std::string>{});
+
+    const auto offered = [&](const std::string& before, const std::string& after,
+                             const std::string& word) {
+        INFO(before + "|" + after);
+        CHECK(has_label(words_at(before, after), word));
+    };
+    offered("class c;\n  c next;\n  function void f();\n    next = n", ";\n  endfunction\nendclass\n", "new");
+    offered("class c;\n  c next = n", ";\nendclass\n", "new");
+    offered("class c;\n  function void f();\n    if (this == nu", ") return;\n  endfunction\nendclass\n", "null");
+    offered("class c;\n  function void f();\n    th", "\n  endfunction\nendclass\n", "this");
+    offered("module m (\n  in", "\n);\nendmodule\n", "input");
+    offered("module m;\n  logic a, c;\n  always_ff @(pos", "a) c <= a;\nendmodule\n", "posedge");
+    offered("module m;\n  logic a, c;\n  assign c = a ins", " {1, 0};\nendmodule\n", "inside");
+    offered("module m;\n  initial begin\n    in", "\n  end\nendmodule\n", "int");
+    // `new` is a word of its own here, and a member after `super.` only.
+    CHECK_FALSE(has_label(words_at("class c;\n  c next;\n  function void f();\n    next.n",
+                                   ";\n  endfunction\nendclass\n"),
+                          "new"));
 }
 
 TEST_CASE("completion: module defined in same file appears as identifier", "[completion]") {
@@ -2611,12 +2658,12 @@ TEST_CASE("completion: a system name is offered wherever a value or a statement 
     }
 
     // With nothing typed the keywords and the names in scope come first.
-    const auto blank = at(module, "    ", end);
+    const auto blank = at(module, "    initial if (", end);
     const auto place = [&](std::string_view label) {
         return std::ranges::find(blank.items, label, &lsCompletionItem::label) -
                blank.items.begin();
     };
-    CHECK(place("generate") < place("$bits"));
+    CHECK(place("inside") < place("$bits"));
     CHECK(place("d") < place("$bits"));
     CHECK(place("$bits") < long(blank.items.size()));
 }
