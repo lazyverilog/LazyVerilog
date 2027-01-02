@@ -30,7 +30,8 @@ enum class CompletionContextKind {
     MemberAccess,  // foo.
     PackageScope,  // pkg::
     NamedPort,     // .portname inside module instantiation ( )
-    Parameter,     // .param inside #( )
+    Parameter,     // .param inside #( ) of a module
+    Argument,      // .arg of a call, .PARAM inside #( ) of a class
     Macro,         // `
     IncludeFile,   // `include "
     BaseClass,     // after extends / implements
@@ -55,13 +56,14 @@ struct CompletionContext {
     std::string scope_name; // the module whose port or parameter is named
     unsigned place{at::kAnywhere}; ///< of `at`
     bool after_virtual{false};
+    std::optional<size_t> closes; ///< of a label, `endtask : na|`: where the `end` word is
     int line{0}; // 0-based cursor line
     int col{0};  // 0-based cursor column
     // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
     // same line, when there is one (an editor's auto-closed quote).
     std::optional<int> include_closing_quote;
-    // Port/parameter names already wired in the current instantiation (NamedPort / Parameter)
-    std::unordered_set<std::string> connected_ports;
+    // What the list around the cursor gives by name already (NamedPort / Parameter / Argument)
+    std::unordered_set<std::string> given;
 };
 
 // ── Text helpers ──────────────────────────────────────────────────────────────
@@ -178,10 +180,11 @@ struct DocumentPlaces {
 struct NamedArgumentSyntaxContext {
     CompletionContextKind kind{CompletionContextKind::Identifier};
     std::string scope_name;
-    std::unordered_set<std::string> connected_names;
+    std::unordered_set<std::string> given;
 };
 
-/// Finds what syntax_named_argument_context_at_dot() answers.
+/// Finds what syntax_named_argument_context_at_dot() answers: of lists in each other, as of
+/// `.p(f(.a(1)))`, the innermost, which is visited first.
 struct NamedArgumentVisitor : slang::syntax::SyntaxVisitor<NamedArgumentVisitor> {
     DocumentPlaces places;
     size_t dot;
@@ -212,26 +215,38 @@ struct NamedArgumentVisitor : slang::syntax::SyntaxVisitor<NamedArgumentVisitor>
         if (result)
             return;
         type = node.type.valueText();
-        if (const auto* given = node.parameters;
-            given &&
-            take<slang::syntax::NamedParamAssignmentSyntax>(CompletionContextKind::Parameter, *given,
-                                             given->parameters, given->openParen,
-                                             given->closeParen))
-            return;
         visitDefault(node);
         type = {};
     }
 
+    void handle(const slang::syntax::ParameterValueAssignmentSyntax& node) {
+        visitDefault(node);
+        if (!result)
+            take<slang::syntax::NamedParamAssignmentSyntax>(
+                node.parent && node.parent->kind == slang::syntax::SyntaxKind::HierarchyInstantiation
+                    ? CompletionContextKind::Parameter
+                    : CompletionContextKind::Argument,
+                node, node.parameters, node.openParen, node.closeParen);
+    }
+
     void handle(const slang::syntax::HierarchicalInstanceSyntax& node) {
-        if (!result && (type.empty() ||
-                        !take<slang::syntax::NamedPortConnectionSyntax>(CompletionContextKind::NamedPort, node,
-                                                         node.connections, node.openParen,
-                                                         node.closeParen)))
-            visitDefault(node);
+        visitDefault(node);
+        if (!result && !type.empty())
+            take<slang::syntax::NamedPortConnectionSyntax>(CompletionContextKind::NamedPort, node,
+                                                           node.connections, node.openParen,
+                                                           node.closeParen);
+    }
+
+    void handle(const slang::syntax::ArgumentListSyntax& node) {
+        visitDefault(node);
+        if (!result)
+            take<slang::syntax::NamedArgumentSyntax>(CompletionContextKind::Argument, node,
+                                                     node.parameters, node.openParen,
+                                                     node.closeParen);
     }
 };
 
-/// The instantiation whose `#(` or `(` the dot at @p dot is in.
+/// The list of an instance, a call or a class whose named argument the dot at @p dot begins.
 static std::optional<NamedArgumentSyntaxContext>
 syntax_named_argument_context_at_dot(const slang::syntax::SyntaxTree& tree, size_t dot) {
     NamedArgumentVisitor visitor(tree, dot);
@@ -400,6 +415,21 @@ static lsCompletionItem make_item(std::string label, lsCompletionItemKind kind) 
 }
 
 /// What can be connected in `m u (.` or overridden in `m #(.`, of the module @p ctx is in.
+/// `.name(value)`.
+static lsCompletionItem named_item(const std::string& name, const std::string& value,
+                                   std::string detail, lsCompletionItemKind kind) {
+    lsCompletionItem item;
+    item.label = "." + name;
+    item.filterText = optional<std::string>(name);
+    item.kind = optional<lsCompletionItemKind>(kind);
+    item.detail = optional<std::string>(std::move(detail));
+    // Without the dot, which is the character that asked and is there already: a
+    // client then replaces the word typed after it.
+    item.insertText = optional<std::string>(name + "(${1:" + value + "})");
+    item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
+    return item;
+}
+
 static std::vector<lsCompletionItem> named_argument_items(DesignUnits& units,
                                                           const CompletionContext& ctx) {
     std::vector<lsCompletionItem> items;
@@ -410,23 +440,14 @@ static std::vector<lsCompletionItem> named_argument_items(DesignUnits& units,
     for (const auto& port : unit->module->ports) {
         // A module's parameters are among its ports.
         if (port.is_parameter() != parameters ||
-            ctx.connected_ports.contains(port.name))
+            ctx.given.contains(port.name))
             continue;
         std::string detail = port.direction + (port.type.empty() ? "" : " " + port.type);
         if (!port.default_value.empty())
             detail += " = " + port.default_value;
-        lsCompletionItem item;
-        item.label = "." + port.name;
-        item.filterText = optional<std::string>(port.name);
-        item.kind = optional<lsCompletionItemKind>(parameters ? lsCompletionItemKind::Constant
-                                                              : lsCompletionItemKind::Field);
-        item.detail = optional<std::string>(std::move(detail));
-        // Without the dot, which is the character that asked and is there already: a
-        // client then replaces the word typed after it.
-        item.insertText = optional<std::string>(
-            port.name + (parameters ? "(${1:})" : "(${1:" + port.name + "})"));
-        item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
-        items.push_back(std::move(item));
+        items.push_back(named_item(port.name, parameters ? "" : port.name, std::move(detail),
+                                   parameters ? lsCompletionItemKind::Constant
+                                              : lsCompletionItemKind::Field));
     }
     return items;
 }
@@ -1268,7 +1289,7 @@ static lsCompletionItemKind kind_of(const Analyzer::Members::Member& member, boo
 static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::Members& after) {
     using enum names::DeclKind;
     if (member.name == "new")
-        return after.super;
+        return after.constructor;
     switch (member.kind) {
     case Formal:
         return false;
@@ -1277,7 +1298,7 @@ static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::
     case ForwardTypedef:
     case TypeParameter:
     case EnumMember:
-        return after.scope;
+        return after.by == names::By::Scope;
     default:
         return true;
     }
@@ -1314,10 +1335,20 @@ static bool can_stand_alone(std::string_view name, names::DeclKind kind,
     }
 }
 
-/// The methods of arrays and queues (LRM 7.9, 7.10, 7.12).
-static void append_array_methods(std::vector<lsCompletionItem>& items) {
-    for (const auto name : names::array_methods())
-        items.push_back(make_item(std::string(name), lsCompletionItemKind::Method));
+/// Of a label at @p pos the word it stands behind, `endtask` of `endtask : name`.
+static std::optional<size_t> end_word_before(const std::string& text, size_t pos) {
+    static const std::unordered_set<std::string_view> labeled{
+        "end",          "endchecker",   "endclass",   "endclocking",  "endfunction",
+        "endgroup",     "endinterface", "endmodule",  "endpackage",   "endprimitive",
+        "endprogram",   "endproperty",  "endsequence", "endtask",     "join",
+        "join_any",     "join_none"};
+    backward_skip_ws(text, pos);
+    if (pos == 0 || text[pos - 1] != ':')
+        return std::nullopt;
+    backward_skip_ws(text, --pos);
+    if (!labeled.contains(backward_read_word(text, pos)))
+        return std::nullopt;
+    return pos;
 }
 
 static CompletionContext detect_context(const DocumentState& state, int line, int col) {
@@ -1350,6 +1381,7 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
     size_t behind = pos;
     backward_skip_ws(text, behind);
     ctx.after_virtual = behind < pos && backward_read_word(text, behind) == "virtual";
+    ctx.closes = end_word_before(text, pos);
 
     if (pos == 0) {
         ctx.kind = CompletionContextKind::Identifier;
@@ -1369,7 +1401,7 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
                                     : std::nullopt) {
             ctx.kind = named->kind;
             ctx.scope_name = std::move(named->scope_name);
-            ctx.connected_ports = std::move(named->connected_names);
+            ctx.given = std::move(named->given);
         }
         return ctx;
     }
@@ -1476,6 +1508,16 @@ static bool keep_best(std::vector<lsCompletionItem>& items,
     return more;
 }
 
+static CompletionContextKind kind_behind(names::By by) {
+    switch (by) {
+    case names::By::Dot: return CompletionContextKind::MemberAccess;
+    case names::By::Scope: return CompletionContextKind::PackageScope;
+    case names::By::Call:
+    case names::By::Specialization: break;
+    }
+    return CompletionContextKind::Argument;
+}
+
 CompletionList complete(const lsTextDocumentPositionParams& params,
                         const std::shared_ptr<const DocumentState>& snapshot,
                         const Analyzer& analyzer, const DesignConfig& design) {
@@ -1490,8 +1532,7 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
     auto members = members_before(snapshot, analyzer, offset);
     auto ctx = detect_context(state, line, col);
     if (members)
-        ctx.kind = members->scope ? CompletionContextKind::PackageScope
-                                  : CompletionContextKind::MemberAccess;
+        ctx.kind = kind_behind(members->by);
 
     auto& items = result.items;
     std::unordered_map<std::string, Standing> standings;
@@ -1516,6 +1557,12 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
                                  : snapshot;
         const auto offset_there = position_to_offset(parsed->text, line, col);
         const auto read = analyzer.read_at(parsed, offset_there);
+        if (ctx.closes)
+            if (auto name = analyzer.closed_at(read, place_in(state.text, *ctx.closes));
+                !name.empty()) {
+                items.push_back(make_item(std::move(name), lsCompletionItemKind::Reference));
+                break;
+            }
         ctx.place = place_in_tree(*read, offset_there);
         members = analyzer.visible_at(
             read, {line, col}, [&](std::string_view name, names::DeclKind kind) {
@@ -1561,9 +1608,17 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
             break;
         for (const auto& member : members->members)
             if (can_follow(member, *members))
-                items.push_back(make_item(member.name, kind_of(member, !members->scope)));
-        if (members->array)
-            append_array_methods(items);
+                items.push_back(make_item(member.name, kind_of(member, ctx.kind == CompletionContextKind::MemberAccess)));
+        for (const auto& method : members->methods)
+            items.push_back(make_item(method, lsCompletionItemKind::Method));
+        break;
+    case CompletionContextKind::Argument:
+        if (!members)
+            break;
+        for (size_t i = 0; i < members->members.size(); ++i)
+            if (const auto& member = members->members[i]; !ctx.given.contains(member.name))
+                items.push_back(named_item(member.name, "", members->detail(i),
+                                           kind_of(member, false)));
         break;
     case CompletionContextKind::NamedPort:
     case CompletionContextKind::Parameter: {

@@ -1172,6 +1172,29 @@ static std::vector<size_t> calls_around(std::string_view text, size_t at) {
     return found;
 }
 
+/// Writes into @p result what a `define has at [@p start, @p end) of @p code, as it is
+/// written anywhere else: without what only a `define has, each as wide as it was.
+static void code_of_define(std::string_view code, size_t start, size_t end, std::string& result) {
+    const auto put = [&](size_t at, std::string_view what) {
+        result.replace(at, what.size(), what);
+    };
+    for (auto i = start; i < end; ++i) {
+        const auto rest = code.substr(i, end - i);
+        if (code[i] == '\\' && (code[i + 1] == '\n' || code[i + 1] == '\r')) {
+            put(i, " ");
+        } else if (rest.starts_with("``")) { // `a``_b` is one word
+            const bool joins = i > start && is_word(code[i - 1]) && i + 2 < end &&
+                               is_word(code[i + 2]);
+            put(i++, joins ? "__" : "  ");
+        } else if (rest.starts_with("`\"")) {
+            put(i++, " \"");
+        } else if (rest.starts_with("`\\`\"")) {
+            put(i, "  \\\"");
+            i += 3;
+        }
+    }
+}
+
 std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line, int col,
                                       size_t at) {
     std::optional<std::string> result;
@@ -1218,23 +1241,31 @@ std::optional<std::string> reading_at(std::string_view text, const Graph& graph,
     }
     const auto code = without_comments(result ? std::string_view(*result) : text);
     each_define(code, [&](const DefineText& define) {
-        const auto start = size_t(define.body.data() - code.data());
-        const auto end = start + define.body.size();
-        if (at < start || at > end)
+        const auto begin_of = [&](std::string_view part) { return size_t(part.data() - code.data()); };
+        const auto has = [&](std::string_view part) {
+            return begin_of(part) <= at && at <= begin_of(part) + part.size();
+        };
+        auto here = define.body;
+        for (auto given : define.defaults)
+            if (const auto equals = given.find('='); equals != given.npos)
+                if (given.remove_prefix(equals + 1); has(given))
+                    here = given;
+        if (!has(here))
             return;
         if (!result)
             result.emplace(text);
-        blank(*result, code.rfind('`', size_t(define.name.data() - code.data())), start);
-        for (auto i = start; i < end; ++i)
-            if (code[i] == '\\' && (code[i + 1] == '\n' || code[i + 1] == '\r'))
-                (*result)[i] = ' ';
+        const auto start = begin_of(here), end = start + here.size();
+        blank(*result, code.rfind('`', begin_of(define.name)), start);
+        blank(*result, end, begin_of(define.body) + define.body.size());
+        code_of_define(code, start, end, *result);
     });
     // An argument that the macro does not use, or of one nobody defines.
-    const auto is_here = [&](const Use& use) {
-        return use.line == line && use.col == col && use.macro == kNone;
+    const auto is_here = [&](const auto& name) {
+        return name.line == line && name.col == col && name.macro == kNone;
     };
     if (const auto calls = calls_around(text, at);
-        !calls.empty() && std::ranges::none_of(graph.uses, is_here)) {
+        !calls.empty() && std::ranges::none_of(graph.uses, is_here) &&
+                                                  std::ranges::none_of(graph.decls, is_here)) {
         if (!result)
             result.emplace(text);
         for (const auto tick : calls)

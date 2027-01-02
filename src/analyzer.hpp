@@ -466,6 +466,7 @@ struct BuiltHeaderShard;
 
 namespace names {
 enum class DeclKind : uint8_t;
+enum class By : uint8_t;
 struct DeclRef;
 }
 
@@ -589,9 +590,10 @@ class Analyzer {
             bool enumeration{false};
         };
         std::vector<Member> members; ///< the nearest first, one of each name
-        bool array{false};           ///< an array or a queue: its methods
-        bool scope{false};           ///< after `::`
-        bool super{false};           ///< after `super.`, where a `new` can stand
+        std::vector<std::string> methods; ///< the language's, of an array, a string, an enum
+        /// What it stands behind.
+        names::By by{};
+        bool constructor{false};     ///< a `new` can stand there: `super.new`, `function C::new`
         /// Of `members[i]` its type, as written, or what it is.  Reads the file it is in, so
         /// it is for those that are shown.
         std::string detail(size_t i) const;
@@ -604,8 +606,13 @@ class Analyzer {
     /// what is in scope there, and what the other open buffers declare in no design unit.
     Members visible_at(const std::shared_ptr<const DocumentState>& state,
                        std::pair<int, int> place, const Wants& wants = {}) const;
+    /// The name of what ends with the `end` word at @p place, a 0-based line and column, in
+    /// @p state's tree: what a label behind it can be.  Nothing when it has none.
+    std::string closed_at(const std::shared_ptr<const DocumentState>& state,
+                          std::pair<int, int> place) const;
     /// Of the `.` or `::` that ends at @p behind, a 0-based line and column, in @p state's
-    /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
+    /// tree.  Nothing when it is not known what it belongs to, as the dot of `.p(x)` among
+    /// the connections of an instance.
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
                                          std::pair<int, int> behind) const;
     /// What has the type of what an assignment at @p name, a 0-based line and column in
@@ -978,7 +985,7 @@ class Analyzer {
     /// Return URIs that currently have cached semantic diagnostics.
     std::vector<std::string> semantic_diagnostic_uris() const;
 
-    /// @p state, or if its parse did not read what stands at @p offset -- it is in a branch
+    /// @p state, or if its parse did not read the name at @p offset -- it is in a branch
     /// of an `ifdef that is off, in the text of a `define, or in an argument that a macro
     /// drops -- what a parse is that did.
     std::shared_ptr<const DocumentState>

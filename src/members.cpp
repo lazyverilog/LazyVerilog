@@ -71,15 +71,31 @@ Analyzer::Members Analyzer::visible_at(const std::shared_ptr<const DocumentState
     const std::lock_guard<std::mutex> one_at_a_time(around.names->mutex);
     Members result;
     for (const auto shard : project.shards_of(uri))
-        add_members(around, around.names->definition.visible(shard, place, units).levels, wants,
+        add_members(around, around.names->completion.visible(shard, place, units).levels, wants,
                     result);
     return result;
+}
+
+std::string Analyzer::closed_at(const std::shared_ptr<const DocumentState>& state,
+                                std::pair<int, int> place) const {
+    if (!state || !state->tree)
+        return {};
+    const auto names = names_around(state).names;
+    ++place.first; // the scopes are 1-based in line
+    for (const auto shard : names->project.shards_of(uri_from_path(state->normalized_path))) {
+        const auto& graph = names->project.graph(shard);
+        if (const auto name = graph.name_of(graph.scopes[graph.scope_at(place)]); !name.empty())
+            return std::string(name);
+    }
+    return {};
 }
 
 std::shared_ptr<const DocumentState>
 Analyzer::read_at(const std::shared_ptr<const DocumentState>& state, size_t offset) const {
     if (!state || !state->tree)
         return state;
+    while (offset > 0 && is_identifier_char(state->text[offset - 1])) // where the name begins
+        --offset;
     const auto names = names_around(state).names;
     const auto shards = names->project.shards_of(uri_from_path(state->normalized_path));
     const names::Graph nothing; // as of a file of `define`s
@@ -132,11 +148,15 @@ Analyzer::members_after(const std::shared_ptr<const DocumentState>& state,
             continue;
         if (!result)
             result.emplace();
-        const auto found = names->definition.members(shard, *use);
-        result->array |= found.array;
-        const auto [of, dot] = graph.behind(*use);
-        result->scope = !dot;
-        result->super |= graph.exprs[of].kind == names::ExprKind::Super;
+        const auto found = names->completion.members(shard, *use);
+        const auto [of, by] = graph.behind(*use);
+        if (by == names::By::Specialization && found.levels.empty())
+            return std::nullopt; // of a module
+        for (const auto method : found.methods)
+            if (std::ranges::find(result->methods, method) == result->methods.end())
+                result->methods.emplace_back(method);
+        result->by = by;
+        result->constructor |= found.body || graph.exprs[of].kind == names::ExprKind::Super;
         add_members(around, found.levels, {}, *result);
     }
     return result;
@@ -156,7 +176,7 @@ Analyzer::Fitting Analyzer::fitting(const std::shared_ptr<const DocumentState>& 
         for (const auto& use : names->project.graph(shard).uses) {
             if (std::pair{use.line, use.col} != name || use.macro != names::kNone)
                 continue;
-            const auto found = names->definition.fitting(shard, use, selects, candidates);
+            const auto found = names->completion.fitting(shard, use, selects, candidates);
             if (found.literals.empty() && found.values.empty())
                 continue;
             result.literals.assign(found.literals.begin(), found.literals.end());

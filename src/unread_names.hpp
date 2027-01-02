@@ -82,8 +82,9 @@ std::string reading_around(std::string_view text, size_t at, const std::vector<s
 /// @p text so that a parse reads the name behind a value and its dot that stands, or is to
 /// stand, at the offset @p at, on line @p line, 1-based, and column @p col: in a branch that
 /// the parse, which read @p graph, did not take, as in a configuration that takes it; in the
-/// text of a `define, as if that stood there; or in an argument that the macro drops, as if
-/// the call was one of a system task.  Every place stays where it is.  None if it was read.
+/// text of a `define or a default of its parameters, as if that stood there; or in an argument
+/// that the macro drops, as if the call was one of a system task.  Every place stays where it
+/// is.  None if it was read.
 std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line,
                                       int col, size_t at);
 /// Whether the offset @p at is in a module, an interface, a package or a program.

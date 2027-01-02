@@ -61,18 +61,23 @@ something else by it, or a use of it the target. A rename asks before it edits.
 What shows one answer (`Analyzer::callees()`: signature help, argument hints) asks a
 resolver made `For::Display`. A type parameter is then its default, where a rename has to
 reach every type the project gives it; and a class that the text does not see is the one
-that a single package has, for a file no package `include`s yet. Where a name leads, and what
-can follow one (go-to-definition, hover, completion), asks one made `For::Definition`. All
-three read the same graphs.
+that a single package has, for a file no package `include`s yet. Where a name leads
+(go-to-definition, hover) asks one made `For::Definition`, and what can be written one made
+`For::Completion`. All four read the same graphs.
 
 What the parse did not read (a branch that is off, the text of a `` `define ``, an argument
 that a macro drops, as an assertion macro does outside of simulation) has no names in the
-graph. Hover and definition read such a place again (`names::read_unread()`), and
-completion answers from a parse that has the branch on, the text of the macro as code, or the
-call as one of a system task (`Analyzer::read_at()`).
+graph. Hover and definition read such a place again (`names::read_unread()`), and completion
+answers from a parse that has the branch on, the text of the macro, or the default of a
+parameter, as code (without what only a `` `define `` has: `` `` ``, `` `" `` and the `\` at
+the end of a line), or the call as one of a system task (`Analyzer::read_at()`).
 
 An edit that declares a signal asks `OwnNames` whether the name is declared where it is used.
 It is this resolver over the text that is edited and what that `include`s.
+
+An end label (`endfunction : name`) has one right answer, the name of the scope that ends
+there, and completion offers that alone (`Analyzer::closed_at()`): the name of a body outside
+of its class is not declared around it.
 
 Completion lists what is in scope (`Resolver::visible()`): the walk of `lookup()`, from the
 scope around the cursor (`Scope::begin`, `end`) outwards. It then asks which of the names it
@@ -126,8 +131,9 @@ certainty, which is what `For::Definition` is:
 - a type parameter is what the project gives it, else its default: `req_i.valid` of a
   `parameter type req_t = logic` is `valid` of the struct that an instance passes. When
   nothing says what the type is, the member has no definition: `req` of `bus_o.req` is
-  never the module's own signal `req`. Completion, which only suggests, then lists the
-  members of the nearest type with the parameter's name (`Resolver::namesake()`);
+  never the module's own signal `req`. Completion, which only suggests, then takes the
+  nearest type with the parameter's name for it (`Resolver::namesake()`), at each dot of
+  `mst_resp_i.b.id`;
 - `lanes.count` is taken for `lanes[0].count`.
 
 What the cursor is on decides the rest: of `.clk,` it is the port of the instance, on the

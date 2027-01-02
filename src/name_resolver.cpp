@@ -207,7 +207,7 @@ Project::Parts Project::parts(ScopeRef scope) const {
 Project::Reach Project::reach(DeclRef ref) const {
     const auto at = whole({ref.shard, decl(ref).scope});
     const auto kind = scope(at).kind;
-    if (kind == ScopeKind::Block && graph(at.shard).text(scope(at).name).starts_with('#'))
+    if (kind == ScopeKind::Block && graph(at.shard).name_of(scope(at)).empty())
         return Reach::Never;
     if (kind == ScopeKind::Block || kind == ScopeKind::Subroutine)
         return Reach::Dotted;
@@ -265,19 +265,34 @@ bool is_type(DeclKind kind) {
     }
 }
 
+/// The methods of arrays and queues, LRM 7.9, 7.10 and 7.12.
+constexpr std::array<std::string_view, 33> kArrayMethods{
+    "size",       "num",        "delete",          "exists",        "first",
+    "last",       "next",       "prev",            "insert",        "pop_front",
+    "pop_back",   "push_front", "push_back",       "find",          "find_index",
+    "find_first", "find_first_index", "find_last", "find_last_index", "min",
+    "max",        "unique",     "unique_index",    "reverse",       "sort",
+    "rsort",      "shuffle",    "sum",             "product",       "and",
+    "or",         "xor",        "map"};
+/// LRM 6.19.5.
+constexpr std::array<std::string_view, 6> kEnumMethods{"first", "last", "next",
+                                                       "prev",  "num",  "name"};
+/// LRM 6.16.
+constexpr std::array<std::string_view, 18> kStringMethods{
+    "len",    "putc",   "getc",    "toupper", "tolower", "compare", "icompare", "substr", "atoi",
+    "atohex", "atooct", "atobin",  "atoreal", "itoa",    "hextoa",  "octtoa",   "bintoa", "realtoa"};
+
+bool is_one_of(std::span<const std::string_view> names, std::string_view name) {
+    return std::ranges::find(names, name) != names.end();
+}
 /// Methods every array, queue or associative array has, and its iterator.
 bool is_array_method(std::string_view name) {
-    return name == "index" || std::ranges::find(array_methods(), name) != array_methods().end();
+    return name == "index" || is_one_of(kArrayMethods, name);
 }
 
 /// Methods of a string, an enum, an event.
 bool is_value_method(std::string_view name) {
-    static constexpr std::array methods{"len",     "putc",     "getc",    "toupper", "tolower",
-                                        "compare", "icompare", "substr",  "atoi",    "atohex",
-                                        "atooct",  "atobin",   "atoreal", "itoa",    "hextoa",
-                                        "octtoa",  "bintoa",   "realtoa", "first",   "last",
-                                        "next",    "prev",     "num",     "name",    "triggered"};
-    return std::ranges::find(methods, name) != methods.end();
+    return name == "triggered" || is_one_of(kEnumMethods, name) || is_one_of(kStringMethods, name);
 }
 
 /// Methods and members every object, covergroup or coverpoint has.
@@ -316,11 +331,6 @@ struct Deeper {
 ScopeRef Resolver::parent(ScopeRef ref) const {
     const auto parent = project_.scope(ref).parent;
     return parent == kNone ? ScopeRef{} : opening({ref.shard, parent});
-}
-
-std::span<const std::string_view> array_methods() {
-    static constexpr std::array<std::string_view, 33> methods{"size", "num", "delete", "exists", "first", "last", "next", "prev", "insert", "pop_front", "pop_back", "push_front", "push_back", "find", "find_index", "find_first", "find_first_index", "find_last", "find_last_index", "min", "max", "unique", "unique_index", "reverse", "sort", "rsort", "shuffle", "sum", "product", "and", "or", "xor", "map"};
-    return methods;
 }
 
 Resolver::EnvPtr Resolver::env_of(ScopeRef cls, EnvPtr env) {
@@ -706,7 +716,7 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     if (of.kind == Type::Unknown)
         return unknown(of.why);
     // `lanes.count` for `lanes[0].count`: not a program, but plain enough to go to.
-    if (of.dims > 0 && purpose_ == For::Definition && !is_array_method(name)) {
+    if (of.dims > 0 && leads() && !is_array_method(name)) {
         auto element = of;
         element.dims = 0;
         return member(element, name, type_only);
@@ -1287,8 +1297,11 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
         return value(at, expr.kind == ExprKind::Key ? id : expr.base);
     case ExprKind::Scope:
         return {Type::Space, opening({at.shard, expr.base}), 0, at.env, {}, {}};
-    case ExprKind::Builtin:
-        return {Type::Builtin, {}, 0, {}, {}, {}};
+    case ExprKind::Builtin: {
+        Type of{Type::Builtin, {}, 0, {}, {}, {}};
+        of.text = graph.text(expr.name) == "string";
+        return of;
+    }
     case ExprKind::Enum: {
         Type of{Type::Builtin, {}, 0, {}, {}, {}};
         of.enumeration = {at.shard, id};
@@ -1360,6 +1373,8 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     const auto name = graph.text(use.name);
     const Context at{shard, use.scope, {}, use.line, use.col};
     Meaning result;
+    if (use.name == kNone)
+        return result;
     switch (use.role) {
     case Role::Plain:
         return meaning(lookup(at, name, false));
@@ -1545,15 +1560,38 @@ void Resolver::add_package(Members& result, std::string_view package, const Cont
     }
 }
 
+/// What is given to @p scope, in its order: the formals of a subroutine, the parameters of a
+/// class.
+void Resolver::add_given(Members& result, ScopeRef scope) {
+    std::vector<DeclRef> given;
+    for (const auto& part : project_.parts(opening(scope))) {
+        const auto& decls = project_.graph(part.shard).decls;
+        for (uint32_t i = 0; i < decls.size(); ++i)
+            if (decls[i].scope == part.scope &&
+                (decls[i].kind == DeclKind::Formal || decls[i].kind == DeclKind::TypeParameter ||
+                 (decls[i].kind == DeclKind::Parameter && decls[i].word != Word::Localparam)))
+                given.push_back({part.shard, i});
+    }
+    std::ranges::stable_sort(given, {}, [&](const DeclRef& each) {
+        return std::pair{project_.decl(each).line, project_.decl(each).col};
+    });
+    result.levels.push_back(std::move(given));
+}
+
 void Resolver::add_members(Members& result, const Type& of, Listed& listed) {
     if (of.dims > 0) {
-        result.array = true;
+        result.methods = kArrayMethods;
         return;
     }
     switch (of.kind) {
     case Type::Unknown:
-    case Type::Builtin:
     case Type::Outside:
+        return;
+    case Type::Builtin:
+        if (of.enumeration.second != kNone)
+            result.methods = kEnumMethods;
+        else if (of.text)
+            result.methods = kStringMethods;
         return;
     case Type::Any:
     case Type::Given:
@@ -1563,14 +1601,8 @@ void Resolver::add_members(Members& result, const Type& of, Listed& listed) {
     case Type::Open: {
         if (!listed.parameters.insert(of.parameter).second)
             return;
-        const auto before = result.levels.size();
-        const auto types = possible(of.parameter);
-        for (const auto& each : types)
+        for (const auto& each : possible(of.parameter))
             add_members(result, each, listed);
-        const bool given = types.size() > (project_.decl(of.parameter).type != kNone);
-        if (!given && result.levels.size() == before)
-            if (const auto likely = namesake(of.parameter))
-                add_members(result, named_type(*likely, {}), listed);
         return;
     }
     case Type::Space:
@@ -1662,21 +1694,33 @@ Resolver::Members Resolver::visible(uint32_t shard, std::pair<int, int> place,
     for (const auto unit : units)
         if (const auto whole = opening({unit, 0}); whole.scope == 0)
             add_scope(result, whole, listed);
-    result.array = false; // of an array `with`, which has no names of its own
+    result.methods = {}; // of an array `with`, which has no names of its own
     return result;
 }
 
 Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
     Members result;
     const auto& graph = project_.graph(shard);
-    const auto [of, dot] = graph.behind(use);
+    const auto [of, by] = graph.behind(use);
     if (of == kNone)
         return result;
     const Context at{shard, use.scope, {}, use.line, use.col};
     Listed listed;
-    if (dot) {
+    switch (by) {
+    case By::Dot:
         add_members(result, receiver(at, of), listed);
         return result;
+    case By::Call:
+        for (const auto& each : called(at, of).decls)
+            if (const auto inner = project_.decl(each).inner; inner != kNone)
+                add_given(result, {each.shard, inner});
+        return result;
+    case By::Specialization:
+        if (const auto cls = type(at, of); cls.kind == Type::Class)
+            add_given(result, cls.scope);
+        return result;
+    case By::Scope:
+        break;
     }
     const auto& expr = graph.exprs[of];
     if (expr.kind == ExprKind::Local) {
@@ -1692,6 +1736,11 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
             add_members(result, type_of(holder), listed);
     } else
         add_members(result, type(at, of), listed);
+    result.body = std::ranges::any_of(graph.scopes, [&](const Scope& each) {
+        const std::pair here{use.line, use.col};
+        return each.kind == ScopeKind::Subroutine && each.base == of && each.parent == use.scope &&
+               each.begin <= here && here <= each.end;
+    });
     return result;
 }
 
@@ -1987,7 +2036,8 @@ std::optional<DeclRef> Resolver::namesake(DeclRef parameter) {
     return found;
 }
 
-/// The types @p parameter is given anywhere in the project, and its default.
+/// The types @p parameter is given anywhere in the project, and its default.  To complete,
+/// of one that nothing gives a type with members: its namesake.
 std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     if (const auto it = possible_.find(parameter); it != possible_.end())
         return it->second;
@@ -2015,8 +2065,12 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
                 types.push_back(named_type(parameter, of.env));
         }
     }
+    const bool given = !types.empty();
     if (decl.type != kNone)
         types.push_back(named_type(parameter, env(cls, nullptr, kNone, {})));
+    if (purpose_ == For::Completion && !given && (types.empty() || types.back().foreign()))
+        if (const auto likely = namesake(parameter))
+            types.push_back(named_type(*likely, {}));
     working_.erase(key);
     asked_again_.erase(key);
     if (asked_again_.empty())

@@ -25,10 +25,11 @@ complete()
 |---|---|---|---|
 | a name | `Identifier` | what is in scope, this file's macros, keywords, snippets, system names | `Analyzer::visible_at()` |
 | `@(posedge ` | `EventControl` | the values in scope | `Analyzer::visible_at()` |
-| `foo.` | `MemberAccess` | members of the type; the methods of an array | `Analyzer::members_after()` |
+| `foo.` | `MemberAccess` | members of the type; the methods of an array, a string, an enum | `Analyzer::members_after()` |
 | `pkg::`, `cls::` | `PackageScope` | what the package or the class has | `Analyzer::members_after()` |
 | `u_x (.` | `NamedPort` | ports that are not connected yet | `DesignUnits::find()` |
-| `#(.` | `Parameter` | parameters that are not given yet | `DesignUnits::find()` |
+| `sub #(.` | `Parameter` | parameters that are not given yet | `DesignUnits::find()` |
+| `f(.`, `cls #(.` | `Argument` | arguments or parameters that are not given yet | `Analyzer::members_after()` |
 | `` ` `` | `Macro` | macros of the file and of its project | the syntax tree, the published snapshot |
 | `new ` | `NewExpression` | classes | the indexes |
 | `extends `, `implements ` | `BaseClass` | classes | the indexes |
@@ -63,6 +64,10 @@ nearest class comes first, then what it extends; of an array or a queue only its
 offered. Nothing is offered when the type is not known. A name that stands apart from the
 dot, on the next line or past a directive, counts as not written behind it: the parser reads
 on, but it is the next statement.
+
+The dot of `f(.a(1))` and of `cls #(.T(int))` is answered in the same way: `Graph::behind()`
+says what a name stands behind and how (`names::By`). Which arguments are given already is
+the syntax tree's to say, of the innermost list around the dot.
 
 ### Keywords and snippets
 

@@ -176,7 +176,9 @@ enum class Role : uint8_t {
     Type, ///< where only a type or a design unit can stand
     Member,
     Scoped,
-    Argument,   ///< `.a(1)`; `qualifier` is the callee
+    /// `.a(1)`; `qualifier` is the callee.  Here and of a Parameter `name` is empty when
+    /// nothing is written right behind the dot, as of an Unwritten.
+    Argument,
     Port,       ///< `.p(x)`; `qualifier` is the module
     Parameter,  ///< `#(.W(4))`; `qualifier` is the class or module
     EndLabel,   ///< `endclass : c`; names the scope it is in
@@ -200,6 +202,11 @@ enum class Role : uint8_t {
     /// the Member or Scoped it is, when what stands before the dot is known.
     Unhandled,
 };
+
+/// Whether a use of @p role can be of no name: nothing is written behind a dot.
+constexpr bool can_be_empty(Role role) {
+    return role == Role::Unwritten || role == Role::Argument || role == Role::Parameter;
+}
 
 /// How the use spells the name; see RefForm.
 enum class Form : uint8_t { Plain, ImplicitPortName, ImplicitPortValue };
@@ -253,6 +260,14 @@ struct Pasted {
     std::pair<int, int> call() const { return {call_line, call_col}; }
 };
 
+/// How a name is behind what it is one of.
+enum class By : uint8_t {
+    Dot,            ///< `base.x`
+    Scope,          ///< `base::x`
+    Call,           ///< `base(.x(1))`
+    Specialization, ///< `base #(.x(1))`, of a module as well
+};
+
 /// One file.  Scope 0 is where its text stands: outside everything, or in the
 /// scope that `include`s it.
 struct Graph {
@@ -274,6 +289,11 @@ struct Graph {
     std::string_view text(Id id) const {
         return id == kNone ? std::string_view{} : std::string_view(strings[id]);
     }
+    /// The name @p scope is given, or nothing.
+    std::string_view name_of(const Scope& scope) const {
+        const auto name = text(scope.name);
+        return name.starts_with('#') ? std::string_view{} : name;
+    }
     /// The id of @p name, or kNone when this file does not write it.
     Id find(std::string_view name) const;
     /// The declarations of @p name in @p scope.
@@ -284,8 +304,8 @@ struct Graph {
     std::pair<const Import*, const Import*> imported(Id scope) const;
     /// What the name of a use stands behind, and by what.
     struct Behind {
-        Id base{kNone}; ///< or none: by neither, or not known
-        bool dot{false}; ///< or `::`
+        Id base{kNone}; ///< none: behind nothing, or not known
+        By by{By::Dot};
     };
     Behind behind(const Use& use) const;
     /// The innermost scope around a place.

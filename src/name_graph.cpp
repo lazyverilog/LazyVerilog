@@ -63,11 +63,14 @@ Graph::Behind Graph::behind(const Use& use) const {
     if (use.qualifier == kNone)
         return {};
     switch (use.role) {
-    case Role::Member: return {use.qualifier, true};
-    case Role::Scoped: return {use.qualifier, false};
+    case Role::Member: return {use.qualifier, By::Dot};
+    case Role::Scoped: return {use.qualifier, By::Scope};
+    case Role::Argument: return {use.qualifier, By::Call};
+    case Role::Parameter: return {use.qualifier, By::Specialization};
     case Role::Unwritten:
     case Role::Unhandled:
-        return {exprs[use.qualifier].base, exprs[use.qualifier].kind == ExprKind::Member};
+        return {exprs[use.qualifier].base,
+                exprs[use.qualifier].kind == ExprKind::Member ? By::Dot : By::Scope};
     default: return {};
     }
 }
@@ -365,24 +368,34 @@ struct Builder : SyntaxVisitor<Builder> {
         graph.uses.push_back(each);
         homes.uses.push_back(home(token));
     }
-    /// `a.` or `a::`, up to @p separator, with nothing behind it.
-    void unwritten(const Token& separator, ExprKind kind, Id left) {
+    /// A use of no name, behind @p separator.
+    void unwritten(const Token& separator, Role role, Id qualifier) {
         if (!separator || separator.isMissing() || !separator.location().valid())
             return;
         Use each;
         each.scope = scope;
-        each.qualifier = expr(kind, kNone, left);
-        each.role = Role::Unwritten;
+        each.qualifier = qualifier;
+        each.role = role;
         each.macro = macro_writing(separator);
         add(each, separator);
         graph.uses.back().col += int(separator.rawText().size());
     }
-    /// The same when @p name, the token the parser found next, is not typed right
-    /// behind it: it stands on another line, past a directive, or a macro writes it.
+    /// Whether @p name, the token the parser found next, is typed right behind
+    /// @p separator: not on another line, past a directive, or written by a macro.
+    bool right_behind(const Token& separator, const Token& name) {
+        return name && is_name(name) && name.trivia().empty() &&
+               macro_writing(name) == macro_writing(separator);
+    }
+    /// `a.` or `a::`, up to @p separator, when @p name is not what stands behind it.
     void behind(const Token& separator, const Token& name, ExprKind kind, Id left) {
-        if (!name || !is_name(name) || !name.trivia().empty() ||
-            macro_writing(name) != macro_writing(separator))
-            unwritten(separator, kind, left);
+        if (!right_behind(separator, name))
+            unwritten(separator, Role::Unwritten, expr(kind, kNone, left));
+    }
+    /// `.name(...)` among what is given to @p of.
+    void given_by_name(const Token& dot, const Token& name, Role role, Id of) {
+        use(name, role, of);
+        if (!right_behind(dot, name))
+            unwritten(dot, role, of);
     }
     static bool role_in_call(const Use& use) {
         return (use.role == Role::Plain || use.role == Role::Path) && use.macro == kNone;
@@ -852,7 +865,7 @@ struct Builder : SyntaxVisitor<Builder> {
             return;
         for (const auto* each : node->parameters) {
             if (const auto* named = each->as_if<NamedParamAssignmentSyntax>()) {
-                use(named->name, Role::Parameter, of);
+                given_by_name(named->dot, named->name, Role::Parameter, of);
                 walk(named->expr);
             } else
                 walk(each);
@@ -868,7 +881,7 @@ struct Builder : SyntaxVisitor<Builder> {
         for (const auto* each : node->parameters) {
             const auto* named = each->as_if<NamedArgumentSyntax>();
             if (named)
-                use(named->name, Role::Argument, callee);
+                given_by_name(named->dot, named->name, Role::Argument, callee);
             const auto* given = named ? bare(named->expr) : bare(each);
             if (given && given->as_if<AssignmentPatternExpressionSyntax>())
                 assigned(given, expr(ExprKind::Formal,

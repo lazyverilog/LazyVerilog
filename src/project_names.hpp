@@ -66,8 +66,10 @@ struct Analyzer::ProjectNames {
     const names::Project project;
     std::mutex mutex; ///< for what follows, which remembers
     names::Resolver resolver{project};
-    /// For where a name leads and what can follow one; see declaration_of(), members_after().
+    /// For where a name leads; see declaration_of().
     names::Resolver definition{project, names::Resolver::For::Definition};
+    /// For what can be written; see visible_at(), members_after(), fitting().
+    names::Resolver completion{project, names::Resolver::For::Completion};
     /// For what shows one answer; see callees().
     names::Resolver display{project, names::Resolver::For::Display};
 };

@@ -296,6 +296,69 @@ TEST_CASE("completion: every reserved word is offered where it can stand", "[com
                           "new"));
 }
 
+TEST_CASE("completion: an end label is the name of what ends there", "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_end_label.sv";
+    const auto offers = [&](const std::string& before, const std::string& after) {
+        CAPTURE(before);
+        std::set<std::string> labels;
+        analyzer.open(uri, before + after);
+        const auto [line, col] = pos_after(before + after, before);
+        for (const auto& item : complete_at(analyzer, uri, line, col).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    using Labels = std::set<std::string>;
+    const std::string cls = "class c;\n  extern function void configure(int size);\n"
+                            "  extern function new();\nendclass\n";
+    for (const std::string typed : {"", "c"}) {
+        // Of a body outside of its class, whose name is not declared around it.
+        CHECK(offers(cls + "function void c::configure(int size);\n  int count;\nendfunction: " +
+                         typed,
+                     "\n") == Labels{"configure"});
+        CHECK(offers("package cp;\n  class cc;\n    task ct();\n    endtask : " + typed,
+                     "\n  endclass\nendpackage\n") == Labels{"ct"});
+        CHECK(offers("package cp;\n  class cc;\n  endclass : " + typed, "\nendpackage\n") ==
+              Labels{"cc"});
+        CHECK(offers("package cp;\n  class cc;\n  endclass\nendpackage:" + typed, "\n") ==
+              Labels{"cp"});
+        CHECK(offers("module cm;\n  if (1) begin : cb\n    wire w;\n  end : " + typed,
+                     "\nendmodule\n") == Labels{"cb"});
+        CHECK(offers("module cm;\n  initial begin : cb\n    fork : cf\n    join_any : " + typed,
+                     "\n  end\nendmodule\n") == Labels{"cf"});
+        CHECK(offers("`ifdef OFF\nmodule cm;\nendmodule : " + typed, "\n`endif\n") ==
+              Labels{"cm"});
+    }
+    CHECK(offers(cls + "function c::new();\nendfunction : ", "\n") == Labels{"new"});
+    // The item of a case, and a block that has no name.
+    CHECK(offers("module m;\n  int end_c, count;\n  always_comb case (1)\n    end_c : c",
+                 " = 1;\n  endcase\nendmodule\n")
+              .contains("count"));
+    CHECK(offers("module m;\n  int count;\n  initial begin\n  end : c", "\nendmodule\n")
+              .contains("count"));
+}
+
+TEST_CASE("completion: new is the name of a body outside of its class", "[completion]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_new_body.sv";
+    const auto offers_new = [&](const std::string& before, const std::string& after) {
+        CAPTURE(before);
+        const auto text = "class c;\n  int n;\n  extern function new(int n);\nendclass\n" + before +
+                          after;
+        analyzer.open(uri, text);
+        const auto [line, col] = pos_after(text, before);
+        const auto list = complete_at(analyzer, uri, line, col);
+        CHECK(has_label(list, "n") == !before.ends_with("new")); // the members are there
+        return has_label(list, "new");
+    };
+    for (const std::string typed : {"", "n", "new"}) {
+        CHECK(offers_new("function c::" + typed, "(int n);\nendfunction\n"));
+        CHECK(offers_new("function c::" + typed, "\n"));
+        CHECK_FALSE(offers_new("module m;\n  c h = c::" + typed, ";\nendmodule\n"));
+        CHECK_FALSE(offers_new("function void c::f();\n  c h = c::" + typed, ";\nendfunction\n"));
+    }
+}
+
 TEST_CASE("completion: the keywords are those of the place while the parse is running",
           "[completion]") {
     Analyzer analyzer;
@@ -4493,6 +4556,13 @@ function void f(); | endfunction endclass)",
          R"(module fifo #(parameter type req_t = logic) (output req_t o); assign o.|; endmodule)",
          {"r_ready"},
          {}},
+        {"member of a member of one",
+         {{"t.sv", "module t #(parameter type b_t = logic);\n"
+                   "  typedef struct packed { b_t b; } rsp_t; endmodule\n"},
+          {"u.sv", "module u; typedef struct packed { logic b_id; } b_t; endmodule\n"}},
+         R"(module fifo #(parameter type rsp_t = logic) (input rsp_t i, output o); assign o = i.b.|; endmodule)",
+         {"b_id"},
+         {}},
         {"type param given one without members",
          {{"t.sv", "module t; typedef struct packed { logic r_ready; } req_t; logic r;\n"
                    "  fifo #(.req_t(logic)) u (.o(r)); endmodule\n"}},
@@ -4996,6 +5066,15 @@ module sub(input logic s_i); endmodule
         CHECK(offers(text, "ONE(x) q::") == Labels{"P_A"});
         CHECK(offers(text, "    q::") == Labels{"P_A"});
         CHECK(offers("`ifdef NO\n" + text + "`endif\n", "    q::") == Labels{"P_A"});
+        // The default of a parameter.
+        for (const std::string rest : {"", "|q::P_A", "), B=(q::P_A"})
+            CHECK(offers("`define M(V, L=\"\", A=(q::P" + rest + ")) \\\n  f(V, L, A);\n", "A=(q::P") ==
+                  Labels{"P_A"});
+        // Around it what only a macro has: `` and `".
+        CHECK(offers("`define REG(T) \\\n  static bit m_``T = q::P(`\"T`\", `\"`\\`\"T`\\`\"`\");\n",
+                     "T = q::") == Labels{"P_A"});
+        CHECK(offers("`define REG(T) T``_x = a``T``_b + `T``_c + q::P;\n", "+ q::") ==
+              Labels{"P_A"});
     }
     SECTION("an argument that the macro drops") {
         const std::string head = "`define NOP(n, x, c = `CLK)\n`define USE(n, x) assign n = x;\n"
@@ -5022,6 +5101,9 @@ module sub(input logic s_i); endmodule
                   Labels{"g1", "g2"});
         }
         CHECK(offers(head + "  `USE(w, g.)\nendmodule\n", "(w, g.") == Labels{"g1", "g2"});
+        // What a macro declares is no argument that it drops.
+        CHECK(offers("`define TD(n) typedef logic n;\nmodule t;\n  `TD(chan_t)\nendmodule\n", "TD(chan")
+                  .contains("chan_t"));
         // Of an element, and between the members of a class.
         CHECK(offers(head + "  g_t h [4][2];\n  `NOP(A, h[w[0]][1].g1)\nendmodule\n", "[1].") ==
               Labels{"g1", "g2"});
@@ -5031,4 +5113,74 @@ module sub(input logic s_i); endmodule
         CHECK(offers("`define NOP(x)\n`define ALL(x) `NOP(q::P + x)\n", "NOP(q::") ==
               Labels{"P_A"});
     }
+}
+
+TEST_CASE("completion: the arguments of a call and the parameters of a class, by name",
+          "[completion]") {
+    using Labels = std::set<std::string>;
+    const std::string head =
+        "class c #(type T = int, int WID = 3);\n  static int z;\n  localparam L = 1;\n"
+        "  function new(int size, int seed = 0); endfunction\n"
+        "  function void init(int cycles, int pc, bit zip); endfunction\nendclass\n"
+        "module sub #(parameter DEPTH = 1) (input logic d, input logic en);\nendmodule\n"
+        "module t;\n  function automatic int f(int alpha, int beta = 1); return alpha; endfunction\n"
+        "  c h; logic pc_x;\n";
+    const auto offers = [&](const std::string& body, std::string_view behind) {
+        Analyzer analyzer;
+        const std::string uri = "file:///named_arguments.sv";
+        const auto text = head + body + "\nendmodule\n";
+        analyzer.open(uri, text);
+        const auto params = completion_params_after(uri, text, std::string(behind));
+        const auto state = completion_document_state(analyzer, params);
+        Labels labels;
+        for (const auto& item : complete(params, state, analyzer, DesignConfig{}).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    const Labels init{".cycles", ".pc", ".zip"};
+    CHECK(offers("  initial h.init(.cycles(1), .pc(2));", "init(.") == init);
+    CHECK(offers("  initial h.init(.cycles(1), .pc(2));", "1), .pc") == Labels{".pc"});
+    CHECK(offers("  initial h.init(.cycles(1), .zip(2));", "1), .") == Labels{".pc", ".zip"});
+    CHECK(offers("  initial h = new(.size(1));", "new(.") == Labels{".size", ".seed"});
+    CHECK(offers("  assign pc_x = f(.alpha(1), .beta(2));", "1), .") == Labels{".beta"});
+    // As it is typed.
+    CHECK(offers("  initial begin\n    h.init(.);\n  end", "init(.") == init);
+    CHECK(offers("  initial begin\n    h.init(.\n  end", "init(.") == init);
+    CHECK(offers("  initial begin\n    h.init(.cycles(1), .);\n  end", "1), .") ==
+          Labels{".pc", ".zip"});
+    CHECK(offers("  initial begin\n    h.init(.z);\n  end", "init(.z") == Labels{".zip"});
+    // Of lists in each other, the one around the dot.
+    CHECK(offers("  sub u (.d(f(.alpha(1))), .en(1));", "f(.") == Labels{".alpha", ".beta"});
+    CHECK(offers("  sub u (.d(f(.alpha(1))), .en(1));", "))), .") == Labels{".en"});
+    CHECK(offers("  sub #(.DEPTH(f(.alpha(1)))) u ();", "f(.") == Labels{".alpha", ".beta"});
+    CHECK(offers("  sub #(.DEPTH(2)) u ();", "#(.") == Labels{".DEPTH"});
+    // A class has no localparam that is given.
+    CHECK(offers("  c #(.T(bit), .WID(1)) k;", "#(.") == Labels{".T", ".WID"});
+    CHECK(offers("  initial c #(.T(bit), .WID(1))::z = 1;", "bit), .") == Labels{".WID"});
+    // Nobody knows what is called.
+    CHECK(offers("  initial nobody(.a(1));", "nobody(.").empty());
+    // An argument of a macro that drops it.
+    CHECK(offers("  initial `NOBODY(f(.alpha(1)));", "f(.") == Labels{".alpha", ".beta"});
+}
+
+TEST_CASE("completion: the methods the language gives an enum and a string", "[completion]") {
+    using Labels = std::set<std::string>;
+    Analyzer analyzer;
+    const std::string uri = "file:///value_methods.sv";
+    const std::string text = "module t;\n  typedef enum {A, B} e_t;\n  e_t e; e_t many[3]; string s; int i;\n"
+                             "  initial begin\n    i = e.num();\n    i = s.len();\n    i = i.x;\n"
+                             "    i = many.size();\n  end\nendmodule\n";
+    analyzer.open(uri, text);
+    const auto offers = [&](std::string_view behind) {
+        const auto [line, col] = pos_after(text, behind);
+        Labels labels;
+        for (const auto& item : complete_at(analyzer, uri, line, col).items)
+            labels.insert(item.label);
+        return labels;
+    };
+    CHECK(offers("= e.") == Labels{"first", "last", "next", "prev", "num", "name"});
+    CHECK(offers("= s.").contains("toupper"));
+    CHECK_FALSE(offers("= s.").contains("push_back"));
+    CHECK(offers("= i.").empty());
+    CHECK(offers("many.").contains("size"));
 }
