@@ -37,19 +37,24 @@ enum class CompletionContextKind {
     EventControl,  // inside @( ... )
 };
 
-enum class KeywordContextKind {
-    General,
-    ModuleItem,
-    Procedural,
-    Class,
-    Covergroup,
-};
+/// A place in the source, by what can be written there: bits, for a word stands in several.
+namespace at {
+constexpr unsigned kFile = 1;       // outside of every unit
+constexpr unsigned kModule = 2;     // in a module, an interface, a package, ...
+constexpr unsigned kStatement = 4;  // in a procedure or a subroutine
+constexpr unsigned kClass = 8;
+constexpr unsigned kCovergroup = 16;
+constexpr unsigned kEvent = 32;     // in `@( ... )`
+constexpr unsigned kCode = kModule | kStatement | kClass;
+constexpr unsigned kAnywhere = ~0u; // nothing tells
+} // namespace at
 
 struct CompletionContext {
     CompletionContextKind kind{CompletionContextKind::Identifier};
     std::string prefix;     // text already typed (for prefix/fuzzy matching)
     std::string scope_name; // the module whose port or parameter is named
-    KeywordContextKind keyword_context{KeywordContextKind::General};
+    unsigned place{at::kAnywhere}; ///< of `at`
+    bool after_virtual{false};
     int line{0}; // 0-based cursor line
     int col{0};  // 0-based cursor column
     // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
@@ -104,24 +109,6 @@ static std::optional<size_t> include_path_start(const std::string& text, size_t 
     return std::nullopt;
 }
 
-// Offset of `token` in the document the user is editing.
-//
-// A token written inside a macro argument is reported at an expansion
-// location, whose offset belongs to the expansion buffer and has nothing to do
-// with the cursor.  Mapping it back to where it was typed is what lets
-// `` `uvm_info("ID", $sformatf("%0h", item.| ), UVM_MEDIUM) `` be recognized as
-// member access at all.
-static std::optional<size_t> completion_original_offset(const slang::SourceManager& sm,
-                                                        slang::BufferID document_buffer,
-                                                        slang::SourceLocation loc) {
-    if (!loc.valid())
-        return std::nullopt;
-    const auto file_loc = sm.isMacroLoc(loc) ? sm.getFullyOriginalLoc(loc) : loc;
-    if (!file_loc.valid() || file_loc.buffer() != document_buffer)
-        return std::nullopt;
-    return file_loc.offset();
-}
-
 static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTree& tree) {
     auto start = tree.root().sourceRange().start();
     if (!start.valid())
@@ -155,11 +142,12 @@ struct DocumentPlaces {
     std::optional<size_t> start(const slang::parsing::Token& token) const {
         if (!token || token.isMissing())
             return std::nullopt;
-        return completion_original_offset(sm, buffer, token.location());
+        return offset_of(token.location(), Edge::Begin);
     }
     std::optional<size_t> end(const slang::parsing::Token& token) const {
-        const auto at = start(token);
-        return at ? std::optional(*at + token.rawText().size()) : std::nullopt;
+        if (!token || token.isMissing())
+            return std::nullopt;
+        return offset_of(token.location() + token.rawText().size(), Edge::End);
     }
     bool between(const slang::parsing::Token& open, const slang::parsing::Token& close,
                  size_t offset) const {
@@ -170,11 +158,20 @@ struct DocumentPlaces {
     /// How long @p node is, when @p offset is in it.
     std::optional<size_t> width_around(const slang::syntax::SyntaxNode& node, size_t offset) const {
         const auto range = node.sourceRange();
-        const auto from = completion_original_offset(sm, buffer, range.start());
-        const auto to = completion_original_offset(sm, buffer, range.end());
+        const auto from = offset_of(range.start(), Edge::Begin);
+        const auto to = offset_of(range.end(), Edge::End);
         if (!from || !to || *from > offset || offset > *to)
             return std::nullopt;
         return *to - *from;
+    }
+
+  private:
+    /// `` `uvm_info("ID", $sformatf("%0h", item.|), UVM_LOW) `` has the value where it is typed.
+    std::optional<size_t> offset_of(slang::SourceLocation location, Edge edge) const {
+        location = written_at(sm, location, edge);
+        if (!location.valid() || location.buffer() != buffer)
+            return std::nullopt;
+        return location.offset();
     }
 };
 
@@ -305,45 +302,61 @@ static std::pair<int, int> place_in(const std::string& text, size_t offset) {
     return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
 }
 
-static KeywordContextKind infer_keyword_context(const DocumentState& state, size_t offset) {
+/// What @p offset is in, by the tree of @p state, which reads it: see Analyzer::read_at().
+static unsigned place_in_tree(const DocumentState& state, size_t offset) {
     if (!state.tree)
-        return KeywordContextKind::General;
+        return at::kAnywhere;
 
     using namespace slang::syntax;
 
     struct Visitor : public SyntaxVisitor<Visitor> {
         DocumentPlaces places;
         size_t offset;
-        KeywordContextKind result{KeywordContextKind::General};
+        unsigned result{at::kFile};
         size_t best_width{SIZE_MAX};
 
         Visitor(const SyntaxTree& tree, size_t offset) : places(tree), offset(offset) {}
 
-        void consider(const SyntaxNode& node, KeywordContextKind kind) {
+        /// The word that begins @p node stands where the node does, not in it.
+        void consider(const SyntaxNode& node, unsigned place) {
+            if (const auto begun = places.end(node.getFirstToken()); begun && offset <= *begun)
+                return;
             if (const auto width = places.width_around(node, offset);
                 width && *width <= best_width) {
                 best_width = *width;
-                result = kind;
+                result = place;
             }
         }
 
         void handle(const ClassDeclarationSyntax& node) {
-            consider(node, KeywordContextKind::Class);
+            consider(node, at::kClass);
             visitDefault(node);
         }
 
         void handle(const CovergroupDeclarationSyntax& node) {
-            consider(node, KeywordContextKind::Covergroup);
+            consider(node, at::kCovergroup);
             visitDefault(node);
         }
 
         void handle(const StatementSyntax& node) {
-            consider(node, KeywordContextKind::Procedural);
+            consider(node, at::kStatement);
+            visitDefault(node);
+        }
+
+        void handle(const ProceduralBlockSyntax& node) {
+            consider(node, at::kStatement);
+            visitDefault(node);
+        }
+
+        void handle(const FunctionDeclarationSyntax& node) {
+            // The prototype is of what the subroutine is in.
+            if (const auto body = places.end(node.semi); body && *body <= offset)
+                consider(node, at::kStatement);
             visitDefault(node);
         }
 
         void handle(const ModuleDeclarationSyntax& node) {
-            consider(node, KeywordContextKind::ModuleItem);
+            consider(node, at::kModule);
             visitDefault(node);
         }
     };
@@ -455,79 +468,94 @@ current_file_macro_items_from_ast(const DocumentState& state, bool with_backtick
 
 // ── Providers ─────────────────────────────────────────────────────────────────
 
-// KeywordProvider: comprehensive context-aware SystemVerilog keyword list.
-static void append_keywords(KeywordContextKind context, std::vector<lsCompletionItem>& items) {
-    // Snippets must be context-aware just like keywords.  Editors usually
-    // render snippet labels in the same completion menu as keywords, so a
-    // context-insensitive snippet list makes class scope look as if it
-    // supports illegal module items:
-    //
-    //     class pkt;
-    //         |   // should suggest function/task/constraint-ish items,
-    //             // not always_comb / always_ff / generate.
-    //     endclass
-    //
-    // Keep the tables separate instead of filtering by string after the
-    // fact; this documents which structural templates are valid in each
-    // SyntaxTree-derived keyword context.
+/// Every reserved word of the LRM (annex B) is in exactly one group, by where it can stand.
+/// A test holds the groups against slang's own table of them.
+struct KeywordGroup {
+    unsigned places;
+    std::initializer_list<const char*> words;
+};
+
+static const KeywordGroup kKeywords[] = {
     // clang-format off
-    static const char* kGeneral[] = {
-        "module","interface","package","class","program","primitive",
-        "function","task","typedef","struct","union","enum","import",
-        "logic","wire","reg","bit","byte","shortint","int","longint",
-        "integer","real","realtime","time","shortreal","string","chandle",
-        "event","void","signed","unsigned","packed","unpacked",
-        nullptr
-    };
-    static const char* kModuleItem[] = {
-        "assign","always_comb","always_ff","always_latch","always",
-        "initial","final","generate","endgenerate","endmodule",
-        "function","task","typedef","class","covergroup","property",
-        "sequence","clocking","parameter","localparam","genvar",
-        "logic","wire","import","export",
-        nullptr
-    };
-    static const char* kProcedural[] = {
-        "if","else","case","casez","casex","endcase","unique","unique0",
-        "priority","for","foreach","while","do","repeat","forever",
-        "return","break","continue","disable","begin","end","fork",
-        "join","join_any","join_none","assert","assume","cover",
-        "wait","@(posedge","@(negedge",
-        nullptr
-    };
-    static const char* kClass[] = {
-        "function","task","constraint","covergroup","rand","randc",
-        "static","virtual","local","protected","extern","pure",
-        "typedef","class","extends","implements","new","this","super",
-        "endclass",
-        nullptr
-    };
-    static const char* kCovergroup[] = {
-        "coverpoint","cross","bins","illegal_bins","ignore_bins",
-        "option","type_option","with","iff","endgroup",
-        nullptr
-    };
+    // Design units.
+    {at::kFile, {"package","primitive","macromodule","config"}},
+    {at::kFile | at::kModule,
+     {"module","interface","program","checker","bind","export","timeunit",
+      "timeprecision","endmodule","endinterface","endpackage","endprogram","endchecker",
+      "endprimitive","endconfig","table","endtable"}},
+    {at::kFile,
+     {"design","instance","cell","liblist","library","use","include","incdir"}},
+    // Types and declarations.
+    {at::kFile | at::kCode | at::kCovergroup,
+     {"logic","bit","byte","int","integer","string","input","ref"}},
+    {at::kFile | at::kCode,
+     {"output","inout","reg","shortint","longint","time","real","realtime","shortreal",
+      "chandle","event","void","struct","union","enum",
+      "packed","unsigned","signed","type","typedef","const","var","import","automatic",
+      "static","virtual"}},
+    {at::kFile | at::kModule | at::kClass,
+     {"class","endclass","task","parameter","localparam","constraint",
+      "covergroup","extern"}},
+    {at::kFile | at::kModule | at::kClass | at::kCovergroup, {"function"}},
+    {at::kFile | at::kCode, {"endfunction","endtask"}},
+    {at::kFile | at::kModule, {"wire","let","nettype","context"}},
+    {at::kModule | at::kStatement, {"final","property","sequence"}}, // `assert final`
+    {at::kModule,
+     {"assign","always","always_comb","always_ff","always_latch","initial",
+      "generate","endgenerate","genvar","modport","defparam","specparam","alias",
+      "specify","endspecify","clocking","endclocking","global","endproperty",
+      "endsequence","restrict","uwire","wand","wor","tri","tri0","tri1",
+      "triand","trior","trireg","supply0","supply1","interconnect","vectored","scalared",
+      "small","medium","large","strong0","strong1","pull0","pull1","weak0","weak1",
+      "highz0","highz1","buf","bufif0","bufif1","not","notif0","notif1","nand","nor",
+      "xor","xnor","cmos","nmos","pmos","rcmos","rnmos","rpmos","tran","tranif0",
+      "tranif1","rtran","rtranif0","rtranif1","pullup","pulldown","ifnone","noshowcancelled",
+      "showcancelled","pulsestyle_ondetect","pulsestyle_onevent","forkjoin",
+      "untyped"}},
+    {at::kClass,
+     {"rand","randc","protected","extends","implements"}},
+    {at::kModule | at::kClass | at::kCovergroup, {"endgroup"}},
+    {at::kModule | at::kClass, {"pure"}},
+    // Statements.  A generate block is written with some of them.
+    {at::kModule | at::kStatement,
+     {"if","else","for","case","endcase","begin","end","assert","assume","cover",
+      "expect"}},
+    {at::kStatement,
+     {"casez","casex","unique","unique0","priority","foreach","while","do","repeat",
+      "forever","return","break","continue","fork","join","join_any","join_none","wait",
+      "wait_order","randcase","randsequence","deassign","force","release"}},
+    // Values.
+    {at::kCode, {"new","this","super","null","tagged","matches","dist"}},
+    {at::kCode | at::kCovergroup, {"inside","default","with"}},
+    {at::kCode | at::kCovergroup | at::kEvent, {"iff"}},
+    {at::kClass | at::kStatement, {"local","solve","before","soft"}}, // also of `randomize() with {`
+    // Events, properties and sequences.
+    {at::kModule | at::kStatement | at::kEvent, {"posedge","negedge","edge","or","and"}},
+    {at::kModule | at::kStatement,
+     {"disable","throughout","within","intersect","first_match","until","until_with",
+      "s_until","s_until_with","nexttime","s_nexttime","eventually","s_eventually",
+      "s_always","implies","strong","weak","accept_on","reject_on","sync_accept_on",
+      "sync_reject_on"}},
+    // Coverage.
+    {at::kCovergroup,
+     {"coverpoint","cross","bins","illegal_bins","ignore_bins","wildcard","binsof"}},
     // clang-format on
-    const char** keywords = kGeneral;
-    switch (context) {
-    case KeywordContextKind::ModuleItem:
-        keywords = kModuleItem;
-        break;
-    case KeywordContextKind::Procedural:
-        keywords = kProcedural;
-        break;
-    case KeywordContextKind::Class:
-        keywords = kClass;
-        break;
-    case KeywordContextKind::Covergroup:
-        keywords = kCovergroup;
-        break;
-    case KeywordContextKind::General:
-        keywords = kGeneral;
-        break;
-    }
-    for (int i = 0; keywords[i]; ++i)
-        items.push_back(make_item(keywords[i], lsCompletionItemKind::Keyword));
+};
+
+/// Words of a covergroup that are not reserved, and the two that start most processes.
+static const KeywordGroup kPhrases[] = {
+    {at::kCovergroup, {"option", "type_option"}},
+    {at::kStatement, {"@(posedge", "@(negedge"}},
+};
+
+static void append_keywords(unsigned place, std::vector<lsCompletionItem>& items) {
+    const auto append = [&](const KeywordGroup& group) {
+        if (group.places & place)
+            for (const char* word : group.words)
+                items.push_back(make_item(word, lsCompletionItemKind::Keyword));
+    };
+    std::ranges::for_each(kKeywords, append);
+    std::ranges::for_each(kPhrases, append);
 }
 
 static lsCompletionItem macro_item(const MacroEntry& mac) {
@@ -604,77 +632,41 @@ static void append_system_names(std::vector<lsCompletionItem>& items) {
         items.push_back(make_item(std::string(name), lsCompletionItemKind::Function));
 }
 
-static void append_snippets(KeywordContextKind context, std::vector<lsCompletionItem>& items) {
-    struct S {
+static void append_snippets(unsigned place, std::vector<lsCompletionItem>& items) {
+    struct Snippet {
+        unsigned places;
         const char* label;
         const char* body;
     };
     // clang-format off
-    static const S kGeneralSnips[] = {
-        {"module",       "module ${1:name} (\n    $0\n);\n\nendmodule"},
-        {"interface",    "interface ${1:name} (\n    $0\n);\n\nendinterface"},
-        {"package",      "package ${1:name};\n    $0\nendpackage"},
-        {"class",        "class ${1:name};\n    $0\nendclass"},
-        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-        {nullptr, nullptr}
-    };
-    static const S kModuleItemSnips[] = {
-        {"class",        "class ${1:name};\n    $0\nendclass"},
-        {"always_ff",    "always_ff @(posedge ${1:clk} or negedge ${2:rst_n}) begin\n    $0\nend"},
-        {"always_comb",  "always_comb begin\n    $0\nend"},
-        {"always_latch", "always_latch begin\n    $0\nend"},
-        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-        {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
-        {"generate",     "generate\n    $0\nendgenerate"},
-        {nullptr, nullptr}
-    };
-    static const S kProceduralSnips[] = {
-        {"case",         "case (${1:expr})\n    default: $0\nendcase"},
-        {"for",          "for (int ${1:i} = 0; ${1:i} < ${2:N}; ++${1:i}) begin\n    $0\nend"},
-        {"foreach",      "foreach (${1:arr}[${2:i}]) begin\n    $0\nend"},
-        {nullptr, nullptr}
-    };
-    static const S kClassSnips[] = {
-        {"class",        "class ${1:name};\n    $0\nendclass"},
-        {"function",     "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
-        {"task",         "task ${1:name}($2);\n    $0\nendtask"},
-        {"covergroup",   "covergroup ${1:name};\n    $0\nendgroup"},
-        {nullptr, nullptr}
-    };
-    static const S kCovergroupSnips[] = {
-        {nullptr, nullptr}
+    static const Snippet kSnippets[] = {
+        {at::kFile, "module",         "module ${1:name} (\n    $0\n);\n\nendmodule"},
+        {at::kFile, "interface",      "interface ${1:name} (\n    $0\n);\n\nendinterface"},
+        {at::kFile, "package",        "package ${1:name};\n    $0\nendpackage"},
+        {at::kFile | at::kModule | at::kClass, "class",
+                                      "class ${1:name};\n    $0\nendclass"},
+        {at::kFile | at::kModule | at::kClass, "function",
+                                      "function ${1:void} ${2:name}($3);\n    $0\nendfunction"},
+        {at::kFile | at::kModule | at::kClass, "task",
+                                      "task ${1:name}($2);\n    $0\nendtask"},
+        {at::kModule | at::kClass, "covergroup",
+                                      "covergroup ${1:name};\n    $0\nendgroup"},
+        {at::kModule, "always_ff",    "always_ff @(posedge ${1:clk} or negedge ${2:rst_n}) begin\n    $0\nend"},
+        {at::kModule, "always_comb",  "always_comb begin\n    $0\nend"},
+        {at::kModule, "always_latch", "always_latch begin\n    $0\nend"},
+        {at::kModule, "generate",     "generate\n    $0\nendgenerate"},
+        {at::kStatement, "case",      "case (${1:expr})\n    default: $0\nendcase"},
+        {at::kStatement, "for",       "for (int ${1:i} = 0; ${1:i} < ${2:N}; ++${1:i}) begin\n    $0\nend"},
+        {at::kStatement, "foreach",   "foreach (${1:arr}[${2:i}]) begin\n    $0\nend"},
     };
     // clang-format on
-
-    const S* snippets = kGeneralSnips;
-    switch (context) {
-    case KeywordContextKind::ModuleItem:
-        snippets = kModuleItemSnips;
-        break;
-    case KeywordContextKind::Procedural:
-        snippets = kProceduralSnips;
-        break;
-    case KeywordContextKind::Class:
-        snippets = kClassSnips;
-        break;
-    case KeywordContextKind::Covergroup:
-        snippets = kCovergroupSnips;
-        break;
-    case KeywordContextKind::General:
-        snippets = kGeneralSnips;
-        break;
-    }
-
-    for (int i = 0; snippets[i].label; ++i) {
-        lsCompletionItem item;
-        item.label = snippets[i].label;
-        item.kind = optional<lsCompletionItemKind>(lsCompletionItemKind::Snippet);
+    for (const auto& snippet : kSnippets) {
+        if (!(snippet.places & place))
+            continue;
+        auto item = make_item(snippet.label, lsCompletionItemKind::Snippet);
         item.detail = optional<std::string>("snippet");
-        item.insertText = optional<std::string>(snippets[i].body);
-        item.insertTextFormat =
-            optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
+        item.insertText = optional<std::string>(snippet.body);
+        item.insertTextFormat = optional<lsInsertTextFormat>(lsInsertTextFormat::Snippet);
         items.push_back(std::move(item));
     }
 }
@@ -1172,17 +1164,14 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
                                           std::string_view::npos)
         return std::nullopt;
     struct Visitor : SyntaxVisitor<Visitor> {
-        const slang::SourceManager& sm;
-        slang::BufferID buffer;
+        DocumentPlaces places;
         size_t behind;
         const ExpressionSyntax* target{nullptr};
-        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t behind)
-            : sm(sm), buffer(buffer), behind(behind) {}
+        Visitor(const slang::syntax::SyntaxTree& tree, size_t behind)
+            : places(tree), behind(behind) {}
 
         bool ends_there(const slang::parsing::Token& token) const {
-            return token && !token.isMissing() &&
-                   completion_original_offset(sm, buffer, token.location()) ==
-                       behind - token.rawText().size();
+            return places.end(token) == behind;
         }
         bool branch_starts_there(const ExpressionSyntax& value) const {
             const auto* choice = value.as_if<ConditionalExpressionSyntax>();
@@ -1196,7 +1185,7 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
                 target = node.left;
             visitDefault(node);
         }
-    } visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), behind);
+    } visitor(*state.tree, behind);
     state.tree->root().visit(visitor);
 
     Assigned assigned;
@@ -1225,9 +1214,7 @@ static std::optional<Assigned> assigned_before(const DocumentState& state, size_
             return std::nullopt;
         }
     }
-    if (!name || name.isMissing())
-        return std::nullopt;
-    const auto offset = completion_original_offset(visitor.sm, visitor.buffer, name.location());
+    const auto offset = visitor.places.start(name);
     if (!offset)
         return std::nullopt;
     assigned.name = place_in(state.text, *offset);
@@ -1306,10 +1293,13 @@ static bool can_stand_alone(std::string_view name, names::DeclKind kind,
     switch (kind) {
     case Constraint:
         return false;
-    case Module:
     case Interface:
+        if (context.after_virtual)
+            return true;
+        [[fallthrough]];
+    case Module:
         // They start an instantiation or a declaration, and are noise in `state = |`.
-        return !event && context.keyword_context != KeywordContextKind::Procedural;
+        return !event && context.place != at::kStatement;
     case Package:
     case Class:
     case Typedef:
@@ -1353,12 +1343,13 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
         return ctx;
     }
 
-    ctx.keyword_context = infer_keyword_context(state, offset);
-
     // Step 1: read the prefix (identifier chars already typed after trigger)
     size_t pos = offset;
     ctx.prefix = backward_read_word(text, pos);
     // pos now at start of prefix
+    size_t behind = pos;
+    backward_skip_ws(text, behind);
+    ctx.after_virtual = behind < pos && backward_read_word(text, behind) == "virtual";
 
     if (pos == 0) {
         ctx.kind = CompletionContextKind::Identifier;
@@ -1523,8 +1514,11 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
                                      state.previous_parsed->parse_time <= kPreviousParseBudget
                                  ? state.previous_parsed
                                  : snapshot;
+        const auto offset_there = position_to_offset(parsed->text, line, col);
+        const auto read = analyzer.read_at(parsed, offset_there);
+        ctx.place = place_in_tree(*read, offset_there);
         members = analyzer.visible_at(
-            parsed, {line, col}, [&](std::string_view name, names::DeclKind kind) {
+            read, {line, col}, [&](std::string_view name, names::DeclKind kind) {
                 return can_stand_alone(name, kind, ctx) && prefix_score(name, ctx.prefix) != 0;
             });
         for (const auto& member : members->members) {
@@ -1552,9 +1546,11 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
         for (auto& macro : current_file_macro_items_from_ast(state, true))
             items.push_back(std::move(macro));
         if (ctx.kind == CompletionContextKind::Identifier) {
-            append_snippets(ctx.keyword_context, items);
-            append_keywords(ctx.keyword_context, items);
+            append_snippets(ctx.place, items);
+            append_keywords(ctx.place, items);
             append_system_names(items);
+        } else {
+            append_keywords(at::kEvent, items);
         }
         limit = kMaxCompletionItems;
         break;
