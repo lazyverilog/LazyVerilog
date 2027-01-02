@@ -1681,7 +1681,7 @@ void LazyVerilogServer::register_handlers() {
             //        single strings, so ":" is the practical trigger)
             //   "`"  macro completion
             lsCompletionOptions comp_opts;
-            comp_opts.triggerCharacters = std::vector<std::string>{".", ":", "`"};
+            comp_opts.triggerCharacters = std::vector<std::string>{".", ":", "`", "$"};
             comp_opts.resolveProvider = false;
             caps.completionProvider = comp_opts;
 

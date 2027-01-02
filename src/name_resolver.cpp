@@ -1669,14 +1669,7 @@ Resolver::Members Resolver::visible(uint32_t shard, std::pair<int, int> place,
 Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
     Members result;
     const auto& graph = project_.graph(shard);
-    if (use.qualifier == kNone)
-        return result;
-    auto of = use.qualifier;
-    bool dot = use.role == Role::Member;
-    if (use.role == Role::Unwritten) {
-        dot = graph.exprs[of].kind == ExprKind::Member;
-        of = graph.exprs[of].base;
-    }
+    const auto [of, dot] = graph.behind(use);
     if (of == kNone)
         return result;
     const Context at{shard, use.scope, {}, use.line, use.col};
@@ -2243,11 +2236,11 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     for (auto& [at, place] : places) {
         if (place.why.empty() && place.ours && place.other)
             place.why = "it can also mean another `" + name + "`";
+        if (place.ours)
+            result.places.push_back({place.shard, place.use, nullptr});
         if (!place.why.empty())
             result.doubts.push_back({place.shard, place.use, std::move(place.why)});
-        else if (place.ours)
-            result.places.push_back({place.shard, place.use, nullptr});
-        else if (place.undeclared)
+        else if (!place.ours && place.undeclared)
             result.undeclared.push_back({place.shard, place.use, nullptr});
     }
     if (only.empty())

@@ -1154,7 +1154,25 @@ std::string reading_around(std::string_view text, size_t at, const std::vector<s
     return result;
 }
 
-std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line,
+/// The backticks of the macro calls in @p text that have @p at between their parentheses.
+static std::vector<size_t> calls_around(std::string_view text, size_t at) {
+    std::vector<size_t> found;
+    each_macro(text, [&](const MacroPlace& place) -> size_t {
+        if (place.offset >= at)
+            return text.size();
+        const auto open = past_gap(text, past_word(text, place.offset));
+        if (place.defines || place.made || text[place.offset - 1] != '`' || open >= at ||
+            text[open] != '(')
+            return 0;
+        const auto end = past_parentheses(text, open);
+        if (at < end || end == text.size())
+            found.push_back(place.offset - 1);
+        return 0;
+    });
+    return found;
+}
+
+std::optional<std::string> reading_at(std::string_view text, const Graph& graph, int line, int col,
                                       size_t at) {
     std::optional<std::string> result;
     std::vector<UnreadName> here(1);
@@ -1211,6 +1229,17 @@ std::optional<std::string> reading_at(std::string_view text, const Graph& graph,
             if (code[i] == '\\' && (code[i + 1] == '\n' || code[i + 1] == '\r'))
                 (*result)[i] = ' ';
     });
+    // An argument that the macro does not use, or of one nobody defines.
+    const auto is_here = [&](const Use& use) {
+        return use.line == line && use.col == col && use.macro == kNone;
+    };
+    if (const auto calls = calls_around(text, at);
+        !calls.empty() && std::ranges::none_of(graph.uses, is_here)) {
+        if (!result)
+            result.emplace(text);
+        for (const auto tick : calls)
+            (*result)[tick] = '$';
+    }
     return result;
 }
 

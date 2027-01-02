@@ -979,7 +979,8 @@ class Analyzer {
     std::vector<std::string> semantic_diagnostic_uris() const;
 
     /// @p state, or if its parse did not read what stands at @p offset -- it is in a branch
-    /// of an `ifdef that is off, or in the text of a `define -- what a parse is that did.
+    /// of an `ifdef that is off, in the text of a `define, or in an argument that a macro
+    /// drops -- what a parse is that did.
     std::shared_ptr<const DocumentState>
     read_at(const std::shared_ptr<const DocumentState>& state, size_t offset) const;
 

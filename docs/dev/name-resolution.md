@@ -65,10 +65,11 @@ that a single package has, for a file no package `include`s yet. Where a name le
 can follow one (go-to-definition, hover, completion), asks one made `For::Definition`. All
 three read the same graphs.
 
-What the parse did not read (a branch that is off, the text of a `` `define ``) has no names in
-the graph. Hover and definition read such a place again (`names::read_unread()`), and
-completion answers from a parse that has the branch on, or the text of the macro as code
-(`Analyzer::read_at()`).
+What the parse did not read (a branch that is off, the text of a `` `define ``, an argument
+that a macro drops, as an assertion macro does outside of simulation) has no names in the
+graph. Hover and definition read such a place again (`names::read_unread()`), and
+completion answers from a parse that has the branch on, the text of the macro as code, or the
+call as one of a system task (`Analyzer::read_at()`).
 
 An edit that declares a signal asks `OwnNames` whether the name is declared where it is used.
 It is this resolver over the text that is edited and what that `include`s.
@@ -84,7 +85,9 @@ It has no notion of the name being searched for, so it cannot be tuned for one
 request. References are the uses whose answer is in the target's *family*: the
 declarations the language makes one name (a prototype and its body, an override
 and what it overrides, a non-ANSI port and its declarations, a clocking signal and
-the signal). A rename is refused when any use of that name is Unknown and could
+the signal). A use in a file that several modules `include` is one text that means
+another declaration in each: a reference of every one of them, and no rename of one can
+change it. A rename is refused when any use of that name is Unknown and could
 be the target, and the message gives the reason. Which files count is decided
 apart from the resolver (`ProjectFilter`): a file is of the project around it and
 of each project whose filelist names it or what `include`s it.
