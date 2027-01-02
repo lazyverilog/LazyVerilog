@@ -84,7 +84,9 @@ It has no notion of the name being searched for, so it cannot be tuned for one
 request. References are the uses whose answer is in the target's *family*: the
 declarations the language makes one name (a prototype and its body, an override
 and what it overrides, a non-ANSI port and its declarations, a clocking signal and
-the signal). A rename is refused when any use of that name is Unknown and could
+the signal). A use in a file that several modules `include` is one text that means
+another declaration in each: a reference of every one of them, and no rename of one can
+change it. A rename is refused when any use of that name is Unknown and could
 be the target, and the message gives the reason. Which files count is decided
 apart from the resolver (`ProjectFilter`): a file is of the project around it and
 of each project whose filelist names it or what `include`s it.

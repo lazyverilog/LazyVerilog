@@ -238,8 +238,10 @@ class Resolver {
     };
     struct References {
         std::set<DeclRef> family;
-        std::vector<Reference> places;
-        std::vector<Doubt> doubts; ///< uses of the name that could mean it
+        std::vector<Reference> places; ///< where the name is the target
+        /// Uses of the name that could mean it, and those of `places` that mean something
+        /// else as well: a file several modules `include` has one text for all of them.
+        std::vector<Doubt> doubts;
         /// Uses that mean nothing the project declares; see Meaning::undeclared.
         std::vector<Reference> undeclared;
     };

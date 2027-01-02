@@ -2243,11 +2243,11 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     for (auto& [at, place] : places) {
         if (place.why.empty() && place.ours && place.other)
             place.why = "it can also mean another `" + name + "`";
+        if (place.ours)
+            result.places.push_back({place.shard, place.use, nullptr});
         if (!place.why.empty())
             result.doubts.push_back({place.shard, place.use, std::move(place.why)});
-        else if (place.ours)
-            result.places.push_back({place.shard, place.use, nullptr});
-        else if (place.undeclared)
+        else if (!place.ours && place.undeclared)
             result.undeclared.push_back({place.shard, place.use, nullptr});
     }
     if (only.empty())

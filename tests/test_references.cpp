@@ -4148,3 +4148,41 @@ TEST_CASE("references: from the text of a `define, those of what it means at a c
         CHECK_THROWS_AS(provide_rename(analyzer, params), RenameRefused);
     }
 }
+
+TEST_CASE("references: a use in a file two modules include is one of each", "[references]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_refs_shared_include";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto write = [&](const char* name, const std::string& text) {
+        std::ofstream(dir / name) << text;
+        return uri_from_path(dir / name);
+    };
+    const auto loads = write("load.svh", "function int get(input int i);\n  return i >= Depth;\n"
+                                         "endfunction\n");
+    const auto ram = [](const std::string& name) {
+        return "module " + name + " #(parameter int Depth = 4) ();\n  logic mem [Depth];\n"
+               "`include \"load.svh\"\nendmodule\n";
+    };
+    const auto one = write("one.sv", ram("one"));
+    const auto two = write("two.sv", ram("two"));
+
+    Analyzer analyzer;
+    analyzer.set_extra_files({(dir / "one.sv").string(), (dir / "two.sv").string()});
+    analyzer.wait_for_background_index_idle();
+    for (const auto& [uri, name] : {std::pair(one, "one"), std::pair(two, "two")}) {
+        CAPTURE(name);
+        analyzer.open(uri, ram(name));
+        const auto [line, col] = find_position(ram(name), "Depth");
+        std::set<std::pair<std::string, int>> at;
+        for (const auto& each : analyzer.find_references(uri, line, col, true))
+            at.emplace(each.uri, each.line);
+        CHECK(at == std::set<std::pair<std::string, int>>{{uri, 0}, {uri, 1}, {loads, 1}});
+        // One text for both: to change it for one changes the other.
+        TextDocumentRename::Params params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position = lsPosition(line, col);
+        params.newName = "Words";
+        CHECK_THROWS_AS(provide_rename(analyzer, params), RenameRefused);
+    }
+    std::filesystem::remove_all(dir);
+}
