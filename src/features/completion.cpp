@@ -55,6 +55,7 @@ struct CompletionContext {
     std::string scope_name; // the module whose port or parameter is named
     unsigned place{at::kAnywhere}; ///< of `at`
     bool after_virtual{false};
+    std::optional<size_t> closes; ///< of a label, `endtask : na|`: where the `end` word is
     int line{0}; // 0-based cursor line
     int col{0};  // 0-based cursor column
     // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
@@ -1268,7 +1269,7 @@ static lsCompletionItemKind kind_of(const Analyzer::Members::Member& member, boo
 static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::Members& after) {
     using enum names::DeclKind;
     if (member.name == "new")
-        return after.super;
+        return after.constructor;
     switch (member.kind) {
     case Formal:
         return false;
@@ -1320,6 +1321,22 @@ static void append_array_methods(std::vector<lsCompletionItem>& items) {
         items.push_back(make_item(std::string(name), lsCompletionItemKind::Method));
 }
 
+/// Of a label at @p pos the word it stands behind, `endtask` of `endtask : name`.
+static std::optional<size_t> end_word_before(const std::string& text, size_t pos) {
+    static const std::unordered_set<std::string_view> labeled{
+        "end",          "endchecker",   "endclass",   "endclocking",  "endfunction",
+        "endgroup",     "endinterface", "endmodule",  "endpackage",   "endprimitive",
+        "endprogram",   "endproperty",  "endsequence", "endtask",     "join",
+        "join_any",     "join_none"};
+    backward_skip_ws(text, pos);
+    if (pos == 0 || text[pos - 1] != ':')
+        return std::nullopt;
+    backward_skip_ws(text, --pos);
+    if (!labeled.contains(backward_read_word(text, pos)))
+        return std::nullopt;
+    return pos;
+}
+
 static CompletionContext detect_context(const DocumentState& state, int line, int col) {
     const std::string& text = state.text;
     CompletionContext ctx;
@@ -1350,6 +1367,7 @@ static CompletionContext detect_context(const DocumentState& state, int line, in
     size_t behind = pos;
     backward_skip_ws(text, behind);
     ctx.after_virtual = behind < pos && backward_read_word(text, behind) == "virtual";
+    ctx.closes = end_word_before(text, pos);
 
     if (pos == 0) {
         ctx.kind = CompletionContextKind::Identifier;
@@ -1516,6 +1534,12 @@ CompletionList complete(const lsTextDocumentPositionParams& params,
                                  : snapshot;
         const auto offset_there = position_to_offset(parsed->text, line, col);
         const auto read = analyzer.read_at(parsed, offset_there);
+        if (ctx.closes)
+            if (auto name = analyzer.closed_at(read, place_in(state.text, *ctx.closes));
+                !name.empty()) {
+                items.push_back(make_item(std::move(name), lsCompletionItemKind::Reference));
+                break;
+            }
         ctx.place = place_in_tree(*read, offset_there);
         members = analyzer.visible_at(
             read, {line, col}, [&](std::string_view name, names::DeclKind kind) {

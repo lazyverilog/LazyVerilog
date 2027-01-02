@@ -207,7 +207,7 @@ Project::Parts Project::parts(ScopeRef scope) const {
 Project::Reach Project::reach(DeclRef ref) const {
     const auto at = whole({ref.shard, decl(ref).scope});
     const auto kind = scope(at).kind;
-    if (kind == ScopeKind::Block && graph(at.shard).text(scope(at).name).starts_with('#'))
+    if (kind == ScopeKind::Block && graph(at.shard).name_of(scope(at)).empty())
         return Reach::Never;
     if (kind == ScopeKind::Block || kind == ScopeKind::Subroutine)
         return Reach::Dotted;
@@ -706,7 +706,7 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     if (of.kind == Type::Unknown)
         return unknown(of.why);
     // `lanes.count` for `lanes[0].count`: not a program, but plain enough to go to.
-    if (of.dims > 0 && purpose_ == For::Definition && !is_array_method(name)) {
+    if (of.dims > 0 && leads() && !is_array_method(name)) {
         auto element = of;
         element.dims = 0;
         return member(element, name, type_only);
@@ -1563,14 +1563,8 @@ void Resolver::add_members(Members& result, const Type& of, Listed& listed) {
     case Type::Open: {
         if (!listed.parameters.insert(of.parameter).second)
             return;
-        const auto before = result.levels.size();
-        const auto types = possible(of.parameter);
-        for (const auto& each : types)
+        for (const auto& each : possible(of.parameter))
             add_members(result, each, listed);
-        const bool given = types.size() > (project_.decl(of.parameter).type != kNone);
-        if (!given && result.levels.size() == before)
-            if (const auto likely = namesake(of.parameter))
-                add_members(result, named_type(*likely, {}), listed);
         return;
     }
     case Type::Space:
@@ -1692,6 +1686,11 @@ Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
             add_members(result, type_of(holder), listed);
     } else
         add_members(result, type(at, of), listed);
+    result.body = std::ranges::any_of(graph.scopes, [&](const Scope& each) {
+        const std::pair here{use.line, use.col};
+        return each.kind == ScopeKind::Subroutine && each.base == of && each.parent == use.scope &&
+               each.begin <= here && here <= each.end;
+    });
     return result;
 }
 
@@ -1987,7 +1986,8 @@ std::optional<DeclRef> Resolver::namesake(DeclRef parameter) {
     return found;
 }
 
-/// The types @p parameter is given anywhere in the project, and its default.
+/// The types @p parameter is given anywhere in the project, and its default.  To complete,
+/// of one that nothing gives a type with members: its namesake.
 std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     if (const auto it = possible_.find(parameter); it != possible_.end())
         return it->second;
@@ -2015,8 +2015,12 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
                 types.push_back(named_type(parameter, of.env));
         }
     }
+    const bool given = !types.empty();
     if (decl.type != kNone)
         types.push_back(named_type(parameter, env(cls, nullptr, kNone, {})));
+    if (purpose_ == For::Completion && !given && (types.empty() || types.back().foreign()))
+        if (const auto likely = namesake(parameter))
+            types.push_back(named_type(*likely, {}));
     working_.erase(key);
     asked_again_.erase(key);
     if (asked_again_.empty())

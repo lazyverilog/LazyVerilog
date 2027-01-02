@@ -274,6 +274,11 @@ struct Graph {
     std::string_view text(Id id) const {
         return id == kNone ? std::string_view{} : std::string_view(strings[id]);
     }
+    /// The name @p scope is given, or nothing.
+    std::string_view name_of(const Scope& scope) const {
+        const auto name = text(scope.name);
+        return name.starts_with('#') ? std::string_view{} : name;
+    }
     /// The id of @p name, or kNone when this file does not write it.
     Id find(std::string_view name) const;
     /// The declarations of @p name in @p scope.

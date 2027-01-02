@@ -184,6 +184,9 @@ class Resolver {
         /// Where a name leads, the likeliest of several, and the names that lead somewhere:
         /// as for a rename, and see packaged().
         Definition,
+        /// What can be written: as for a definition, and a type parameter that nothing in
+        /// the project gives a type is the nearest type of its name.
+        Completion,
     };
     explicit Resolver(const Project& project, For purpose = For::Rename)
         : project_(project), purpose_(purpose) {}
@@ -203,6 +206,7 @@ class Resolver {
     struct Members {
         std::vector<std::vector<DeclRef>> levels;
         bool array{false}; ///< the methods of an array or a queue
+        bool body{false};  ///< @p use names a body that is outside of its class: `C::f`
     };
     Members members(uint32_t shard, const Use& use);
     /// What can be assigned, by names alone.
@@ -430,6 +434,7 @@ class Resolver {
 
     const Project& project_;
     const For purpose_;
+    bool leads() const { return purpose_ == For::Definition || purpose_ == For::Completion; }
     int depth_{0};
     std::set<Env> envs_;
     std::map<std::pair<Context, Id>, Type> types_;
